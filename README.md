@@ -15,7 +15,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 이 네 단계를 한 번에 맡기려면 am-auto 플러그인(Claude Code 전용, 따로 설치)의 `am-auto:agent` 를 씁니다. 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 가고, 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 채팅에는 단계마다 한 줄(단계와 상태)만 남기며, 대신 정한 것은 마지막 답에서 알려 줍니다. 큰 작업은 부분으로 나눠 차례로 돕니다.
 
-`am-auto:relay` 는 `am-auto:agent` 와 같되, 구현 2회 이상인 큰 작업의 부분을 이 저장소에 열어 두고 쉬게 둔 다른 Claude Code 세션에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다(아래 "am-auto:relay").
+`am-auto:relay` 는 `am-auto:agent` 와 같되, 구현 2회 이상인 큰 작업의 부분을 부분마다 새로 띄운 백그라운드 Claude Code 세션에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다(아래 "am-auto:relay").
 
 그 밖의 명령 다섯은 필요할 때만 씁니다.
 
@@ -47,7 +47,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 - 서브에이전트·2차 의견: 서브에이전트는 작업 세션이 따로 띄우는 보조 AI 실행입니다. am 의 2차 의견은 대화를 보지 못한 서브에이전트가 기술 선택을 따로 고르는 장치입니다.
 - effort: 모델이 답하기 전에 얼마나 깊이 생각할지 정하는 값(`medium`, `high` 등).
 - 단계 세션: 오케스트레이터가 계획·구현·점검 같은 단계마다 새로 띄우는 별도 `claude` 세션.
-- 단계 에이전트: Claude Code 에서 `am-auto:agent`·`am-auto:relay`(와 relay 가 부분을 맡긴 세션)가 단계마다 그 세션 안에 띄우는 서브에이전트(`am-auto:stage-plan`·`am-auto:stage-do`·`am-auto:stage-check`·`am-auto:stage-commit`·`am-auto:stage-commit-push`). am-auto 를 설치하면 `/agents` 목록에 보이고, relay 의 전달 에이전트 `am-auto:relay-part` 도 함께 보입니다.
+- 단계 에이전트: Claude Code 에서 `am-auto:agent`·`am-auto:relay`(와 relay 가 부분마다 띄운 세션)가 단계마다 그 세션 안에 띄우는 서브에이전트(`am-auto:stage-plan`·`am-auto:stage-do`·`am-auto:stage-check`·`am-auto:stage-commit`·`am-auto:stage-commit-push`). am-auto 를 설치하면 `/agents` 목록에 보이고, relay 의 전달 에이전트 `am-auto:relay-part` 도 함께 보입니다.
 
 ## 준비물
 
@@ -143,7 +143,7 @@ Claude Code 에서 0으로 나눌 때 오류 문구를 보여 주는 기능을 �
 | 커밋하고 push | `/am:commit push` | `$am:commit push` |
 | 요청 하나로 단계 에이전트가 계획부터 커밋까지 | `/am-auto:agent 0으로 나누면 오류 문구를 보여 줘` | Claude Code 전용 |
 | 멈춘 단계 에이전트 진행 이어 가기 | `/am-auto:agent <slug>` | Claude Code 전용 |
-| 큰 작업의 부분을 열어 둔 다른 세션에 차례로 맡기기 | `/am-auto:relay 0으로 나누면 오류 문구를 보여 줘` | Claude Code 전용 |
+| 큰 작업의 부분을 새로 띄운 세션에 차례로 맡기기 | `/am-auto:relay 0으로 나누면 오류 문구를 보여 줘` | Claude Code 전용 |
 | 멈춘 relay 진행 이어 가기 | `/am-auto:relay <slug>` | Claude Code 전용 |
 | 지금 브랜치를 기본 브랜치에 합쳐 push | `/am-util:land [브랜치]` | `$am-util:land [브랜치]` |
 | 지금 브랜치를 최신 기본 브랜치 위로 옮기기 | `/am-util:update-branch [브랜치]` | `$am-util:update-branch [브랜치]` |
@@ -224,26 +224,25 @@ am-auto 플러그인의 명령입니다(Claude Code 전용, 위 "설치"). Codex
 - 부분을 시작할 때마다 채팅에 `Part 2/3: <slug>-p2` 같은 한 줄이 나옵니다.
 - 부분 slug 하나만 주어도 부모 작업으로 이어 갑니다.
 
-### `am-auto:relay`: 큰 작업의 부분을 열어 둔 다른 세션에 맡기기
+### `am-auto:relay`: 큰 작업의 부분을 새로 띄운 세션에 맡기기
 
 am-auto 플러그인의 명령입니다(Claude Code 전용).
 
 `am-auto:relay` 는 `am-auto:agent` 와 같은 규칙으로 돌고, 다음만 다릅니다.
 
-- 규모가 1(구현 1회)이면 `am-auto:agent` 와 똑같이 돕니다. 구현 2회 이상이면 부분마다 전달 에이전트(`am-auto:relay-part`)가 받는 세션을 골라 메시지로 부분을 맡기고, 그 부분이 끝날 때까지 기록을 보며 기다립니다. 이 세션에는 계획 단계와 부분마다 한 줄씩만 남습니다. 부분은 한 번에 하나씩 차례로 돕니다.
-- 받는 세션 고르기: `claude agents --json` 이 보여 주는 세션 가운데 작업 폴더가 이 저장소이고 쉬고 있는(`idle`) 대화형 세션을 고릅니다. 이 세션 자신, 다른 전달이 맡긴 세션, 이 저장소에서 단계가 열려 있는 세션은 빼고, 이름이 다른 세션과 겹치지 않는 것만 씁니다. 같은 작업의 다른 부분을 아직 맡지 않은 세션을 먼저, 그다음 가장 최근에 연 세션을 먼저 씁니다.
-- 받는 세션 화면: 그 부분의 계획·구현·점검·커밋이 단계 에이전트로 차례로 돌고, 그 세션 대화에는 단계마다 몇 줄만 쌓입니다. 받는 세션은 보낸 쪽에 답장하지 않고 사용자에게 묻지도 않으며, 끝난 결과를 기록 파일 `.am/<slug>-p<k>/dispatch.json` 에 남깁니다.
-- 받는 세션 준비:
-  - 이 세션과 같은 권한 모드로 열어 둡니다. 다르면 메시지가 그 세션의 승인 대기에 묶일 수 있고, 15분 동안 부분을 잡지 않으면 이 세션은 이유를 말하고 멈춥니다.
-  - 다른 세션의 대화는 비울 방법이 없으므로, 부분 수만큼 세션을 열어 두면 부분마다 새 대화로 돕니다. 모자라면 이미 부분을 맡았던 세션이 다음 부분도 맡습니다.
-  - 받는 세션이 직접 돌리는 명령(전달 잡기, 단계 시작·끝, 결과 기록)은 am-auto 의 `agent-stage.mjs` 스크립트이고 자동으로 승인되지 않습니다. Claude Code 권한 설정(`/permissions`)에서 이 스크립트 실행을 허용해 두세요. 허용하지 않으면 그 세션에 확인 창이 뜨고, 답할 때까지 그 부분이 멈춥니다. 단계 에이전트의 명령은 `am-auto:agent` 처럼 훅이 확인합니다.
-- 같은 부분이 두 곳에서 돌지 않음: 받는 세션이 부분을 잡고 살아 있는 동안 그 부분의 단계를 다른 실행(`am-auto:agent`)이 시작하면, 맡은 세션 이름과 함께 바로 거절됩니다.
+- 규모가 1(구현 1회)이면 `am-auto:agent` 와 똑같이 돕니다. 구현 2회 이상이면 부분마다 전달 에이전트(`am-auto:relay-part`)가 `claude --bg` 로 새 백그라운드 세션을 띄워 첫 입력으로 부분을 맡기고, 그 부분이 끝날 때까지 기록을 보며 기다립니다. 이 세션에는 계획 단계와 부분마다 한 줄씩만 남습니다. 부분은 한 번에 하나씩 차례로 돕니다.
+- 띄우는 세션: 이름은 `am-relay-<부분 slug>-<id>` 이고, 도는 동안 `claude agents` 목록에 보이며 `claude attach <id>` 로 볼 수 있습니다. 이 세션이 acceptEdits·auto·bypassPermissions 모드이면 같은 모드로, 그 밖이면 사용자 기본 모드로 띄웁니다. 모델과 effort 는 아래 "모델과 effort 기본값" 표의 값입니다. 미리 열어 둘 세션은 없습니다.
+- 띄운 세션 화면: 그 부분의 계획·구현·점검·커밋이 단계 에이전트로 차례로 돌고, 그 세션 대화에는 단계마다 몇 줄만 쌓입니다. 띄운 세션은 사용자에게 묻지 않으며, 끝난 결과를 기록 파일 `.am/<slug>-p<k>/dispatch.json` 에 남깁니다.
+- 준비:
+  - 열어 둘 세션은 없습니다.
+  - 권한 모드 기록과 전달(이 세션), 전달 잡기·단계 시작과 끝·결과 기록(띄운 세션)은 am-auto 의 `agent-stage.mjs` 스크립트이고 자동으로 승인되지 않습니다. Claude Code 권한 설정(`/permissions`)에서 이 스크립트 실행을 허용해 두세요. 허용하지 않으면 띄운 세션이 확인 창에서 멈추고, 약 2분 뒤 이 세션이 blocked 로 멈춥니다. 단계 에이전트의 명령은 `am-auto:agent` 처럼 훅이 확인합니다.
+- 같은 부분이 두 곳에서 돌지 않음: 띄운 세션이 부분을 잡고 살아 있는 동안 그 부분의 단계를 다른 실행(`am-auto:agent`)이 시작하면, 맡은 세션 이름과 함께 바로 거절됩니다.
 - 결과에 따라:
-  - 사용자 결정이 필요하면 받는 세션은 묻지 않고 멈춥니다. 이 세션이 결정 카드로 묻고 답을 계획 문서에 적은 뒤 그 부분을 다시 맡깁니다.
-  - 쉬는 세션이 없거나 받는 세션이 단계 에이전트를 돌릴 수 없으면, 같은 권한 모드로 세션을 하나 더 열지 묻는 결정 카드를 보여 줍니다. 열었다고 답하면 다시 찾고, 열지 않겠다고 하면 그 부분을 이 세션에서 단계 에이전트로 돌립니다.
+  - 사용자 결정이 필요하면 띄운 세션은 묻지 않고 멈춥니다. 이 세션이 결정 카드로 묻고 답을 계획 문서에 적은 뒤 그 부분을 새 세션에 다시 맡깁니다.
   - 오래 걸리면 아직 돈다는 한 줄을 남기고 계속 기다립니다.
-- 멈추는 경우: 메시지를 보내지 못함, 받는 세션이 닫힘, 15분 동안 부분을 잡지 않음, 20분 동안 아무 진행이 없음, 그 밖에 부분이 커밋 없이 끝남. 이때 이유를 말하고 멈추며, 받는 세션에서 이미 돌던 단계 에이전트는 멈추지 않을 수 있습니다. 같은 명령에 처음 작업의 slug 를 주면(`am-auto:relay <slug>`) 남은 부분부터 이어 갑니다.
-- 터미널을 닫으면 이 세션의 진행이 멈추는 것, 훅의 허용 목록, 사용자 모델 파일의 `plan`·`do`·`check`·`commit` 키 적용은 `am-auto:agent` 와 같습니다. 모델과 effort 는 아래 "모델과 effort 기본값" 표에 있습니다.
+- 멈추는 경우: 세션을 띄우지 못함, 띄운 세션이 단계 에이전트를 돌릴 수 없음, 띄운 세션이 권한 질문 등으로 멈춤(blocked, 1분 간격으로 두 번 본 뒤), 띄운 세션이 사라짐(gone), 15분 동안 부분을 잡지 않음, 20분 동안 아무 진행이 없음, 그 밖에 부분이 커밋 없이 끝남. 이때 묻지 않고 이유를 말하고 멈추며, 그 부분을 이 세션에서 대신 돌리지 않습니다. 같은 명령에 처음 작업의 slug 를 주면(`am-auto:relay <slug>`) 남은 부분부터 이어 갑니다. 살아 있는 띄운 세션이 그 부분을 잡고 있으면 그 세션을 계속 기다립니다.
+- 끝난 세션 정리: 부분이 커밋됨, 커밋할 것 없음, 사용자 결정 필요, 단계 에이전트 없음으로 끝나면 띄운 세션을 멈추고 목록에서 지웁니다. 그 밖의 끝은 멈추기만 하므로 띄운 세션이 남아 있으면 목록에 남습니다(사라졌거나 띄우지 못했으면 남는 세션이 없습니다). 남은 세션은 `claude attach <id>` 로 어떻게 멈췄는지 보고 `claude rm <id>` 로 지웁니다. 이 세션 창을 닫으면 띄운 세션이 남을 수 있고, 다음에 같은 부분을 맡길 때 남아 있는 같은 부분의 세션을 멈춥니다. 멈춘 세션이 git 을 쓰던 중이었으면 `.git/index.lock` 이 남을 수 있으니, git 이 돌고 있지 않은 것을 확인하고 지웁니다.
+- 터미널을 닫으면 이 세션의 진행이 멈추는 것, 훅의 허용 목록, 사용자 모델 파일의 `plan`·`do`·`check`·`commit` 키 적용은 `am-auto:agent` 와 같습니다. 띄운 세션의 모델과 effort 는 아래 "모델과 effort 기본값" 표의 값으로 고정되고 사용자 모델 파일로 바꿀 수 없습니다.
 
 ### `am-util:land`: 지금 브랜치를 대상 브랜치에 합쳐 push
 
@@ -547,6 +546,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 | `am-auto:agent` 점검 단계 에이전트(`am-auto:stage-check`) | `opus` | `high` |
 | `am-auto:agent` 커밋 단계 에이전트(`am-auto:stage-commit`·`am-auto:stage-commit-push`) | `sonnet` | `medium` |
 | `am-auto:relay` 전달 에이전트(`am-auto:relay-part`) | `sonnet` | `low` |
+| `am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음) | `opus` | `medium` |
 | Codex 2차 의견 | `gpt-6.1-sol` | `high` |
 
 <!-- am:models:end -->
@@ -609,7 +609,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - 정하는 순서: 모델과 effort 따로, 그 세션의 키 → `default` → 위 "모델과 effort 기본값" 표의 값입니다. 오케스트레이터에서는 대상 저장소의 `.orchestrator/config.json` 이 이 파일보다 먼저입니다(자세한 순서는 [orchestrator/README.md](orchestrator/README.md) 의 "모델과 effort").
 - 적용 방식: 단계 에이전트는 정해진 값을 그 에이전트 호출에 넘깁니다. 오케스트레이터는 정해진 값이 그 스킬의 기본값(위 표)과 다른 단계만 스킬 본문을 머리말 없이 넘기는 inline 으로 부르고 `--model`·`--effort` 를 붙입니다. 슬래시로 부르면 스킬 머리말의 값도 함께 실리는데, 넘긴 플래그와 어느 쪽이 쓰이는지 Claude Code 문서에 없기 때문입니다. 이때 오케스트레이터는 실행 첫 줄과 `run --dry-run` 의 "스킬 호출 방식"에 inline 으로 바뀐 단계를 보여 줍니다. 값이 같거나 파일에 적지 않은 단계는 지금과 똑같이 돕니다.
 - `am-auto:agent`·`am-auto:relay` 는 단계를 시작할 때마다 파일을 다시 읽으므로, 실행 도중 고치면 다음 단계부터 고친 값이 쓰입니다.
-- 쓰이지 않는 곳: 직접 부른 스킬의 차례(`am-auto:agent`·`am-auto:relay` 를 부른 대화 자체, 손으로 부른 `am:plan` 등, 손으로 부른 `am-orchestrator:run`. 2차 의견 키는 예외, 위 참고), Codex 안에서 쓰는 am, 단계 에이전트를 띄우지 못해 한 세션으로 진행하는 경우.
+- 쓰이지 않는 곳: 직접 부른 스킬의 차례(`am-auto:agent`·`am-auto:relay` 를 부른 대화 자체, 손으로 부른 `am:plan` 등, 손으로 부른 `am-orchestrator:run`, relay 가 띄운 세션 자신의 차례. 2차 의견 키는 예외, 위 참고), Codex 안에서 쓰는 am, 단계 에이전트를 띄우지 못해 한 세션으로 진행하는 경우.
 - 잘못 적으면: 깨진 JSON, 모르는 키, 빈 모델 이름, 목록에 없는 effort, 읽을 수 없는 파일이면 세션을 하나도 띄우지 않고 파일 경로와 문제를 알리며 멈춥니다(`am-auto:agent` 는 단계를 시작하지 않고 알림, 오케스트레이터는 한국어 안내). 파일을 고치거나 지우면 예전처럼 돕니다. 2차 의견 키의 값이 규칙에 어긋나도 같습니다. 손으로 부른 스킬에서는 codex 가 있으면 Codex 2차 의견이 실패로 표시되고, 없으면 Claude 2차 의견 둘이 기본값으로 돕니다.
 - 확인하지 못한 점: 고른 모델에서 쓸 수 없는 effort(예: 일부 모델의 `xhigh`·`max`)나 조직이 막은 모델을 적었을 때 Claude Code 가 어떻게 하는지는 확인하지 못했습니다. 2차 의견 두 키를 뺀 모델 이름은 파일 검사에서 확인하지 않으므로(빈 이름만 막음) 오타는 세션이 뜬 뒤에야 드러납니다. Agent 호출에 넘긴 effort 가 서브에이전트 머리말보다 우선하는지도 문서로 확인하지 못했습니다(실행 중 `/tasks` 의 서브에이전트 줄로 확인할 수 있습니다). 이 파일로 넘긴 2차 의견 값과 위 환경 변수(`CLAUDE_CODE_EFFORT_LEVEL` 등) 중 어느 쪽이 쓰이는지도 확인하지 못했습니다.
 
@@ -654,7 +654,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - Claude Code: `/plugin marketplace update am-workflow` 뒤 `/plugin update am@am-workflow`(설치한 am-auto·am-util 도 같은 모양으로), 그리고 재시작
 - Codex: `codex plugin marketplace upgrade` (Git 저장소일 때) 또는 `codex plugin remove am@am-workflow` 후 `codex plugin add am@am-workflow`(am-util 도 같은 모양으로). 훅이 바뀌었으면 다시 신뢰
 - 0.1.67 로 올리면 자동 실행 명령과 land 가 am 에서 빠집니다. 계속 쓰려면 위 "설치" 대로 am-auto(Claude Code)·am-util 을 설치합니다.
-- am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다. am 0.1.71 과 함께 업데이트합니다.
+- am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다.
 - am-util 0.1.3·am-art 0.1.4 부터 am-art 의 git-sync 는 `/am-util:git-sync` 로 옮겨졌습니다. 아트 PC 는 am-util 도 설치·업데이트합니다. am-art 0.1.4 의 옛 자리는 새 명령을 알려 주기만 했고, 0.1.5 에서 없앴습니다.
 
 ## 개발
@@ -662,14 +662,14 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 저장소 루트가 마켓플레이스이고, 플러그인 넷이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
 - `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex 2차 의견 스크립트(`codex-opinion.mjs`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
-- `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 의 받는 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), 계획 단계 에이전트의 Claude 2차 의견(`claude-opinion.mjs`), 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
+- `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), 계획 단계 에이전트의 Claude 2차 의견(`claude-opinion.mjs`), 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
 - `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`).
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - 사본: `plugin/` 의 게이트·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다. `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).
 
 플러그인을 고치는 사람은 저장소 주소 대신 로컬 경로(예: `C:\Projects\am`)로 설치하면, 커밋하지 않은 수정도 바로 시험할 수 있습니다.
 
-모든 SKILL.md 가 함께 쓰는 공통 규칙 블록은 저장소 루트 `shared/common.md` 원본만 고치고 `node scripts/skills.mjs` 로 반영합니다(`node scripts/skills.mjs --check` 는 어긋난 파일만 알려 줍니다). 두 실행 명령과 relay 의 받는 세션이 함께 쓰는 진행 규칙은 `auto/flow/` 의 글을 바로 고칩니다.
+모든 SKILL.md 가 함께 쓰는 공통 규칙 블록은 저장소 루트 `shared/common.md` 원본만 고치고 `node scripts/skills.mjs` 로 반영합니다(`node scripts/skills.mjs --check` 는 어긋난 파일만 알려 줍니다). 두 실행 명령과 relay 가 띄운 세션이 함께 쓰는 진행 규칙은 `auto/flow/` 의 글을 바로 고칩니다.
 
 커밋 전 확인 명령(테스트·`claude plugin validate`)은 [CLAUDE.md](CLAUDE.md) 의 "Before committing" 에 있습니다.
 

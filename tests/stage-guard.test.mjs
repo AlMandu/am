@@ -240,7 +240,7 @@ test('file writes by stage', () => {
   assert.equal(plan.write('.am/task/plan.md'), 'allow');
   assert.equal(plan.write('.am/task/scratch/a.mjs'), 'allow');
   assert.equal(plan.write('.am/.active'), 'deny');
-  for (const f of ['stage.json', 'STAGE.JSON', CLAIM_FILE, 'progress.jsonl', 'rules-plan.md', 'skill-plan.md', 'dispatch.json', 'DISPATCH.JSON']) assert.equal(plan.write(`.am/task/${f}`), 'deny', f);
+  for (const f of ['stage.json', 'STAGE.JSON', CLAIM_FILE, 'progress.jsonl', 'rules-plan.md', 'skill-plan.md', 'dispatch.json', 'DISPATCH.JSON', 'driver-mode.json', 'DRIVER-MODE.JSON']) assert.equal(plan.write(`.am/task/${f}`), 'deny', f);
   assert.equal(plan.write('.am/other/plan.md'), 'deny');
   assert.equal(plan.write('src/x.js'), 'deny');
   assert.equal(plan.write('.am/task/plan.md', 'Edit'), 'allow');
@@ -380,4 +380,93 @@ test('SubagentStop: only the one status line of this stage passes, once', () => 
   assert.ok(blocked(stop({ last_assistant_message: 'AM_STAGE: DONE nope' })));
   assert.equal(existsSync(path.join(s.root, '.am', 'task', CLAIM_FILE)), false);
   s.done();
+});
+
+// ------------------------------------------------------------- stage-hook.mjs: the relay driver's permission mode
+
+test("stage-hook.mjs records the relay driver's permission mode", async () => {
+  const { stageOutput, DRIVER_MODE_FILE } = await import('../auto/hooks/stage-hook.mjs');
+  // The plan stage may not write it either (RECORD_FILES).
+  const plan = setup('plan');
+  assert.equal(plan.write(`.am/task/${DRIVER_MODE_FILE}`), 'deny');
+  plan.done();
+  const root = makeRepo();
+  const dir = path.join(root, '.am', 'task');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, DRIVER_MODE_FILE);
+  const cmd = (rest) => `node "C:/plugins/am-auto/scripts/agent-stage.mjs" ${rest}`;
+  const input = (fields = {}) => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd('mode task') }, cwd: root, session_id: 'drv', permission_mode: 'acceptEdits', ...fields });
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const call = async (fields) => {
+    rmSync(file, { force: true });
+    assert.equal(await stageOutput(input(fields)), null);
+    return existsSync(file) ? read() : null;
+  };
+  for (const mode of ['acceptEdits', 'auto', 'bypassPermissions']) {
+    const before = Date.now();
+    const r = await call({ permission_mode: mode });
+    assert.equal(r.mode, mode);
+    assert.equal(r.sessionId, 'drv');
+    assert.ok(r.t >= before && r.t <= Date.now(), String(r.t));
+  }
+  for (const mode of ['default', 'plan', 'dontAsk', undefined]) assert.equal((await call({ permission_mode: mode })).mode, null, String(mode));
+  assert.equal((await call({ session_id: undefined })).sessionId, null);
+  assert.equal((await call({ tool_name: 'PowerShell' })).mode, 'acceptEdits');
+  // A record already there is replaced.
+  writeFileSync(file, '{"mode":"auto","sessionId":"old","t":1}\n');
+  assert.equal(await stageOutput(input()), null);
+  assert.equal(read().sessionId, 'drv');
+  // Agents (the hand-over agent, a stage agent) never record; a stage agent's call still goes to the guard.
+  assert.equal(await call({ agent_type: 'am-auto:relay-part', agent_id: 'a1' }), null);
+  rmSync(file, { force: true });
+  await stageOutput(input({ agent_type: 'am-auto:stage-plan', agent_id: 'a1' }));
+  assert.equal(existsSync(file), false);
+  // Commands that are not exactly the mode call, other events and bad slugs record nothing.
+  for (const command of [cmd('mode Task'), cmd('mode ../x'), cmd('mode a/b'), `cd x && ${cmd('mode task')}`, cmd('mode task extra'), 'node C:/plugins/agent-stage.mjs mode task']) assert.equal(await call({ tool_input: { command } }), null, command);
+  assert.equal(await call({ hook_event_name: 'PostToolUse' }), null);
+  // No folder: neither the file nor the folder is created.
+  assert.equal(await stageOutput(input({ tool_input: { command: cmd('mode none') } })), null);
+  assert.equal(existsSync(path.join(root, '.am', 'none')), false);
+  // A folder that is a link (junction) to another folder: nothing is written there.
+  const out = mkdtempSync(path.join(tmpdir(), 'am-stage-hook-out-'));
+  let linked = true;
+  try {
+    symlinkSync(out, path.join(root, '.am', 'linked'), 'junction');
+  } catch {
+    linked = false;
+  }
+  if (linked) {
+    assert.equal(await stageOutput(input({ tool_input: { command: cmd('mode linked') } })), null);
+    assert.equal(existsSync(path.join(out, DRIVER_MODE_FILE)), false);
+  }
+  // A file tool writing driver-mode.json is refused in any session; other files are as before.
+  const denied = (out) => {
+    const o = JSON.parse(out);
+    assert.equal(o.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(o.hookSpecificOutput.permissionDecisionReason, /^am-auto hook: \.am\/<slug>\/driver-mode\.json is written only by the am-auto hook/);
+    assert.equal(out.split('\n').filter(Boolean).length, 1);
+  };
+  for (const extra of [{}, { agent_type: 'am-auto:stage-do', agent_id: 'a1' }]) {
+    for (const target of [file, '.am/task/driver-mode.json', '.am\\task\\DRIVER-MODE.JSON']) {
+      denied(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: target, content: '{}' }, cwd: root, ...extra })));
+      denied(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: target }, cwd: root, ...extra })));
+      denied(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'NotebookEdit', tool_input: { notebook_path: target }, cwd: root, ...extra })));
+    }
+  }
+  // Other spellings of the same file are refused too: `.`, `..`, doubled separators, trailing dots or spaces, a stream suffix,
+  // a path relative to a cwd inside the folder, and an existing link to the record (when links can be made).
+  const spellings = [`${root}\\.am\\task\\.\\driver-mode.json`, `${root}/.am/task/x/../driver-mode.json`, `${root}/.am//task/driver-mode.json`, `${root}/.am/task/driver-mode.json.`, `${root}/.am/task/driver-mode.json . `, `${root}/.am/task/driver-mode.json::$DATA`, 'driver-mode.json'];
+  for (const target of spellings) denied(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: target, content: '{}' }, cwd: target === 'driver-mode.json' ? dir : root })));
+  writeFileSync(file, '{}\n');
+  const alias = path.join(root, 'alias.json');
+  let aliased = true;
+  try {
+    symlinkSync(file, alias, 'file');
+  } catch {
+    aliased = false;
+  }
+  if (aliased) denied(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: alias, content: '{}' }, cwd: root })));
+  for (const target of [path.join(dir, 'other.json'), path.join(dir, 'driver-mode.json.bak'), `${dir}/driver-mode.json/..`]) assert.equal(await stageOutput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: target }, cwd: root })), null, target);
+  rmSync(root, { recursive: true, force: true });
+  rmSync(out, { recursive: true, force: true });
 });

@@ -14,17 +14,29 @@
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
 //   dispatch <part> [--push]
-//     Hands a part to another open session: reads `claude agents --json` outside the lock and picks an idle interactive
-//     session of this folder (not the driver, not another dispatch's target, not a pid with an open stage.json; latest
-//     startedAt first, a session no other part of the owner was given first, a name no other row has). Under the lock it
-//     writes .am/<part>/dispatch.json, unless the part's last dispatch already ended with a commit (`done`) or is claimed
-//     and live (`resume`). Prints {dispatchId, target, message, resume, done, none, error}.
-//   claim <part> <id>          marks the open dispatch claimed by CLAUDE_PID ({claimed, reason}).
+//     Hands a part to a new background session. Under the lock it writes an open .am/<part>/dispatch.json with no target,
+//     unless the part's last dispatch already ended with a commit (`done`) or is claimed and live (`resume`). Outside the
+//     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> [--permission-mode m]
+//     --model <model> --effort <effort> <request>` (RELAY_SESSION_MODEL; m is the driver's mode the `mode` command let
+//     the hook record, which dispatch reads and removes and keeps as the record's `mode`; the environment without the
+//     parent session's variables) and looks for it in `claude agents --json`; under the lock again
+//     the target {bgId, name, sessionId, pid} joins the record, or a failed launch closes it and its session is stopped.
+//     After a launch that holds, the other relay sessions of this part in this folder are stopped. Prints {dispatchId,
+//     target, resume, done, none, error}; none is why no session could be launched.
+//   mode <part>
+//     The relay driver runs it just before dispatch: the am-auto hook records the calling session's permission mode in
+//     .am/<part>/driver-mode.json when it sees this command; dispatch uses it. Prints {ok, mode}: the mode the hook has
+//     just recorded for this session (CLAUDE_CODE_SESSION_ID, within MODE_FRESH_MS), else null and the file is removed.
+//   claim <part> <id>         marks the open dispatch claimed by CLAUDE_PID ({claimed, reason}).
 //   outcome <part> <id> <status> <stage|->   records the end of a dispatch CLAUDE_PID claimed, once ({recorded, reason}).
 //   wait <part> <id>
 //     Looks at the dispatch until it ends, is closed, its session is gone, it stays unclaimed or goes stale (the last
-//     three close it under the lock), or about 9 minutes pass. Prints {state, status, stage, reason}; state is ended,
-//     closed, gone, unclaimed, stale or running.
+//     three close it under the lock), or about 9 minutes pass. Every minute it also reads the launched session (target.bgId)
+//     in `claude agents --json`: blocked, or done with no open stage, or no longer listed, on two lists in a row with nothing
+//     recorded in between, closes it as blocked or gone. Prints {state, status, stage, reason}; state is ended, closed,
+//     gone, unclaimed, stale, blocked or running. Before a final line it stops the launched session (`claude stop`) and,
+//     after COMMITTED, NOTHING, NEEDS_DECISION or unable, removes it (`claude rm`); what was done goes to `released` of an
+//     ended or closed record. Its claude calls and lock waits end within RELAY_SLACK_MS past RELAY_WAIT_MS.
 //   close <part> <id> <reason>   closes the dispatch while it is still open ({closed, reason}).
 //   card <slug>
 //     Prints every open decision card of plan.md (between `<!-- am:card OPEN -->` and `<!-- am:card end -->`), as written.
@@ -38,18 +50,21 @@
 // Node only, no dependencies.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
 import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, readDispatch, skillCall, takeLock, taskState } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore } from '../hooks/handover.mjs';
+import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--dispatch <id>]
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
+       node agent-stage.mjs mode <part>
+         (the am-auto hook records the calling session's permission mode in .am/<part>/driver-mode.json when it sees this command; dispatch uses it)
        node agent-stage.mjs claim <part> <id>
        node agent-stage.mjs outcome <part> <id> <status> <plan|do|check|commit|->
        node agent-stage.mjs wait <part> <id>
@@ -65,7 +80,11 @@ export const LIST_MS = 2 * 60000;
 // How long one `wait` looks before it prints `running`, and how long an open dispatch may stay unclaimed.
 export const RELAY_WAIT_MS = 9 * 60000;
 export const CLAIM_MS = 15 * 60000;
-const DISPATCH_KEYS = ['dispatchId', 'target', 'message', 'resume', 'done', 'none', 'error'];
+// How often `wait` reads `claude agents --json` for the launched session, and how long past RELAY_WAIT_MS its claude
+// calls (the list, stop and rm) may still run, so that one `wait` stays within the caller's 10-minute Bash call.
+export const RELAY_LIST_MS = 60000;
+export const RELAY_SLACK_MS = 30000;
+const DISPATCH_KEYS = ['dispatchId', 'target', 'resume', 'done', 'none', 'error'];
 const WAIT_KEYS = ['state', 'status', 'stage', 'reason'];
 // Commit-stage ends after which a part is done.
 const COMMIT_DONE = ['COMMITTED', 'NOTHING'];
@@ -153,9 +172,64 @@ async function withLock(o, fn) {
 }
 
 /** Runs `claude agents --json` (the claude command array): exec's result {code, stdout, stderr, timedOut, spawnError}. */
-export function listAgents({ claude, cwd, env }) {
+export function listAgents({ claude, cwd, env, timeoutMs = LIST_MS }) {
   const [cmd, ...pre] = claude;
-  return exec(cmd, [...pre, 'agents', '--json'], { cwd, env, timeoutMs: LIST_MS, track: NO_TRACK });
+  return exec(cmd, [...pre, 'agents', '--json'], { cwd, env, timeoutMs, track: NO_TRACK });
+}
+
+// How long `claude --bg` may run (it ends in about 2 seconds once the session is launched).
+export const LAUNCH_MS = 60000;
+// How long dispatch looks for the launched session in `claude agents --json` (it may be listed after the launch prints).
+export const LAUNCH_CONFIRM_MS = 15000;
+// The model of a launched relay session: models.json's am-auto.relay-session; scripts/models.mjs writes it.
+export const RELAY_SESSION_MODEL = { model: 'opus', effort: 'medium' };
+// How long after the mode call dispatch uses the driver's recorded permission mode.
+export const DRIVER_MODE_MS = 10 * 60000;
+// How old a record the `mode` command still takes for one the hook has just written.
+export const MODE_FRESH_MS = 60000;
+// The variables of the parent Claude Code session: a launched session must not take them for its own.
+export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
+
+/** A copy of env without PARENT_SESSION_VARS (only those names; env itself is not changed). */
+export function launchEnv(env) {
+  const copy = { ...env };
+  for (const k of PARENT_SESSION_VARS) delete copy[k];
+  return copy;
+}
+
+/** Launches a background session `claude --bg -n <name> [--permission-mode <m>] --model <model> --effort <effort> <prompt>`: exec's result {code, stdout, stderr, timedOut, spawnError}. */
+export function launchSession({ claude, cwd, env, name, prompt, permissionMode = null, model = RELAY_SESSION_MODEL }) {
+  const [cmd, ...pre] = claude;
+  // NO_TRACK is required: the default tracker stops what the command left behind once exec ends, and that is the
+  // background session just launched.
+  return exec(cmd, [...pre, '--bg', '-n', name, ...(permissionMode ? ['--permission-mode', permissionMode] : []), '--model', model.model, '--effort', model.effort, prompt], { cwd, env: launchEnv(env), timeoutMs: LAUNCH_MS, track: NO_TRACK });
+}
+
+/** Stops a background session `claude stop <id>`: exec's result. */
+export function stopSession({ claude, cwd, env, id, timeoutMs = LIST_MS }) {
+  const [cmd, ...pre] = claude;
+  return exec(cmd, [...pre, 'stop', id], { cwd, env, timeoutMs, track: NO_TRACK });
+}
+
+/** Removes a stopped background session from the list `claude rm <id>`: exec's result. */
+export function removeSession({ claude, cwd, env, id, timeoutMs = LIST_MS }) {
+  const [cmd, ...pre] = claude;
+  return exec(cmd, [...pre, 'rm', id], { cwd, env, timeoutMs, track: NO_TRACK });
+}
+
+/** The `backgrounded · <id> · <name>` line of `claude --bg` output (any line): {id, name}, or null. */
+export function parseLaunched(stdout) {
+  const m = /^\s*backgrounded\s*·\s*([^\s·]+)\s*·\s*([^\s·]+)\s*$/m.exec(String(stdout ?? ''));
+  return m ? { id: m[1], name: m[2] } : null;
+}
+
+/** The session name of dispatch id of part. */
+export const relayName = (part, id) => `am-relay-${part}-${id}`;
+
+/** Whether name is a relayName of part (any dispatch id; `demo-p1` does not take `am-relay-demo-p10-…`). */
+export function isRelayName(name, part) {
+  const prefix = `am-relay-${part}-`;
+  return typeof name === 'string' && name.startsWith(prefix) && ID.test(name.slice(prefix.length));
 }
 
 /** The session rows of `claude agents --json` output (an array, or an object with one array value): {rows} or {error}. */
@@ -183,29 +257,6 @@ function folderKey(p, platform) {
   return platform === 'win32' ? bare.toLowerCase() : bare;
 }
 
-/**
- * The sessions a part may be handed to, latest startedAt first: rows of kind `interactive`, status `idle`, cwd this folder,
- * not the driver's pid, with a name no other row has; as {name, sessionId, pid}. {candidates, none}: none is why there
- * are no candidates.
- */
-export function pickSessions(rows, { cwd, driverPid, platform = process.platform }) {
-  const list = rows.filter((r) => r && typeof r === 'object');
-  const count = new Map();
-  for (const r of list) if (typeof r.name === 'string') count.set(r.name, (count.get(r.name) || 0) + 1);
-  const here = folderKey(cwd, platform);
-  const idle = list.filter((r) => r.kind === 'interactive' && r.status === 'idle' && typeof r.cwd === 'string' && folderKey(r.cwd, platform) === here && Number(r.pid) !== driverPid && typeof r.name === 'string' && r.name);
-  const started = (r) => {
-    const t = typeof r.startedAt === 'number' ? r.startedAt : Date.parse(r.startedAt);
-    return Number.isFinite(t) ? t : -Infinity;
-  };
-  const candidates = idle
-    .filter((r) => count.get(r.name) === 1)
-    .sort((a, b) => started(b) - started(a))
-    .map((r) => ({ name: r.name, sessionId: r.sessionId ?? null, pid: Number.isInteger(Number(r.pid)) && Number(r.pid) > 0 ? Number(r.pid) : null }));
-  if (candidates.length) return { candidates, none: null };
-  return { candidates, none: idle.length ? 'only sessions whose name another session shares are idle in this folder' : 'no idle interactive session is open in this folder' };
-}
-
 /** The last `end` event of a task at or after ms, or null. */
 function lastEndSince(dir, ms) {
   return readFrom(path.join(dir, 'progress.jsonl'), 0).events.findLast((e) => e.ev === 'end' && Date.parse(e.t) >= ms) ?? null;
@@ -225,62 +276,18 @@ function finishedDispatch(d, dir, live) {
   return commitDone(e) ? { status: e.status, stage: e.stage } : null;
 }
 
-/** The pids other dispatches and open stages of this working tree hold, apart from part's own dispatch. */
-function busyPids(cwd, part, { now, alive, agentStaleMs }) {
-  const am = path.join(cwd, '.am');
-  const pids = new Set();
-  let names = [];
-  try {
-    names = readdirSync(am, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-  } catch {
-    // No .am folder.
-  }
-  for (const name of names) {
-    const dir = path.join(am, name);
-    if (name !== part) {
-      const d = readDispatch(dir);
-      const live = d ? liveClaim(dir, { now, alive, staleMs: agentStaleMs }) : null;
-      if (d && (d.state === 'open' || live)) {
-        if (Number.isInteger(d.target?.pid)) pids.add(d.target.pid);
-        if (live) pids.add(live.pid);
-      }
-    }
-    const rec = readJson(path.join(dir, AGENT_RECORD));
-    if (rec && typeof rec === 'object' && !rec.ended && Number.isInteger(rec.pid) && rec.pid > 0 && alive(rec.pid)) pids.add(rec.pid);
-  }
-  return pids;
-}
-
-/** The sessionIds earlier dispatches of the owner's other parts (.am/<owner>-p<k>/) went to. */
-function usedSessions(cwd, owner, part) {
-  const am = path.join(cwd, '.am');
-  const re = new RegExp(`^${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-p\\d+$`);
-  const used = new Set();
-  let names = [];
-  try {
-    names = readdirSync(am, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== part && re.test(d.name)).map((d) => d.name);
-  } catch {
-    // No .am folder.
-  }
-  for (const name of names) {
-    const id = readDispatch(path.join(am, name))?.target?.sessionId;
-    if (id) used.add(id);
-  }
-  return used;
-}
-
-/** The message that hands a part to the target session. */
+/** The request that hands a part to the launched session: one line (no line break or `"`: it may pass cmd.exe). */
 export function relayMessage({ cwd, ownRoot, part, id, push }) {
   const flow = `${ownRoot.split(path.sep).join('/')}/flow/relay-part.md`;
   return [
-    `am-auto relay request: run part ${part} of ${cwd} (dispatch ${id}).`,
+    `am-auto relay request: run part ${part} of ${cwd}, dispatch ${id}`,
     `Repository root: ${cwd}`,
     `Flow file: ${flow}`,
     `Part: ${part}`,
     `Dispatch: ${id}`,
     `Push: ${push ? 'yes' : 'no'}`,
     'Read the flow file and follow it for this part. Do not reply to the sender.',
-  ].join('\n');
+  ].join('; ');
 }
 
 /** The owner of a part slug (`<owner>-p<k>` whose request.md starts with its part line and whose owner has a plan), or {error}. */
@@ -481,6 +488,26 @@ const dispatchRel = (part) => `.am/${part}/${DISPATCH_FILE}`;
 /** The part and id of `claim`, `wait` (and the first two of `outcome` and `close`), or null. */
 const partAndId = (part, id) => SLUG.test(part || '') && ID.test(id || '');
 
+/** The first line of a command's output, at most 200 characters. */
+const firstLine = (text) => String(text || '').trim().split('\n')[0].trim().slice(0, 200);
+
+/** The rows of a `claude agents --json` run (listAgents' result): {rows} or {error}. */
+function listedRows(listed, ms = LIST_MS) {
+  if (listed?.spawnError) return { error: listed.spawnError };
+  if (listed?.timedOut) return { error: `claude agents --json did not end within ${Math.round(ms / 1000)} seconds` };
+  if (listed?.code !== 0) return { error: `claude agents --json ended with code ${listed?.code}${firstLine(listed?.stderr) ? `: ${firstLine(listed.stderr)}` : ''}` };
+  return parseAgents(listed.stdout);
+}
+
+/** Calls a claude command function; a throw becomes a spawnError. */
+async function claudeCall(fn, args) {
+  try {
+    return await fn(args);
+  } catch (err) {
+    return { code: null, stdout: '', stderr: '', timedOut: false, spawnError: String(err?.message || err) };
+  }
+}
+
 async function dispatch(argv, o) {
   const [part, ...flags] = argv;
   if (!SLUG.test(part || '') || flags.some((f) => f !== '--push') || flags.length > 1) {
@@ -494,44 +521,104 @@ async function dispatch(argv, o) {
   if (session.error) return fail(session.error);
   const p = partOwner(cwd, part);
   if (p.error) return fail(p.error);
-  // The session list is read outside the lock: it may take a while.
-  let listed;
-  try {
-    listed = await o.listAgents({ claude: o.claude, cwd, env });
-  } catch (err) {
-    listed = { code: null, stdout: '', spawnError: String(err?.message || err) };
-  }
-  let rows = null;
-  let none = null;
-  if (listed?.spawnError) none = `list failed: ${listed.spawnError}`;
-  else if (listed?.timedOut) none = `list failed: claude agents --json did not end within ${Math.round(LIST_MS / 1000)} seconds`;
-  else if (listed?.code !== 0) none = `list failed: claude agents --json ended with code ${listed?.code}${String(listed?.stderr || '').trim() ? `: ${String(listed.stderr).trim().split('\n')[0].slice(0, 200)}` : ''}`;
-  else {
-    const parsed = parseAgents(listed.stdout);
-    if (parsed.error) none = `list failed: ${parsed.error}`;
-    else rows = parsed.rows;
-  }
-  const picked = rows ? pickSessions(rows, { cwd, driverPid: session.pid, platform: o.platform }) : { candidates: [], none };
   const dir = path.join(cwd, '.am', part);
-  const got = await withLock(o, () => {
+  // Lock A: a done or live dispatch is printed as it is; otherwise a new open dispatch (no target yet) replaces the last.
+  let id = null;
+  let prevBgId = null;
+  let driverMode = null;
+  const opened = await withLock(o, () => {
     const d = readDispatch(dir);
     const live = d ? liveClaim(dir, { now, alive, staleMs: o.agentStaleMs }) : null;
     const done = finishedDispatch(d, dir, live);
     if (done) return { dispatchId: d.id ?? null, target: d.target ?? null, done };
     if (live) return { dispatchId: d.id ?? null, target: d.target ?? null, resume: true };
-    if (!picked.candidates.length) return { none: picked.none };
-    const busy = busyPids(cwd, part, { now, alive, agentStaleMs: o.agentStaleMs });
-    const free = picked.candidates.filter((c) => !(c.pid !== null && busy.has(c.pid)));
-    if (!free.length) return { none: 'every idle session of this folder is the target of another dispatch or runs a stage' };
-    const used = usedSessions(cwd, p.owner, part);
-    const target = free.find((c) => !c.sessionId || !used.has(c.sessionId)) ?? free[0];
-    const id = o.newDispatchId();
-    const record = { id, part, target, driver: { pid: session.pid, sessionId: env.CLAUDE_CODE_SESSION_ID || null }, push, t: now(), state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null };
+    const prev = d && (d.state === 'open' || d.state === 'claimed') && typeof d.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
+    const newId = o.newDispatchId();
+    // The driver's permission mode the hook recorded on the mode call: used only when it is this session's and recent.
+    const modeFile = path.join(dir, DRIVER_MODE_FILE);
+    const dm = readJson(modeFile);
+    const own = typeof env.CLAUDE_CODE_SESSION_ID === 'string' && env.CLAUDE_CODE_SESSION_ID;
+    const age = dm && typeof dm === 'object' && Number.isFinite(dm.t) ? now() - dm.t : NaN;
+    const usable = dm && typeof dm === 'object' && DRIVER_MODES.includes(dm.mode) && own && typeof dm.sessionId === 'string' && dm.sessionId === own && age >= 0 && age <= DRIVER_MODE_MS;
+    const launchMode = usable ? dm.mode : null;
+    const record = { id: newId, part, target: null, driver: { pid: session.pid, sessionId: env.CLAUDE_CODE_SESSION_ID || null }, mode: launchMode, push, t: now(), state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null };
     const writeErr = writeAtomic(path.join(dir, DISPATCH_FILE), `${JSON.stringify(record)}\n`);
+    try {
+      rmSync(modeFile, { force: true });
+    } catch {}
     if (writeErr) return { error: `could not write ${dispatchRel(part)}: ${writeErr}` };
-    return { dispatchId: id, target, message: relayMessage({ cwd, ownRoot: o.ownRoot, part, id, push }), resume: false };
+    id = newId;
+    prevBgId = prev;
+    driverMode = launchMode;
+    return null;
   });
-  return result(o.out, dispatchLine(got.busy ? { error: got.busy } : got.value));
+  if (opened.busy) return fail(opened.busy);
+  if (opened.value) return result(o.out, dispatchLine(opened.value));
+  // Every claude command runs outside the lock: the session of the replaced dispatch is stopped, then a new one launched.
+  const base = { claude: o.claude, cwd, env };
+  if (prevBgId) await claudeCall(o.stopSession, { ...base, id: prevBgId });
+  const name = relayName(part, id);
+  const launched = await claudeCall(o.launchSession, { ...base, name, prompt: relayMessage({ cwd, ownRoot: o.ownRoot, part, id, push }), permissionMode: driverMode, model: RELAY_SESSION_MODEL });
+  let failure = null;
+  let bgId = null;
+  if (launched?.spawnError) failure = `launch failed: ${launched.spawnError}`;
+  else if (launched?.timedOut) failure = `launch failed: did not end within ${Math.round(LAUNCH_MS / 1000)} seconds`;
+  else if (launched?.code !== 0) failure = `launch failed: ended with code ${launched?.code}${firstLine(launched?.stderr) ? `: ${firstLine(launched.stderr)}` : ''}`;
+  else {
+    const got = parseLaunched(launched.stdout);
+    // A launch line with another name still names a session this launch started: it is stopped below.
+    if (got) bgId = got.id;
+    if (!got || got.name !== name) failure = `launch failed: the output is not understood: ${firstLine(launched.stdout)}`;
+  }
+  // The launched session is confirmed in the list (it may be listed a little after the launch prints).
+  let rows = null;
+  let row = null;
+  if (!failure) {
+    const here = folderKey(cwd, o.platform);
+    const began = Date.now();
+    let lastError = 'no such row';
+    for (;;) {
+      const listed = listedRows(await claudeCall(o.listAgents, base));
+      if (listed.rows) {
+        rows = listed.rows;
+        lastError = 'no such row';
+        row = rows.find((r) => r && typeof r === 'object' && r.id === bgId && r.name === name && typeof r.cwd === 'string' && folderKey(r.cwd, o.platform) === here) ?? null;
+        if (row) break;
+      } else lastError = listed.error;
+      const left = o.launchConfirmMs - (Date.now() - began);
+      if (left <= 0) break;
+      await sleep(Math.min(o.relayPollMs, left));
+    }
+    if (!row) failure = `launch failed: session ${bgId} is not in claude agents --json (${lastError})`;
+  }
+  // Lock B: the target joins the dispatch (even one already claimed); a failed launch closes the dispatch while it is open.
+  const pid = Number(row?.pid);
+  const target = bgId ? { bgId, name, sessionId: row?.sessionId ?? null, pid: Number.isInteger(pid) && pid > 0 ? pid : null } : null;
+  const merged = await withLock(o, () => {
+    const d = readDispatch(dir);
+    if (!d || d.id !== id) return { none: `superseded: the dispatch of ${part} is no longer ${id}` };
+    // A claimed dispatch whose session was only confirmed too late is kept: that session runs the part.
+    if (!failure || (d.state === 'claimed' && bgId)) {
+      const writeErr = rewrite(dir, d, { target });
+      return writeErr ? { none: `launch failed: could not write ${dispatchRel(part)}: ${writeErr}` } : { ok: true };
+    }
+    if (d.state === 'open') rewrite(dir, d, { state: 'closed', reason: failure });
+    return { none: failure };
+  });
+  if (!merged.value?.ok) {
+    const stopped = bgId ? '; the launched session was stopped' : '';
+    if (bgId) await claudeCall(o.stopSession, { ...base, id: bgId });
+    const why = merged.busy ? `${failure ? `${failure}; ` : ''}${merged.busy}` : merged.value.none;
+    return result(o.out, dispatchLine({ none: `${why}${stopped}` }));
+  }
+  // Only after a launch that holds: earlier relay sessions of this part in this folder are stopped (not another folder's, not this one).
+  if (rows) {
+    const here = folderKey(cwd, o.platform);
+    for (const r of rows) {
+      if (r && typeof r === 'object' && r.kind === 'background' && typeof r.id === 'string' && r.id && r.id !== bgId && typeof r.cwd === 'string' && folderKey(r.cwd, o.platform) === here && isRelayName(r.name, part)) await claudeCall(o.stopSession, { ...base, id: r.id });
+    }
+  }
+  return result(o.out, dispatchLine({ dispatchId: id, target, resume: false }));
 }
 
 /** Rewrites dispatch.json with fields: null, or the error text. */
@@ -585,6 +672,26 @@ async function outcome(argv, o) {
   return result(o.out, got.busy ? { recorded: false, reason: got.busy } : got.value);
 }
 
+/** `mode <part>`: the mode the hook has just recorded for this session, else null (and a record that is not is removed). */
+function mode(argv, o) {
+  const [part, ...rest] = argv;
+  if (!SLUG.test(part || '') || rest.length) {
+    o.err.write(USAGE);
+    return 1;
+  }
+  const file = path.join(o.cwd, '.am', part, DRIVER_MODE_FILE);
+  const dm = readJson(file);
+  const own = typeof o.env.CLAUDE_CODE_SESSION_ID === 'string' && o.env.CLAUDE_CODE_SESSION_ID;
+  const age = dm && typeof dm === 'object' && Number.isFinite(dm.t) ? o.now() - dm.t : NaN;
+  if (dm && typeof dm === 'object' && own && dm.sessionId === own && age >= 0 && age <= MODE_FRESH_MS) return result(o.out, { ok: true, mode: dm.mode ?? null });
+  if (existsSync(file)) {
+    try {
+      rmSync(file, { force: true });
+    } catch {}
+  }
+  return result(o.out, { ok: true, mode: null });
+}
+
 async function close(argv, o) {
   const [part, id, reason, ...rest] = argv;
   if (!partAndId(part, id) || !String(reason || '').trim() || rest.length) {
@@ -612,10 +719,16 @@ async function wait(argv, o) {
   const { now, alive } = o;
   const dir = path.join(o.cwd, '.am', part);
   const file = path.join(dir, DISPATCH_FILE);
+  const began = Date.now();
+  // Every claude call and lock wait of this wait ends by the deadline: a call gets only the time left (at most LIST_MS).
+  const deadline = began + o.relayWaitMs + o.relaySlackMs;
+  const budget = () => Math.min(LIST_MS, deadline - Date.now());
+  const lockO = () => ({ ...o, lockWaitMs: Math.max(0, Math.min(o.lockWaitMs, deadline - Date.now())) });
+  const base = { claude: o.claude, cwd: o.cwd, env: o.env };
   // Closes the dispatch as `state` when it is still as it was seen and `still()` still holds under the lock (a start may have
   // run while this waited for the lock): the result line, or null to look again.
   const closeAs = async (seen, state, text, still) => {
-    const got = await withLock(o, () => {
+    const got = await withLock(lockO(), () => {
       const d = readDispatch(dir);
       if (!d || d.id !== seen.id || d.state !== seen.state || d.claimedBy !== seen.claimedBy || !still()) return null;
       return rewrite(dir, d, { state: 'closed', reason: `${state}: ${text}` }) ? null : waitLine({ state, reason: text });
@@ -638,12 +751,109 @@ async function wait(argv, o) {
     if (!claimed && now() - Number(d.t) > o.claimMs) return closeAs(d, 'unclaimed', `not claimed within ${Math.round(o.claimMs / 60000)} minutes`, () => true);
     const stale = () => now() - dispatchActivity(dir) > o.agentStaleMs;
     if (claimed && stale()) return closeAs(d, 'stale', `no activity for ${Math.round(o.agentStaleMs / 60000)} minutes`, stale);
-    return null;
+    return listed(d);
   };
-  const began = Date.now();
+  // The launched session as `claude agents --json` shows it, read every relayListMs: blocked, or done with no open stage, or
+  // gone from the list after it was listed, on two lists in a row with nothing recorded in between, closes the dispatch.
+  // The count lives in this process only (writing it would move the activity it compares).
+  let seenRow = null;
+  let streak = { kind: null, activity: 0 };
+  let lastList = -Infinity;
+  const openStage = () => {
+    const rec = readJson(path.join(dir, AGENT_RECORD));
+    return Boolean(rec) && typeof rec === 'object' && !Array.isArray(rec) && !rec.ended;
+  };
+  const listed = async (d) => {
+    const bgId = typeof d.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
+    if (!bgId || Date.now() - lastList < o.relayListMs || Date.now() - began >= o.relayWaitMs) return null;
+    const ms = budget();
+    if (ms <= 0) return null;
+    // A sessionId or pid in the target means dispatch already saw the session listed.
+    if (seenRow === null) seenRow = d.target.sessionId != null || d.target.pid != null;
+    const got = listedRows(await claudeCall(o.listAgents, { ...base, timeoutMs: ms }), ms);
+    lastList = Date.now();
+    if (!got.rows) {
+      streak.kind = null;
+      return null;
+    }
+    const row = got.rows.find((r) => r && typeof r === 'object' && r.id === bgId) ?? null;
+    if (row) seenRow = true;
+    let kind = null;
+    if (row?.state === 'blocked') kind = 'blocked';
+    else if (row?.state === 'done' && !openStage()) kind = 'gone-done';
+    else if (!row && seenRow) kind = 'gone-missing';
+    if (!kind) {
+      streak.kind = null;
+      return null;
+    }
+    // The list says the session does not work: a claim whose part already ended with a commit is taken as not live.
+    const fin = finishedDispatch(d, dir, null);
+    if (fin) return waitLine({ state: 'ended', status: fin.status, stage: fin.stage });
+    const activity = dispatchActivity(dir);
+    if (kind !== streak.kind) {
+      streak = { kind, activity };
+      return null;
+    }
+    if (activity !== streak.activity) {
+      streak.activity = activity;
+      return null;
+    }
+    const still = () => dispatchActivity(dir) === streak.activity && !finishedDispatch(readDispatch(dir), dir, null);
+    if (kind === 'blocked') return closeAs(d, 'blocked', `the launched session ${bgId} waits in claude agents --json (state blocked) and nothing was recorded for ${Math.round(o.relayListMs / 1000)} seconds`, still);
+    return closeAs(d, 'gone', kind === 'gone-done' ? `the launched session ${bgId} is done with no outcome recorded` : `the launched session ${bgId} is no longer in claude agents --json`, still);
+  };
+  // Once wait prints a final line, the launched session is stopped, and removed from the list when the part ended well or
+  // waits for the user (rm); the others stay stopped in the list to be looked at. Only this dispatch's session, by id, name
+  // and folder. The result goes to `released` of an ended or closed record; done false (no time, list failed) is done again
+  // by the next wait.
+  const callError = (res) => (res?.spawnError ? res.spawnError : res?.timedOut ? 'timed out' : res?.code !== 0 ? `code ${res?.code}${firstLine(res?.stderr) ? `: ${firstLine(res.stderr)}` : ''}` : null);
+  const release = async (r) => {
+    if (r.state === 'running' || (r.state === 'closed' && r.reason === 'superseded')) return;
+    const d = readDispatch(dir);
+    const bgId = typeof d?.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
+    if (!d || d.id !== id || !bgId || d.released?.done === true) return;
+    const action = r.state === 'ended' && [...COMMIT_DONE, 'NEEDS_DECISION', 'unable'].includes(r.status) ? 'rm' : 'stop';
+    const rel = { action, stopped: false, removed: false, done: false, note: '' };
+    const doIt = async () => {
+      let ms = budget();
+      if (ms <= 0) return void (rel.note = 'no time left');
+      const got = listedRows(await claudeCall(o.listAgents, { ...base, timeoutMs: ms }), ms);
+      if (!got.rows) return void (rel.note = `list failed: ${got.error}`);
+      const row = got.rows.find((x) => x && typeof x === 'object' && x.id === bgId);
+      rel.done = true;
+      if (!row) return void (rel.note = 'not listed');
+      if (row.name !== relayName(part, id) || typeof row.cwd !== 'string' || folderKey(row.cwd, o.platform) !== folderKey(o.cwd, o.platform)) return void (rel.note = `not this dispatch's session (${row.name})`);
+      ms = budget();
+      if (ms <= 0) {
+        rel.done = false;
+        return void (rel.note = 'no time left');
+      }
+      const stopErr = callError(await claudeCall(o.stopSession, { ...base, id: bgId, timeoutMs: ms }));
+      if (stopErr) return void (rel.note = `stop failed: ${stopErr}`);
+      rel.stopped = true;
+      if (action !== 'rm') return;
+      ms = budget();
+      if (ms <= 0) {
+        rel.done = false;
+        return void (rel.note = 'no time left');
+      }
+      const rmErr = callError(await claudeCall(o.removeSession, { ...base, id: bgId, timeoutMs: ms }));
+      if (rmErr) rel.note = `rm failed: ${rmErr}`;
+      else rel.removed = true;
+    };
+    await doIt();
+    // Written only to an ended or closed record: a write to a claimed one would move its activity and keep the claim live.
+    await withLock(lockO(), () => {
+      const cur = readDispatch(dir);
+      if (cur && cur.id === id && (cur.state === 'ended' || cur.state === 'closed')) rewrite(dir, cur, { released: { ...rel, t: now() } });
+    });
+  };
   for (;;) {
     const r = await look();
-    if (r) return result(o.out, r);
+    if (r) {
+      await release(r);
+      return result(o.out, r);
+    }
     const left = o.relayWaitMs - (Date.now() - began);
     if (left <= 0) return result(o.out, waitLine({ state: 'running' }));
     await sleep(Math.min(o.relayPollMs, left));
@@ -744,12 +954,13 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, core = () => findCore(), out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, claimMs = CLAIM_MS } = {}) {
-  const o = { cwd, env, ownRoot, core, out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, platform, relayWaitMs, relayPollMs, claimMs };
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, core = () => findCore(), out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS } = {}) {
+  const o = { cwd, env, ownRoot, core, out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'end') return end(rest, o);
   if (command === 'dispatch') return dispatch(rest, o);
+  if (command === 'mode') return mode(rest, o);
   if (command === 'claim') return claim(rest, o);
   if (command === 'outcome') return outcome(rest, o);
   if (command === 'wait') return wait(rest, o);
