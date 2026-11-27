@@ -101,6 +101,7 @@ test('apply writes a changed value into every place that carries it, and check i
   const row = (label, v) => `| ${label} | \`${v.model}\` | \`${v.effort}\` |\n`;
   assert.ok(read(base, 'README.md').includes(row('`am:commit`', commit)) && read(base, 'README.md').includes(row('Codex 2차 의견', codex)));
   assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 전달 에이전트(`am-auto:relay-part`)', relayPart)), 'relay-part README row');
+  assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음)', relaySession)), 'relay-session README row');
   assert.ok(read(base, 'orchestrator/README.md').includes(row('커밋(`commit`)', commit)));
   const userFiles = read(base, 'plugin/scripts/user-files.mjs');
   assert.ok(userFiles.includes(`\n  commit: { model: '${commit.model}', effort: '${commit.effort}' },`));

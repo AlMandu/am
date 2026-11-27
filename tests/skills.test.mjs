@@ -473,9 +473,10 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   const agent = readFileSync(path.join(AGENTS_DIR, 'relay-part.md'), 'utf8');
   for (const s of ['`part <slug>; push <yes|no>; script <path>`', '`AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->`']) assert.ok(agent.includes(s), s);
   assert.ok(parts.includes('`AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->`'), 'the result line');
-  for (const s of ['ended', 'COMMITTED', 'NOTHING', 'NEEDS_DECISION', 'unable', 'none', 'running', 'closed', 'gone', 'unclaimed', 'stale', 'blocked', 'error', '--part']) assert.ok(parts.includes(`\`${s}\``), s);
+  for (const s of ['ended', 'COMMITTED', 'NOTHING', 'NEEDS_DECISION', 'unable', 'none', 'running', 'closed', 'gone', 'unclaimed', 'stale', 'blocked', 'error']) assert.ok(parts.includes(`\`${s}\``), s);
   for (const s of [`${cmd} mode <slug>-p<k>`, `${cmd} card <slug>-p<k>`, `${cmd} answer <slug>-p<k> <that file>`]) assert.ok(parts.includes(`\`${s}\``), s);
-  for (const s of ['same permission mode', 'could not run stage agents', 'a stage agent may still be running in the receiving session', 'this skill with the parent slug', 'is not that result, so ignore it', '`card` ending with exit code 2 (no open card) goes to loop step 3 again, once; a second time stops', 'the stage from the line, or that it is unknown when `-`']) assert.ok(parts.includes(s), s);
+  for (const s of ['could not run stage agents', 'stays in the `claude agents` list', 'a new background session', 'this skill with the parent slug', 'is not that result, so ignore it', '`card` ending with exit code 2 (no open card) goes to loop step 3 again, once; a second time stops', 'the stage from the line, or that it is unknown when `-`']) assert.ok(parts.includes(s), s);
+  assert.ok(!parts.includes('decision card whether the user will open'), 'no card asking for another session');
   // Every state the relay agent and wait can end with is one this skill names.
   const script = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8');
   const waitStates = [...script.matchAll(/(?:waitLine\(\{ state: |closeAs\(d, )'([a-z]+)'/g)].map((m) => m[1]);

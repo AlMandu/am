@@ -150,6 +150,7 @@ export function targets() {
         ['`am-auto:agent` 점검 단계 에이전트(`am-auto:stage-check`)', m.am.check],
         ['`am-auto:agent` 커밋 단계 에이전트(`am-auto:stage-commit`·`am-auto:stage-commit-push`)', m.am.commit],
         ['`am-auto:relay` 전달 에이전트(`am-auto:relay-part`)', m['am-auto']['relay-part']],
+        ['`am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음)', m['am-auto']['relay-session']],
         ['Codex 2차 의견', m.am['codex-opinion'], m.am['codex-opinion'].model ? undefined : '사용자의 codex 설정'],
       ]),
     ),
