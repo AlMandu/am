@@ -654,7 +654,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - Claude Code: `/plugin marketplace update am-workflow` 뒤 `/plugin update am@am-workflow`(설치한 am-auto·am-util 도 같은 모양으로), 그리고 재시작
 - Codex: `codex plugin marketplace upgrade` (Git 저장소일 때) 또는 `codex plugin remove am@am-workflow` 후 `codex plugin add am@am-workflow`(am-util 도 같은 모양으로). 훅이 바뀌었으면 다시 신뢰
 - 0.1.67 로 올리면 자동 실행 명령과 land 가 am 에서 빠집니다. 계속 쓰려면 위 "설치" 대로 am-auto(Claude Code)·am-util 을 설치합니다.
-- am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다. am 0.1.71 과 함께 업데이트합니다.
+- am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다.
 - am-util 0.1.3·am-art 0.1.4 부터 am-art 의 git-sync 는 `/am-util:git-sync` 로 옮겨졌습니다. 아트 PC 는 am-util 도 설치·업데이트합니다. am-art 0.1.4 의 옛 자리는 새 명령을 알려 주기만 했고, 0.1.5 에서 없앴습니다.
 
 ## 개발
