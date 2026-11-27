@@ -25,8 +25,12 @@
 //   outcome <part> <id> <status> <stage|->   records the end of a dispatch CLAUDE_PID claimed, once ({recorded, reason}).
 //   wait <part> <id>
 //     Looks at the dispatch until it ends, is closed, its session is gone, it stays unclaimed or goes stale (the last
-//     three close it under the lock), or about 9 minutes pass. Prints {state, status, stage, reason}; state is ended,
-//     closed, gone, unclaimed, stale or running.
+//     three close it under the lock), or about 9 minutes pass. Every minute it also reads the launched session (target.bgId)
+//     in `claude agents --json`: blocked, or done with no open stage, or no longer listed, on two lists in a row with nothing
+//     recorded in between, closes it as blocked or gone. Prints {state, status, stage, reason}; state is ended, closed,
+//     gone, unclaimed, stale, blocked or running. Before a final line it stops the launched session (`claude stop`) and,
+//     after COMMITTED, NOTHING, NEEDS_DECISION or unable, removes it (`claude rm`); what was done goes to `released` of an
+//     ended or closed record. Its claude calls and lock waits end within RELAY_SLACK_MS past RELAY_WAIT_MS.
 //   close <part> <id> <reason>   closes the dispatch while it is still open ({closed, reason}).
 //   card <slug>
 //     Prints every open decision card of plan.md (between `<!-- am:card OPEN -->` and `<!-- am:card end -->`), as written.
@@ -67,6 +71,10 @@ export const LIST_MS = 2 * 60000;
 // How long one `wait` looks before it prints `running`, and how long an open dispatch may stay unclaimed.
 export const RELAY_WAIT_MS = 9 * 60000;
 export const CLAIM_MS = 15 * 60000;
+// How often `wait` reads `claude agents --json` for the launched session, and how long past RELAY_WAIT_MS its claude
+// calls (the list, stop and rm) may still run, so that one `wait` stays within the caller's 10-minute Bash call.
+export const RELAY_LIST_MS = 60000;
+export const RELAY_SLACK_MS = 30000;
 const DISPATCH_KEYS = ['dispatchId', 'target', 'resume', 'done', 'none', 'error'];
 const WAIT_KEYS = ['state', 'status', 'stage', 'reason'];
 // Commit-stage ends after which a part is done.
@@ -155,9 +163,9 @@ async function withLock(o, fn) {
 }
 
 /** Runs `claude agents --json` (the claude command array): exec's result {code, stdout, stderr, timedOut, spawnError}. */
-export function listAgents({ claude, cwd, env }) {
+export function listAgents({ claude, cwd, env, timeoutMs = LIST_MS }) {
   const [cmd, ...pre] = claude;
-  return exec(cmd, [...pre, 'agents', '--json'], { cwd, env, timeoutMs: LIST_MS, track: NO_TRACK });
+  return exec(cmd, [...pre, 'agents', '--json'], { cwd, env, timeoutMs, track: NO_TRACK });
 }
 
 // How long `claude --bg` may run (it ends in about 2 seconds once the session is launched).
@@ -183,9 +191,15 @@ export function launchSession({ claude, cwd, env, name, prompt }) {
 }
 
 /** Stops a background session `claude stop <id>`: exec's result. */
-export function stopSession({ claude, cwd, env, id }) {
+export function stopSession({ claude, cwd, env, id, timeoutMs = LIST_MS }) {
   const [cmd, ...pre] = claude;
-  return exec(cmd, [...pre, 'stop', id], { cwd, env, timeoutMs: LIST_MS, track: NO_TRACK });
+  return exec(cmd, [...pre, 'stop', id], { cwd, env, timeoutMs, track: NO_TRACK });
+}
+
+/** Removes a stopped background session from the list `claude rm <id>`: exec's result. */
+export function removeSession({ claude, cwd, env, id, timeoutMs = LIST_MS }) {
+  const [cmd, ...pre] = claude;
+  return exec(cmd, [...pre, 'rm', id], { cwd, env, timeoutMs, track: NO_TRACK });
 }
 
 /** The `backgrounded · <id> · <name>` line of `claude --bg` output (any line): {id, name}, or null. */
@@ -463,9 +477,9 @@ const partAndId = (part, id) => SLUG.test(part || '') && ID.test(id || '');
 const firstLine = (text) => String(text || '').trim().split('\n')[0].trim().slice(0, 200);
 
 /** The rows of a `claude agents --json` run (listAgents' result): {rows} or {error}. */
-function listedRows(listed) {
+function listedRows(listed, ms = LIST_MS) {
   if (listed?.spawnError) return { error: listed.spawnError };
-  if (listed?.timedOut) return { error: `claude agents --json did not end within ${Math.round(LIST_MS / 1000)} seconds` };
+  if (listed?.timedOut) return { error: `claude agents --json did not end within ${Math.round(ms / 1000)} seconds` };
   if (listed?.code !== 0) return { error: `claude agents --json ended with code ${listed?.code}${firstLine(listed?.stderr) ? `: ${firstLine(listed.stderr)}` : ''}` };
   return parseAgents(listed.stdout);
 }
@@ -658,10 +672,16 @@ async function wait(argv, o) {
   const { now, alive } = o;
   const dir = path.join(o.cwd, '.am', part);
   const file = path.join(dir, DISPATCH_FILE);
+  const began = Date.now();
+  // Every claude call and lock wait of this wait ends by the deadline: a call gets only the time left (at most LIST_MS).
+  const deadline = began + o.relayWaitMs + o.relaySlackMs;
+  const budget = () => Math.min(LIST_MS, deadline - Date.now());
+  const lockO = () => ({ ...o, lockWaitMs: Math.max(0, Math.min(o.lockWaitMs, deadline - Date.now())) });
+  const base = { claude: o.claude, cwd: o.cwd, env: o.env };
   // Closes the dispatch as `state` when it is still as it was seen and `still()` still holds under the lock (a start may have
   // run while this waited for the lock): the result line, or null to look again.
   const closeAs = async (seen, state, text, still) => {
-    const got = await withLock(o, () => {
+    const got = await withLock(lockO(), () => {
       const d = readDispatch(dir);
       if (!d || d.id !== seen.id || d.state !== seen.state || d.claimedBy !== seen.claimedBy || !still()) return null;
       return rewrite(dir, d, { state: 'closed', reason: `${state}: ${text}` }) ? null : waitLine({ state, reason: text });
@@ -684,12 +704,109 @@ async function wait(argv, o) {
     if (!claimed && now() - Number(d.t) > o.claimMs) return closeAs(d, 'unclaimed', `not claimed within ${Math.round(o.claimMs / 60000)} minutes`, () => true);
     const stale = () => now() - dispatchActivity(dir) > o.agentStaleMs;
     if (claimed && stale()) return closeAs(d, 'stale', `no activity for ${Math.round(o.agentStaleMs / 60000)} minutes`, stale);
-    return null;
+    return listed(d);
   };
-  const began = Date.now();
+  // The launched session as `claude agents --json` shows it, read every relayListMs: blocked, or done with no open stage, or
+  // gone from the list after it was listed, on two lists in a row with nothing recorded in between, closes the dispatch.
+  // The count lives in this process only (writing it would move the activity it compares).
+  let seenRow = null;
+  let streak = { kind: null, activity: 0 };
+  let lastList = -Infinity;
+  const openStage = () => {
+    const rec = readJson(path.join(dir, AGENT_RECORD));
+    return Boolean(rec) && typeof rec === 'object' && !Array.isArray(rec) && !rec.ended;
+  };
+  const listed = async (d) => {
+    const bgId = typeof d.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
+    if (!bgId || Date.now() - lastList < o.relayListMs || Date.now() - began >= o.relayWaitMs) return null;
+    const ms = budget();
+    if (ms <= 0) return null;
+    // A sessionId or pid in the target means dispatch already saw the session listed.
+    if (seenRow === null) seenRow = d.target.sessionId != null || d.target.pid != null;
+    const got = listedRows(await claudeCall(o.listAgents, { ...base, timeoutMs: ms }), ms);
+    lastList = Date.now();
+    if (!got.rows) {
+      streak.kind = null;
+      return null;
+    }
+    const row = got.rows.find((r) => r && typeof r === 'object' && r.id === bgId) ?? null;
+    if (row) seenRow = true;
+    let kind = null;
+    if (row?.state === 'blocked') kind = 'blocked';
+    else if (row?.state === 'done' && !openStage()) kind = 'gone-done';
+    else if (!row && seenRow) kind = 'gone-missing';
+    if (!kind) {
+      streak.kind = null;
+      return null;
+    }
+    // The list says the session does not work: a claim whose part already ended with a commit is taken as not live.
+    const fin = finishedDispatch(d, dir, null);
+    if (fin) return waitLine({ state: 'ended', status: fin.status, stage: fin.stage });
+    const activity = dispatchActivity(dir);
+    if (kind !== streak.kind) {
+      streak = { kind, activity };
+      return null;
+    }
+    if (activity !== streak.activity) {
+      streak.activity = activity;
+      return null;
+    }
+    const still = () => dispatchActivity(dir) === streak.activity && !finishedDispatch(readDispatch(dir), dir, null);
+    if (kind === 'blocked') return closeAs(d, 'blocked', `the launched session ${bgId} waits in claude agents --json (state blocked) and nothing was recorded for ${Math.round(o.relayListMs / 1000)} seconds`, still);
+    return closeAs(d, 'gone', kind === 'gone-done' ? `the launched session ${bgId} is done with no outcome recorded` : `the launched session ${bgId} is no longer in claude agents --json`, still);
+  };
+  // Once wait prints a final line, the launched session is stopped, and removed from the list when the part ended well or
+  // waits for the user (rm); the others stay stopped in the list to be looked at. Only this dispatch's session, by id, name
+  // and folder. The result goes to `released` of an ended or closed record; done false (no time, list failed) is done again
+  // by the next wait.
+  const callError = (res) => (res?.spawnError ? res.spawnError : res?.timedOut ? 'timed out' : res?.code !== 0 ? `code ${res?.code}${firstLine(res?.stderr) ? `: ${firstLine(res.stderr)}` : ''}` : null);
+  const release = async (r) => {
+    if (r.state === 'running' || (r.state === 'closed' && r.reason === 'superseded')) return;
+    const d = readDispatch(dir);
+    const bgId = typeof d?.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
+    if (!d || d.id !== id || !bgId || d.released?.done === true) return;
+    const action = r.state === 'ended' && [...COMMIT_DONE, 'NEEDS_DECISION', 'unable'].includes(r.status) ? 'rm' : 'stop';
+    const rel = { action, stopped: false, removed: false, done: false, note: '' };
+    const doIt = async () => {
+      let ms = budget();
+      if (ms <= 0) return void (rel.note = 'no time left');
+      const got = listedRows(await claudeCall(o.listAgents, { ...base, timeoutMs: ms }), ms);
+      if (!got.rows) return void (rel.note = `list failed: ${got.error}`);
+      const row = got.rows.find((x) => x && typeof x === 'object' && x.id === bgId);
+      rel.done = true;
+      if (!row) return void (rel.note = 'not listed');
+      if (row.name !== relayName(part, id) || typeof row.cwd !== 'string' || folderKey(row.cwd, o.platform) !== folderKey(o.cwd, o.platform)) return void (rel.note = `not this dispatch's session (${row.name})`);
+      ms = budget();
+      if (ms <= 0) {
+        rel.done = false;
+        return void (rel.note = 'no time left');
+      }
+      const stopErr = callError(await claudeCall(o.stopSession, { ...base, id: bgId, timeoutMs: ms }));
+      if (stopErr) return void (rel.note = `stop failed: ${stopErr}`);
+      rel.stopped = true;
+      if (action !== 'rm') return;
+      ms = budget();
+      if (ms <= 0) {
+        rel.done = false;
+        return void (rel.note = 'no time left');
+      }
+      const rmErr = callError(await claudeCall(o.removeSession, { ...base, id: bgId, timeoutMs: ms }));
+      if (rmErr) rel.note = `rm failed: ${rmErr}`;
+      else rel.removed = true;
+    };
+    await doIt();
+    // Written only to an ended or closed record: a write to a claimed one would move its activity and keep the claim live.
+    await withLock(lockO(), () => {
+      const cur = readDispatch(dir);
+      if (cur && cur.id === id && (cur.state === 'ended' || cur.state === 'closed')) rewrite(dir, cur, { released: { ...rel, t: now() } });
+    });
+  };
   for (;;) {
     const r = await look();
-    if (r) return result(o.out, r);
+    if (r) {
+      await release(r);
+      return result(o.out, r);
+    }
     const left = o.relayWaitMs - (Date.now() - began);
     if (left <= 0) return result(o.out, waitLine({ state: 'running' }));
     await sleep(Math.min(o.relayPollMs, left));
@@ -790,8 +907,8 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, core = () => findCore(), out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, claimMs = CLAIM_MS } = {}) {
-  const o = { cwd, env, ownRoot, core, out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, launchConfirmMs, platform, relayWaitMs, relayPollMs, claimMs };
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, core = () => findCore(), out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS } = {}) {
+  const o = { cwd, env, ownRoot, core, out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'end') return end(rest, o);

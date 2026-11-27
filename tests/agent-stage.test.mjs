@@ -408,6 +408,10 @@ function fakes(repo, { result = null, effect = null, list = null, extra = [] } =
       calls.stop.push(a.id);
       return { code: 0, stdout: '', stderr: '' };
     },
+    removeSession: async (a) => {
+      seen(`rm ${a.id}`);
+      return { code: 0, stdout: '', stderr: '' };
+    },
   };
   return { calls, opts };
 }
@@ -710,7 +714,9 @@ test('start: a part another session claimed refuses other starts at once; --disp
 test('wait: ended, closed, gone, unclaimed, stale, running and superseded', async (t) => {
   const repo = makeParts(t);
   const id = 'x1-abcdef';
-  const w = async (o = {}) => (await relay(repo, ['wait', 'demo-p1', id], o)).json;
+  // The default target has a bgId: without fakes wait would run the real claude.
+  const f = fakes(repo, { list: () => ({ code: 0, stdout: '[]', stderr: '' }) });
+  const w = async (o = {}) => (await relay(repo, ['wait', 'demo-p1', id], { ...f.opts, ...o })).json;
   writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status: 'COMMITTED', stage: 'commit', t: 1 } });
   assert.deepEqual(await w(), { state: 'ended', status: 'COMMITTED', stage: 'commit', reason: null });
   writeD(repo.dir, 'demo-p1', { state: 'closed', reason: 'send failed' });
@@ -771,4 +777,156 @@ test('wait: ended, closed, gone, unclaimed, stale, running and superseded', asyn
   writeFileSync(dispatchFile(repo.dir), '{');
   assert.equal((await w()).state, 'running');
   assert.equal((await relay(repo, ['wait', 'demo-p1'])).code, 1);
+});
+
+/** A fake listAgents that returns the lists of seq in turn (an array of rows, or a failed run), then the last again. */
+function listSeq(seq, effect = null) {
+  let i = 0;
+  return async () => {
+    const v = seq[Math.min(i++, seq.length - 1)];
+    if (effect) effect(i);
+    return Array.isArray(v) ? { code: 0, stdout: JSON.stringify(v), stderr: '' } : v;
+  };
+}
+const noCall = async () => ({ code: 0, stdout: '', stderr: '' });
+
+test('wait: blocked and gone from claude agents --json', async (t) => {
+  const repo = makeParts(t);
+  const id = 'x1-abcdef';
+  const name = relayName('demo-p1', id);
+  const row = (fields = {}) => bgRow(repo.dir, 'b-A', name, fields);
+  const blocked = [row({ state: 'blocked' })];
+  const working = [row({ state: 'working' })];
+  const done = [row({ state: 'done' })];
+  const FAIL = { code: 1, stdout: '', stderr: 'no' };
+  const unseen = { target: { bgId: 'b-A', name, sessionId: null, pid: null } };
+  const claimed = (fields = {}) => writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: OTHER, claimedAt: Date.now(), ...fields });
+  const w = async (seq, o = {}) => (await relay(repo, ['wait', 'demo-p1', id], { listAgents: listSeq(seq, o.effect), stopSession: noCall, removeSession: noCall, relayListMs: 20, relayPollMs: 5, relayWaitMs: 300, ...o })).json;
+  const stageFile = path.join(repo.dir, '.am', 'demo-p1', AGENT_RECORD);
+  // Blocked once, then working: running, the record still claimed.
+  claimed();
+  assert.equal((await w([blocked, working])).state, 'running');
+  assert.equal(readD(repo.dir, 'demo-p1').state, 'claimed');
+  // Blocked on two lists with nothing recorded: closed as blocked.
+  const b = await w([blocked]);
+  assert.equal(b.state, 'blocked');
+  assert.match(b.reason, /the launched session b-A waits in claude agents --json \(state blocked\) and nothing was recorded for 0 seconds/);
+  assert.deepEqual([readD(repo.dir, 'demo-p1').state, readD(repo.dir, 'demo-p1').reason.startsWith('blocked: ')], ['closed', true]);
+  // Blocked, but the stage records something between the lists: running.
+  claimed();
+  writeFileSync(stageFile, JSON.stringify({ pid: OTHER, stage: 'do' }));
+  const moved = (n) => {
+    const at = new Date(Date.now() + n * 1000);
+    utimesSync(stageFile, at, at);
+  };
+  assert.equal((await w([blocked], { effect: moved })).state, 'running');
+  rmSync(stageFile);
+  // Listed, then no longer listed: gone. Never listed (no sessionId or pid in the target): running.
+  claimed(unseen);
+  const g = await w([working, []]);
+  assert.equal(g.state, 'gone');
+  assert.match(g.reason, /no longer in claude agents/);
+  claimed(unseen);
+  assert.equal((await w([[]])).state, 'running');
+  // A target with a sessionId was listed by dispatch: missing from the first list is gone.
+  claimed();
+  assert.equal((await w([[]])).state, 'gone');
+  // Done with no stage record: gone; done while a stage is open (no ended): running.
+  claimed();
+  const dn = await w([done]);
+  assert.equal(dn.state, 'gone');
+  assert.match(dn.reason, /done with no outcome/);
+  claimed();
+  writeFileSync(stageFile, JSON.stringify({ pid: OTHER, stage: 'do' }));
+  assert.equal((await w([done])).state, 'running');
+  rmSync(stageFile);
+  // A failed list: running; and it starts the count again.
+  claimed();
+  assert.equal((await w([FAIL])).state, 'running');
+  assert.equal((await w([blocked, FAIL, blocked, working])).state, 'running');
+  assert.equal(readD(repo.dir, 'demo-p1').state, 'claimed');
+  // The commit stage ended while the list shows the session blocked or done: ended, the record left claimed and not written.
+  for (const seq of [[blocked], [done]]) {
+    claimed({ claimedAt: Date.now() - 60000 });
+    taskEvents(repo.dir, 'demo-p1', [{ ev: 'end', text: 'e', stage: 'commit', status: 'COMMITTED' }]);
+    const old = new Date(Date.now() - 5000);
+    utimesSync(dispatchFile(repo.dir), old, old);
+    assert.deepEqual(await w(seq), { state: 'ended', status: 'COMMITTED', stage: 'commit', reason: null });
+    const d = readD(repo.dir, 'demo-p1');
+    assert.equal(d.state, 'claimed');
+    assert.equal(d.released, undefined);
+    rmSync(path.join(repo.dir, '.am', 'demo-p1', 'progress.jsonl'));
+  }
+});
+
+test('wait: stops or removes the launched session when it ends', async (t) => {
+  const repo = makeParts(t);
+  const id = 'x1-abcdef';
+  const name = relayName('demo-p1', id);
+  let rows = [bgRow(repo.dir, 'b-A', name)];
+  const f = fakes(repo, { list: () => ({ code: 0, stdout: JSON.stringify(rows), stderr: '' }) });
+  const w = async (o = {}) => (await relay(repo, ['wait', 'demo-p1', id], { ...f.opts, ...o })).json;
+  const take = () => f.calls.order.splice(0).filter((c) => c !== 'list');
+  const rel = () => {
+    const { t: when, ...r } = readD(repo.dir, 'demo-p1').released;
+    assert.ok(Number.isFinite(when));
+    return r;
+  };
+  // A part that ended well or waits for the user: stopped and removed.
+  for (const [status, stage] of [['COMMITTED', 'commit'], ['NOTHING', 'commit'], ['NEEDS_DECISION', 'plan'], ['unable', null]]) {
+    writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status, stage, t: 1 } });
+    assert.equal((await w()).status, status);
+    assert.deepEqual(take(), ['stop b-A', 'rm b-A'], status);
+    assert.deepEqual(rel(), { action: 'rm', stopped: true, removed: true, done: true, note: '' });
+  }
+  // Any other end: stopped only, left in the list.
+  const stopOnly = { action: 'stop', stopped: true, removed: false, done: true, note: '' };
+  writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status: 'BLOCKED', stage: 'do', t: 1 } });
+  await w();
+  assert.deepEqual(take(), ['stop b-A']);
+  assert.deepEqual(rel(), stopOnly);
+  writeD(repo.dir, 'demo-p1', { t: Date.now() - 5000 });
+  assert.equal((await w({ claimMs: 1000 })).state, 'unclaimed');
+  assert.deepEqual(take(), ['stop b-A']);
+  assert.deepEqual(rel(), stopOnly);
+  rows = [bgRow(repo.dir, 'b-A', name, { state: 'blocked' })];
+  writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: OTHER, claimedAt: Date.now() });
+  assert.equal((await w({ relayListMs: 20, relayPollMs: 5, relayWaitMs: 300 })).state, 'blocked');
+  assert.deepEqual(take(), ['stop b-A']);
+  assert.deepEqual(rel(), stopOnly);
+  rows = [bgRow(repo.dir, 'b-A', name)];
+  // Superseded: nothing is called and the newer record is left as it is.
+  writeD(repo.dir, 'demo-p1', { id: 'x2-abcdef', state: 'ended', outcome: { status: 'COMMITTED', stage: 'commit', t: 1 } });
+  const newer = read(repo.dir, '.am/demo-p1/dispatch.json');
+  assert.equal((await w()).reason, 'superseded');
+  assert.deepEqual(take(), []);
+  assert.equal(read(repo.dir, '.am/demo-p1/dispatch.json'), newer);
+  // Running: nothing is stopped.
+  writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: OTHER, claimedAt: Date.now() });
+  assert.equal((await w()).state, 'running');
+  assert.deepEqual(take(), []);
+  // A row of another name, or of the same name in another folder, is not this dispatch's session.
+  for (const r of [bgRow(repo.dir, 'b-A', 'other-name'), bgRow(path.join(repo.dir, 'elsewhere'), 'b-A', name)]) {
+    rows = [r];
+    writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status: 'COMMITTED', stage: 'commit', t: 1 } });
+    await w();
+    assert.deepEqual(take(), []);
+    assert.deepEqual(rel(), { action: 'rm', stopped: false, removed: false, done: true, note: `not this dispatch's session (${r.name})` });
+  }
+  rows = [bgRow(repo.dir, 'b-A', name)];
+  // A record already released is not released again.
+  writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status: 'COMMITTED', stage: 'commit', t: 1 }, released: { action: 'rm', stopped: true, removed: true, done: true, note: '', t: 1 } });
+  await w();
+  assert.deepEqual(f.calls.order.splice(0), []);
+  // No time left: nothing is called and done stays false; the next wait does it.
+  writeD(repo.dir, 'demo-p1', { state: 'ended', outcome: { status: 'COMMITTED', stage: 'commit', t: 1 } });
+  await w({ relayWaitMs: 0, relaySlackMs: 0 });
+  assert.deepEqual(f.calls.order.splice(0), []);
+  assert.deepEqual(rel(), { action: 'rm', stopped: false, removed: false, done: false, note: 'no time left' });
+  await w();
+  assert.deepEqual(take(), ['stop b-A', 'rm b-A']);
+  assert.equal(rel().done, true);
+  // Every claude command ran outside the start lock.
+  assert.ok(f.calls.locked.length > 0);
+  assert.ok(f.calls.locked.every((l) => !l));
 });

@@ -665,7 +665,8 @@ function readJson(file) {
 
 // The record of a part handed to a launched background session (agent-stage.mjs dispatch): {id, part, target: {bgId,
 // name, sessionId, pid} | null, driver: {pid, sessionId}, push, t, state, claimedBy, claimedAt, reason, outcome: {status,
-// stage, t} | null}.
+// stage, t} | null, released: {action, stopped, removed, done, note, t}}; released (written by `wait` once the launched
+// session was stopped or removed, or could not be) may be missing.
 export const DISPATCH_FILE = 'dispatch.json';
 export const DISPATCH_STATES = ['open', 'claimed', 'ended', 'closed'];
 
