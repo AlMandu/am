@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
+import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, RELAY_SETTINGS, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
 import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill } from '../auto/scripts/stage.mjs';
 import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
@@ -636,14 +636,15 @@ test('dispatch: the default commands run the claude command (--bg, agents --json
   const lines = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const [launched] = lines();
   const models = ['--model', RELAY_SESSION_MODEL.model, '--effort', RELAY_SESSION_MODEL.effort];
-  assert.deepEqual(launched.argv, ['--bg', '-n', `am-relay-demo-p1-${id}`, ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id, push: false })]);
+  const settings = ['--settings', path.join(OWN, 'scripts', 'relay-session-settings.json')];
+  assert.deepEqual(launched.argv, ['--bg', '-n', `am-relay-demo-p1-${id}`, ...settings, ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id, push: false })]);
   assert.deepEqual(launched.env.sort(), ['CLAUDE_CODE_GIT_BASH_PATH', 'CLAUDE_CONFIG_DIR'], 'the parent session variables are left out');
   // A second dispatch stops the first one's session with `stop <bgId>`; the driver's recorded mode goes to --permission-mode.
   writeFileSync(path.join(repo.dir, '.am', 'demo-p1', 'driver-mode.json'), JSON.stringify({ mode: 'bypassPermissions', sessionId: 'drv', t: Date.now() }));
   const second = await relay(repo, ['dispatch', 'demo-p1'], { claude: [process.execPath, fake], env });
   assert.equal(second.json.target?.bgId, 'fb1');
   const sid2 = second.json.dispatchId;
-  assert.deepEqual(lines().filter((l) => l.argv).at(-1).argv, ['--bg', '-n', `am-relay-demo-p1-${sid2}`, '--permission-mode', 'bypassPermissions', ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id: sid2, push: false })]);
+  assert.deepEqual(lines().filter((l) => l.argv).at(-1).argv, ['--bg', '-n', `am-relay-demo-p1-${sid2}`, ...settings, '--permission-mode', 'bypassPermissions', ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id: sid2, push: false })]);
   assert.deepEqual(lines().filter((l) => l.stop).map((l) => l.stop), [['stop', 'fb1']]);
   // close: only the open dispatch of that id.
   const sid = second.json.dispatchId;
@@ -652,6 +653,11 @@ test('dispatch: the default commands run the claude command (--bg, agents --json
   assert.deepEqual([readD(repo.dir, 'demo-p1').state, readD(repo.dir, 'demo-p1').reason], ['closed', 'send failed']);
   assert.equal((await relay(repo, ['close', 'demo-p1', sid, 'again'])).json.closed, false);
   assert.equal((await relay(repo, ['close', 'demo-p1', sid])).code, 1);
+});
+
+test('RELAY_SETTINGS: the plugin file a launched session gets with --settings turns off only the bg isolation guard', () => {
+  assert.equal(RELAY_SETTINGS, path.join(OWN, 'scripts', 'relay-session-settings.json'));
+  assert.deepEqual(JSON.parse(readFileSync(RELAY_SETTINGS, 'utf8')), { worktree: { bgIsolation: 'none' } });
 });
 
 test("dispatch: the driver's recorded permission mode", async (t) => {

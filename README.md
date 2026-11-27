@@ -231,7 +231,7 @@ am-auto 플러그인의 명령입니다(Claude Code 전용).
 `am-auto:relay` 는 `am-auto:agent` 와 같은 규칙으로 돌고, 다음만 다릅니다.
 
 - 규모가 1(구현 1회)이면 `am-auto:agent` 와 똑같이 돕니다. 구현 2회 이상이면 부분마다 전달 에이전트(`am-auto:relay-part`)가 `claude --bg` 로 새 백그라운드 세션을 띄워 첫 입력으로 부분을 맡기고, 그 부분이 끝날 때까지 기록을 보며 기다립니다. 이 세션에는 계획 단계와 부분마다 한 줄씩만 남습니다. 부분은 한 번에 하나씩 차례로 돕니다.
-- 띄우는 세션: 이름은 `am-relay-<부분 slug>-<id>` 이고, 도는 동안 `claude agents` 목록에 보이며 `claude attach <id>` 로 볼 수 있습니다. 이 세션이 acceptEdits·auto·bypassPermissions 모드이면 같은 모드로, 그 밖이면 사용자 기본 모드로 띄웁니다. 모델과 effort 는 아래 "모델과 effort 기본값" 표의 값입니다. 미리 열어 둘 세션은 없습니다.
+- 띄우는 세션: 이름은 `am-relay-<부분 slug>-<id>` 이고, 도는 동안 `claude agents` 목록에 보이며 `claude attach <id>` 로 볼 수 있습니다. 이 세션이 acceptEdits·auto·bypassPermissions 모드이면 같은 모드로, 그 밖이면 사용자 기본 모드로 띄웁니다. 모델과 effort 는 아래 "모델과 effort 기본값" 표의 값입니다. 미리 열어 둘 세션은 없습니다. 띄운 세션은 Claude Code 의 백그라운드 격리 보호(격리 전에는 하위 에이전트가 작업 폴더에 쓰지 못함)를 플러그인에 든 설정 파일로 끄고 시작하며, 사용자 저장소의 설정은 바꾸지 않습니다.
 - 띄운 세션 화면: 그 부분의 계획·구현·점검·커밋이 단계 에이전트로 차례로 돌고, 그 세션 대화에는 단계마다 몇 줄만 쌓입니다. 띄운 세션은 사용자에게 묻지 않으며, 끝난 결과를 기록 파일 `.am/<slug>-p<k>/dispatch.json` 에 남깁니다.
 - 준비:
   - 열어 둘 세션은 없습니다.

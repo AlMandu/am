@@ -16,8 +16,9 @@
 //   dispatch <part> [--push]
 //     Hands a part to a new background session. Under the lock it writes an open .am/<part>/dispatch.json with no target,
 //     unless the part's last dispatch already ended with a commit (`done`) or is claimed and live (`resume`). Outside the
-//     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> [--permission-mode m]
-//     --model <model> --effort <effort> <request>` (RELAY_SESSION_MODEL; m is the driver's mode the `mode` command let
+//     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> --settings <RELAY_SETTINGS>
+//     [--permission-mode m] --model <model> --effort <effort> <request>` (RELAY_SETTINGS turns off Claude Code's bg
+//     isolation guard, which blocks the subagents' writes to the shared checkout; RELAY_SESSION_MODEL; m is the driver's mode the `mode` command let
 //     the hook record, which dispatch reads and removes and keeps as the record's `mode`; the environment without the
 //     parent session's variables) and looks for it in `claude agents --json`; under the lock again
 //     the target {bgId, name, sessionId, pid} joins the record, or a failed launch closes it and its session is stopped.
@@ -187,6 +188,10 @@ export const RELAY_SESSION_MODEL = { model: 'opus', effort: 'medium' };
 export const DRIVER_MODE_MS = 10 * 60000;
 // How old a record the `mode` command still takes for one the hook has just written.
 export const MODE_FRESH_MS = 60000;
+// The settings file a launched session gets with --settings: it turns off Claude Code's bg isolation guard, under which
+// the subagents of a bg session that has not isolated cannot write to the shared checkout. The start lock keeps one
+// unattended run per working tree instead. A path, not a JSON string: cmd /C on Windows breaks the quotes.
+export const RELAY_SETTINGS = path.join(OWN_ROOT, 'scripts', 'relay-session-settings.json');
 // The variables of the parent Claude Code session: a launched session must not take them for its own.
 export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
 
@@ -197,12 +202,12 @@ export function launchEnv(env) {
   return copy;
 }
 
-/** Launches a background session `claude --bg -n <name> [--permission-mode <m>] --model <model> --effort <effort> <prompt>`: exec's result {code, stdout, stderr, timedOut, spawnError}. */
+/** Launches a background session `claude --bg -n <name> --settings <RELAY_SETTINGS> [--permission-mode <m>] --model <model> --effort <effort> <prompt>`: exec's result {code, stdout, stderr, timedOut, spawnError}. */
 export function launchSession({ claude, cwd, env, name, prompt, permissionMode = null, model = RELAY_SESSION_MODEL }) {
   const [cmd, ...pre] = claude;
   // NO_TRACK is required: the default tracker stops what the command left behind once exec ends, and that is the
   // background session just launched.
-  return exec(cmd, [...pre, '--bg', '-n', name, ...(permissionMode ? ['--permission-mode', permissionMode] : []), '--model', model.model, '--effort', model.effort, prompt], { cwd, env: launchEnv(env), timeoutMs: LAUNCH_MS, track: NO_TRACK });
+  return exec(cmd, [...pre, '--bg', '-n', name, '--settings', RELAY_SETTINGS, ...(permissionMode ? ['--permission-mode', permissionMode] : []), '--model', model.model, '--effort', model.effort, prompt], { cwd, env: launchEnv(env), timeoutMs: LAUNCH_MS, track: NO_TRACK });
 }
 
 /** Stops a background session `claude stop <id>`: exec's result. */
