@@ -521,15 +521,16 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
   }
 });
 
-// A session that got an am-auto:relay message runs the part with the shared stage agents' flow and answers only through
-// the dispatch record; the message names this file (relayMessage of agent-stage.mjs).
+// A session launched with an am-auto:relay request runs the part with the shared stage agents' flow and answers only
+// through the dispatch record; the request names this file (relayMessage of agent-stage.mjs).
 test('a receiving session claims the dispatch, runs one part with stage agents and records its outcome once', async () => {
   const text = flowFile('relay-part.md');
   const { relayMessage } = await import('../auto/scripts/agent-stage.mjs');
   const message = relayMessage({ cwd: 'C:/repo', ownRoot: AUTO, part: 'big-p1', id: 'abc1-123456', push: false });
   assert.ok(message.includes(`${AUTO.split(path.sep).join('/')}/flow/relay-part.md`), 'the message names this file');
   assert.ok(text.includes(`\`${message.split('\n')[0].split(':')[0]}:\``), 'the message prefix');
-  for (const key of ['Part', 'Dispatch', 'Push']) assert.ok(message.includes(`\n${key}: `) && text.includes(`\`${key}\``), key);
+  assert.ok(!/[\n"]/.test(message), 'one line, no double quote: the request passes cmd.exe as the first prompt');
+  for (const key of ['Part', 'Dispatch', 'Push']) assert.ok(message.includes(`; ${key}: `) && text.includes(`\`${key}\``), key);
   const cmd = 'node "<plugin root>/scripts/agent-stage.mjs"';
   for (const s of [`${cmd} claim <part> <id>`, `${cmd} outcome <part> <id> unable -`, `${cmd} outcome <part> <id> <status> <stage>`, '--part --dispatch <id>', '--push', '--fix']) assert.ok(text.includes(`\`${s}\``), s);
   for (const s of ['`flow/stage-agents.md`', '`## Stage agents (Claude Code)`', '`am-auto:stage-plan`', '`claimed`', '`recorded`', '`reason`', 'in the foreground, never in the background']) assert.ok(text.includes(s), s);
@@ -639,8 +640,8 @@ test('plugin/agents holds only the reviewer, and auto/agents only the stage agen
   assert.deepEqual(readdirSync(AGENTS_DIR).sort(), [...STAGE_AGENT_NAMES, 'relay-part'].map((n) => `${n}.md`).sort());
 });
 
-// The am-auto:relay hand-over agent: no tools key, so it keeps the driver's tools (SendMessage is loaded through
-// ToolSearch), and disallowedTools takes away writes and subagents; its value is models.json's am-auto.relay-part.
+// The am-auto:relay hand-over agent: no tools key, so it keeps the driver's tools, and disallowedTools takes away writes
+// and subagents; it only runs dispatch and wait (dispatch launches the session); its value is models.json's am-auto.relay-part.
 test('the am-auto:relay hand-over agent stays pinned and drives only the dispatch commands', async () => {
   const text = readFileSync(path.join(AGENTS_DIR, 'relay-part.md'), 'utf8');
   const fm = frontmatter(text);
@@ -655,12 +656,13 @@ test('the am-auto:relay hand-over agent stays pinned and drives only the dispatc
   assert.doesNotMatch(body, /[가-힣]/, 'English body');
   assert.ok(body.split('\n').includes('# am-auto:relay-part'), 'title');
   assert.ok(!body.includes('${CLAUDE_PLUGIN_ROOT}'), 'the script path comes in the prompt');
-  for (const s of ['Bash, Read and SendMessage', 'ToolSearch', 'Never ask the user', '`part <slug>; push <yes|no>; script <path>`']) assert.ok(body.includes(s), s);
-  for (const s of ['node "<script>" dispatch <part>', 'node "<script>" wait <part> <id>', 'node "<script>" close <part> <id> <reason>', '--push']) assert.ok(body.includes(`\`${s}\``), s);
+  for (const s of ['Bash and Read', 'Never ask the user', '`part <slug>; push <yes|no>; script <path>`']) assert.ok(body.includes(s), s);
+  for (const s of ['SendMessage', 'ToolSearch']) assert.ok(!body.includes(s), s);
+  for (const s of ['node "<script>" dispatch <part>', 'node "<script>" wait <part> <id>', '--push']) assert.ok(body.includes(`\`${s}\``), s);
   const { relayMessage } = await import('../auto/scripts/agent-stage.mjs');
   assert.equal(typeof relayMessage, 'function');
-  for (const k of ['dispatchId', 'message','resume', 'done', 'none', 'error', 'state', 'status', 'reason', 'running', 'ended', 'target.name']) assert.ok(body.includes(`\`${k}\``), k);
-  for (const s of ['AM_RELAY: error - - -', 'AM_RELAY: none - - -', 'AM_RELAY: ended <done.status> <done.stage|-> <dispatchId>', 'AM_RELAY: closed - - <id>', 'AM_RELAY: running - - <id>', 'AM_RELAY: <state> <status|-> <stage|-> <id>', 'AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->']) assert.ok(body.includes(`\`${s}\``), s);
+  for (const k of ['dispatchId', 'resume', 'done', 'none', 'error', 'state', 'status', 'reason', 'running', 'ended']) assert.ok(body.includes(`\`${k}\``), k);
+  for (const s of ['AM_RELAY: error - - -', 'AM_RELAY: none - - -', 'AM_RELAY: ended <done.status> <done.stage|-> <dispatchId>', 'AM_RELAY: running - - <id>', 'AM_RELAY: <state> <status|-> <stage|-> <id>', 'AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->']) assert.ok(body.includes(`\`${s}\``), s);
   const usage = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8').split('const USAGE = `')[1].split('`;')[0];
   for (const s of ['dispatch <part> [--push]', 'wait <part> <id>', 'close <part> <id> <reason>']) assert.ok(usage.includes(`node agent-stage.mjs ${s}`), s);
 });
