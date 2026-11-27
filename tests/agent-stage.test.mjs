@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
+import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
 import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill } from '../auto/scripts/stage.mjs';
 import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
@@ -452,10 +452,11 @@ test('dispatch: launches a background session for the part outside the lock and 
   assert.equal(call.prompt, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id, push: true }));
   assert.equal(call.prompt, [`am-auto relay request: run part demo-p1 of ${repo.dir}, dispatch ${id}`, `Repository root: ${repo.dir}`, `Flow file: ${FLOW}`, 'Part: demo-p1', `Dispatch: ${id}`, 'Push: yes', 'Read the flow file and follow it for this part. Do not reply to the sender.'].join('; '));
   assert.ok(!/[\n"]/.test(call.prompt), 'one line, no double quote');
+  assert.deepEqual([call.permissionMode, call.model], [null, RELAY_SESSION_MODEL]);
   assert.deepEqual(r.json.target, { bgId: 'b1', name, sessionId: 's-b1', pid: T2 });
   assert.deepEqual([r.json.resume, r.json.done, r.json.none, r.json.error], [false, null, null, null]);
   const d = readD(repo.dir, 'demo-p1');
-  assert.deepEqual({ ...d, t: 0 }, { id, part: 'demo-p1', target: r.json.target, driver: { pid: LIVE, sessionId: 'drv' }, push: true, t: 0, state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null });
+  assert.deepEqual({ ...d, t: 0 }, { id, part: 'demo-p1', target: r.json.target, driver: { pid: LIVE, sessionId: 'drv' }, mode: null, push: true, t: 0, state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null });
   assert.deepEqual(f.calls.order, ['launch', 'list']);
   assert.ok(f.calls.locked.every((x) => !x), 'no claude command runs under the lock');
   assert.ok(!existsSync(path.join(repo.dir, '.am', '.admission.lock')), 'the lock is released');
@@ -634,11 +635,15 @@ test('dispatch: the default commands run the claude command (--bg, agents --json
   assert.deepEqual(real.json.target, { bgId: 'fb1', name: `am-relay-demo-p1-${id}`, sessionId: 's-fb1', pid: T2 }, JSON.stringify(real.json));
   const lines = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const [launched] = lines();
-  assert.deepEqual(launched.argv, ['--bg', '-n', `am-relay-demo-p1-${id}`, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id, push: false })]);
+  const models = ['--model', RELAY_SESSION_MODEL.model, '--effort', RELAY_SESSION_MODEL.effort];
+  assert.deepEqual(launched.argv, ['--bg', '-n', `am-relay-demo-p1-${id}`, ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id, push: false })]);
   assert.deepEqual(launched.env.sort(), ['CLAUDE_CODE_GIT_BASH_PATH', 'CLAUDE_CONFIG_DIR'], 'the parent session variables are left out');
-  // A second dispatch stops the first one's session with `stop <bgId>`.
+  // A second dispatch stops the first one's session with `stop <bgId>`; the driver's recorded mode goes to --permission-mode.
+  writeFileSync(path.join(repo.dir, '.am', 'demo-p1', 'driver-mode.json'), JSON.stringify({ mode: 'bypassPermissions', sessionId: 'drv', t: Date.now() }));
   const second = await relay(repo, ['dispatch', 'demo-p1'], { claude: [process.execPath, fake], env });
   assert.equal(second.json.target?.bgId, 'fb1');
+  const sid2 = second.json.dispatchId;
+  assert.deepEqual(lines().filter((l) => l.argv).at(-1).argv, ['--bg', '-n', `am-relay-demo-p1-${sid2}`, '--permission-mode', 'bypassPermissions', ...models, relayMessage({ cwd: repo.dir, ownRoot: OWN, part: 'demo-p1', id: sid2, push: false })]);
   assert.deepEqual(lines().filter((l) => l.stop).map((l) => l.stop), [['stop', 'fb1']]);
   // close: only the open dispatch of that id.
   const sid = second.json.dispatchId;
@@ -647,6 +652,78 @@ test('dispatch: the default commands run the claude command (--bg, agents --json
   assert.deepEqual([readD(repo.dir, 'demo-p1').state, readD(repo.dir, 'demo-p1').reason], ['closed', 'send failed']);
   assert.equal((await relay(repo, ['close', 'demo-p1', sid, 'again'])).json.closed, false);
   assert.equal((await relay(repo, ['close', 'demo-p1', sid])).code, 1);
+});
+
+test("dispatch: the driver's recorded permission mode", async (t) => {
+  const modeFile = (dir) => path.join(dir, '.am', 'demo-p1', 'driver-mode.json');
+  const env = { CLAUDE_PID: String(LIVE), CLAUDE_CODE_SESSION_ID: 'drv' };
+  const go = async (record, runEnv = env) => {
+    const repo = makeParts(t);
+    if (record !== undefined) writeFileSync(modeFile(repo.dir), typeof record === 'string' ? record : JSON.stringify(record));
+    const f = fakes(repo);
+    const r = await relay(repo, ['dispatch', 'demo-p1'], { ...f.opts, env: runEnv });
+    assert.equal(r.code, 0, r.err);
+    return { repo, f, r, d: readD(repo.dir, 'demo-p1') };
+  };
+  const usable = await go({ mode: 'acceptEdits', sessionId: 'drv', t: Date.now() });
+  assert.equal(usable.f.calls.launch[0].permissionMode, 'acceptEdits');
+  assert.deepEqual(usable.f.calls.launch[0].model, RELAY_SESSION_MODEL);
+  assert.equal(usable.d.mode, 'acceptEdits');
+  assert.equal(existsSync(modeFile(usable.repo.dir)), false, 'removed once read');
+  for (const [what, record, runEnv] of [
+    ['11 minutes old', { mode: 'acceptEdits', sessionId: 'drv', t: Date.now() - 11 * 60000 }],
+    ['from the future', { mode: 'acceptEdits', sessionId: 'drv', t: Date.now() + 60000 }],
+    ['another session', { mode: 'acceptEdits', sessionId: 'other', t: Date.now() }],
+    ['no session id', { mode: 'acceptEdits', sessionId: 'drv', t: Date.now() }, { CLAUDE_PID: String(LIVE) }],
+    ['default mode', { mode: 'default', sessionId: 'drv', t: Date.now() }],
+    ['not JSON', 'nope'],
+  ]) {
+    const g = await go(record, runEnv);
+    assert.equal(g.f.calls.launch[0].permissionMode, null, what);
+    assert.equal(g.d.mode, null, what);
+    assert.equal(existsSync(modeFile(g.repo.dir)), false, what);
+  }
+  // The resume and done ways do not read it.
+  const repo = makeParts(t);
+  const f = fakes(repo);
+  const first = (await relay(repo, ['dispatch', 'demo-p1'], { ...f.opts, env })).json;
+  assert.equal((await relay(repo, ['claim', 'demo-p1', first.dispatchId], asPid(OTHER))).json.claimed, true);
+  writeFileSync(modeFile(repo.dir), JSON.stringify({ mode: 'auto', sessionId: 'drv', t: Date.now() }));
+  assert.equal((await relay(repo, ['dispatch', 'demo-p1'], { ...f.opts, env })).json.resume, true);
+  assert.equal(existsSync(modeFile(repo.dir)), true, 'resume leaves it');
+  await relay(repo, ['outcome', 'demo-p1', first.dispatchId, 'COMMITTED', 'commit'], asPid(OTHER));
+  assert.ok((await relay(repo, ['dispatch', 'demo-p1'], { ...f.opts, env })).json.done);
+  assert.equal(existsSync(modeFile(repo.dir)), true, 'done leaves it');
+});
+
+test('mode: the mode the hook has just recorded for this session, else null', async (t) => {
+  const repo = makeParts(t);
+  const file = path.join(repo.dir, '.am', 'demo-p1', 'driver-mode.json');
+  const env = { CLAUDE_PID: String(LIVE), CLAUDE_CODE_SESSION_ID: 'drv' };
+  const mode = (runEnv = env, part = 'demo-p1') => relay(repo, ['mode', part], { env: runEnv });
+  writeFileSync(file, JSON.stringify({ mode: 'auto', sessionId: 'drv', t: Date.now() }));
+  let r = await mode();
+  assert.deepEqual([r.code, r.json], [0, { ok: true, mode: 'auto' }]);
+  assert.equal(existsSync(file), true, 'kept for dispatch');
+  for (const [what, text, runEnv] of [
+    ['61 seconds old', JSON.stringify({ mode: 'auto', sessionId: 'drv', t: Date.now() - 61000 })],
+    ['another session', JSON.stringify({ mode: 'auto', sessionId: 'other', t: Date.now() })],
+    ['no session id', JSON.stringify({ mode: 'auto', sessionId: 'drv', t: Date.now() }), { CLAUDE_PID: String(LIVE) }],
+    ['not JSON', 'nope'],
+  ]) {
+    writeFileSync(file, text);
+    r = await mode(runEnv);
+    assert.deepEqual([r.code, r.json], [0, { ok: true, mode: null }], what);
+    assert.equal(existsSync(file), false, what);
+  }
+  // No file, no folder: nothing is created.
+  assert.deepEqual((await mode()).json, { ok: true, mode: null });
+  assert.equal(existsSync(file), false);
+  assert.deepEqual((await mode(env, 'demo-p9')).json, { ok: true, mode: null });
+  assert.equal(existsSync(path.join(repo.dir, '.am', 'demo-p9')), false);
+  assert.equal((await relay(repo, ['mode', 'Demo-p1'])).code, 1);
+  assert.equal((await relay(repo, ['mode', 'demo-p1', 'extra'])).code, 1);
+  assert.equal((await relay(repo, ['mode'])).code, 1);
 });
 
 test('claim and outcome: only the open dispatch, by the claiming session, once', async (t) => {

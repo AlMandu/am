@@ -21,7 +21,7 @@ const MODEL = {
 };
 const ENTRIES = {
   am: { plan: 'alias', do: 'alias', check: 'alias', commit: 'alias', 'second-opinion': 'alias', 'codex-opinion': 'codex' },
-  'am-auto': { agent: 'alias', relay: 'alias', sessions: 'alias', compact: 'alias', 'relay-part': 'alias' },
+  'am-auto': { agent: 'alias', relay: 'alias', sessions: 'alias', compact: 'alias', 'relay-part': 'alias', 'relay-session': 'alias' },
   'am-util': { land: 'alias', 'update-branch': 'alias', 'tidy-commits': 'alias', 'git-sync': 'alias' },
   'am-art': { 'ad-review': 'alias', 'ad-auto': 'alias', 'pipe-apply': 'alias', 'log-compare': 'alias', 'log-resume': 'alias', 'ad-execute': 'alias' },
   orchestrator: { run: 'alias', split: 'alias' },
@@ -124,6 +124,12 @@ export function targets() {
       what: 'COMPACT_MODEL',
       pattern: /\nexport const COMPACT_MODEL = \{ model: '[^'\n]*', effort: '[^'\n]*' \};/g,
       text: (m) => `\nexport const COMPACT_MODEL = { model: '${m['am-auto'].compact.model}', effort: '${m['am-auto'].compact.effort}' };`,
+    },
+    {
+      file: 'auto/scripts/agent-stage.mjs',
+      what: 'RELAY_SESSION_MODEL',
+      pattern: /\nexport const RELAY_SESSION_MODEL = \{ model: '[^'\n]*', effort: '[^'\n]*' \};/g,
+      text: (m) => `\nexport const RELAY_SESSION_MODEL = { model: '${m['am-auto']['relay-session'].model}', effort: '${m['am-auto']['relay-session'].effort}' };`,
     },
     {
       file: 'plugin/scripts/user-files.mjs',

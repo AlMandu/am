@@ -683,14 +683,28 @@ test('stage-hook.mjs: input that is no am-auto stage agent gives empty output an
   const bash = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: s.temp };
   const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(s.temp, 'x'), content: 'x' }, cwd: s.temp };
   const stop = { hook_event_name: 'SubagentStop', stop_hook_active: false, cwd: s.temp };
+  // The relay driver's mode call for a part without a folder: nothing is recorded or printed.
+  const mode = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node "C:/x/scripts/agent-stage.mjs" mode task' }, cwd: s.temp, session_id: 's1', permission_mode: 'auto' };
   const inputs = ['not json', ''];
-  for (const extra of [{}, { agent_type: '' }, { agent_type: 'other:stage-plan', agent_id: 'a1' }, { agent_type: 'am:stage-do', agent_id: 'a1' }]) inputs.push(...[bash, write, stop].map((p) => JSON.stringify({ ...p, ...extra })));
+  for (const extra of [{}, { agent_type: '' }, { agent_type: 'other:stage-plan', agent_id: 'a1' }, { agent_type: 'am:stage-do', agent_id: 'a1' }]) inputs.push(...[bash, write, stop, mode].map((p) => JSON.stringify({ ...p, ...extra })));
   for (const input of inputs) {
     const r = s.run(input);
     assert.equal(r.status, 0, input);
     assert.equal(r.stdout, '', input);
     assert.equal(r.stderr, '', input);
   }
+  assert.equal(s.loaded('guard'), false);
+  assert.equal(s.loaded('gate'), false);
+  assert.equal(existsSync(path.join(s.temp, '.am')), false);
+  rmSync(s.temp, { recursive: true, force: true });
+});
+
+test('stage-hook.mjs: a file tool writing .am/<slug>/driver-mode.json outside a stage is denied without loading the guard or the gate', () => {
+  const s = stageHookCopy();
+  const r = s.run(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(s.temp, '.am', 'task', 'driver-mode.json'), content: '{}' }, cwd: s.temp }));
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout.split('\n').filter(Boolean).length, 1);
+  assert.equal(parseStdout(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(s.loaded('guard'), false);
   assert.equal(s.loaded('gate'), false);
   rmSync(s.temp, { recursive: true, force: true });

@@ -16,12 +16,18 @@
 //   dispatch <part> [--push]
 //     Hands a part to a new background session. Under the lock it writes an open .am/<part>/dispatch.json with no target,
 //     unless the part's last dispatch already ended with a commit (`done`) or is claimed and live (`resume`). Outside the
-//     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> <request>` (the
-//     environment without the parent session's variables) and looks for it in `claude agents --json`; under the lock again
+//     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> [--permission-mode m]
+//     --model <model> --effort <effort> <request>` (RELAY_SESSION_MODEL; m is the driver's mode the `mode` command let
+//     the hook record, which dispatch reads and removes and keeps as the record's `mode`; the environment without the
+//     parent session's variables) and looks for it in `claude agents --json`; under the lock again
 //     the target {bgId, name, sessionId, pid} joins the record, or a failed launch closes it and its session is stopped.
 //     After a launch that holds, the other relay sessions of this part in this folder are stopped. Prints {dispatchId,
 //     target, resume, done, none, error}; none is why no session could be launched.
-//   claim <part> <id>          marks the open dispatch claimed by CLAUDE_PID ({claimed, reason}).
+//   mode <part>
+//     The relay driver runs it just before dispatch: the am-auto hook records the calling session's permission mode in
+//     .am/<part>/driver-mode.json when it sees this command; dispatch uses it. Prints {ok, mode}: the mode the hook has
+//     just recorded for this session (CLAUDE_CODE_SESSION_ID, within MODE_FRESH_MS), else null and the file is removed.
+//   claim <part> <id>         marks the open dispatch claimed by CLAUDE_PID ({claimed, reason}).
 //   outcome <part> <id> <status> <stage|->   records the end of a dispatch CLAUDE_PID claimed, once ({recorded, reason}).
 //   wait <part> <id>
 //     Looks at the dispatch until it ends, is closed, its session is gone, it stays unclaimed or goes stale (the last
@@ -51,11 +57,14 @@ import { appendEvent, pidAlive, readFrom } from './progress.mjs';
 import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, readDispatch, skillCall, takeLock, taskState } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore } from '../hooks/handover.mjs';
+import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--dispatch <id>]
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
+       node agent-stage.mjs mode <part>
+         (the am-auto hook records the calling session's permission mode in .am/<part>/driver-mode.json when it sees this command; dispatch uses it)
        node agent-stage.mjs claim <part> <id>
        node agent-stage.mjs outcome <part> <id> <status> <plan|do|check|commit|->
        node agent-stage.mjs wait <part> <id>
@@ -172,6 +181,12 @@ export function listAgents({ claude, cwd, env, timeoutMs = LIST_MS }) {
 export const LAUNCH_MS = 60000;
 // How long dispatch looks for the launched session in `claude agents --json` (it may be listed after the launch prints).
 export const LAUNCH_CONFIRM_MS = 15000;
+// The model of a launched relay session: models.json's am-auto.relay-session; scripts/models.mjs writes it.
+export const RELAY_SESSION_MODEL = { model: 'opus', effort: 'medium' };
+// How long after the mode call dispatch uses the driver's recorded permission mode.
+export const DRIVER_MODE_MS = 10 * 60000;
+// How old a record the `mode` command still takes for one the hook has just written.
+export const MODE_FRESH_MS = 60000;
 // The variables of the parent Claude Code session: a launched session must not take them for its own.
 export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
 
@@ -182,12 +197,12 @@ export function launchEnv(env) {
   return copy;
 }
 
-/** Launches a background session `claude --bg -n <name> <prompt>`: exec's result {code, stdout, stderr, timedOut, spawnError}. */
-export function launchSession({ claude, cwd, env, name, prompt }) {
+/** Launches a background session `claude --bg -n <name> [--permission-mode <m>] --model <model> --effort <effort> <prompt>`: exec's result {code, stdout, stderr, timedOut, spawnError}. */
+export function launchSession({ claude, cwd, env, name, prompt, permissionMode = null, model = RELAY_SESSION_MODEL }) {
   const [cmd, ...pre] = claude;
   // NO_TRACK is required: the default tracker stops what the command left behind once exec ends, and that is the
   // background session just launched.
-  return exec(cmd, [...pre, '--bg', '-n', name, prompt], { cwd, env: launchEnv(env), timeoutMs: LAUNCH_MS, track: NO_TRACK });
+  return exec(cmd, [...pre, '--bg', '-n', name, ...(permissionMode ? ['--permission-mode', permissionMode] : []), '--model', model.model, '--effort', model.effort, prompt], { cwd, env: launchEnv(env), timeoutMs: LAUNCH_MS, track: NO_TRACK });
 }
 
 /** Stops a background session `claude stop <id>`: exec's result. */
@@ -510,6 +525,7 @@ async function dispatch(argv, o) {
   // Lock A: a done or live dispatch is printed as it is; otherwise a new open dispatch (no target yet) replaces the last.
   let id = null;
   let prevBgId = null;
+  let driverMode = null;
   const opened = await withLock(o, () => {
     const d = readDispatch(dir);
     const live = d ? liveClaim(dir, { now, alive, staleMs: o.agentStaleMs }) : null;
@@ -518,11 +534,22 @@ async function dispatch(argv, o) {
     if (live) return { dispatchId: d.id ?? null, target: d.target ?? null, resume: true };
     const prev = d && (d.state === 'open' || d.state === 'claimed') && typeof d.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
     const newId = o.newDispatchId();
-    const record = { id: newId, part, target: null, driver: { pid: session.pid, sessionId: env.CLAUDE_CODE_SESSION_ID || null }, push, t: now(), state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null };
+    // The driver's permission mode the hook recorded on the mode call: used only when it is this session's and recent.
+    const modeFile = path.join(dir, DRIVER_MODE_FILE);
+    const dm = readJson(modeFile);
+    const own = typeof env.CLAUDE_CODE_SESSION_ID === 'string' && env.CLAUDE_CODE_SESSION_ID;
+    const age = dm && typeof dm === 'object' && Number.isFinite(dm.t) ? now() - dm.t : NaN;
+    const usable = dm && typeof dm === 'object' && DRIVER_MODES.includes(dm.mode) && own && typeof dm.sessionId === 'string' && dm.sessionId === own && age >= 0 && age <= DRIVER_MODE_MS;
+    const launchMode = usable ? dm.mode : null;
+    const record = { id: newId, part, target: null, driver: { pid: session.pid, sessionId: env.CLAUDE_CODE_SESSION_ID || null }, mode: launchMode, push, t: now(), state: 'open', claimedBy: null, claimedAt: null, reason: null, outcome: null };
     const writeErr = writeAtomic(path.join(dir, DISPATCH_FILE), `${JSON.stringify(record)}\n`);
+    try {
+      rmSync(modeFile, { force: true });
+    } catch {}
     if (writeErr) return { error: `could not write ${dispatchRel(part)}: ${writeErr}` };
     id = newId;
     prevBgId = prev;
+    driverMode = launchMode;
     return null;
   });
   if (opened.busy) return fail(opened.busy);
@@ -531,7 +558,7 @@ async function dispatch(argv, o) {
   const base = { claude: o.claude, cwd, env };
   if (prevBgId) await claudeCall(o.stopSession, { ...base, id: prevBgId });
   const name = relayName(part, id);
-  const launched = await claudeCall(o.launchSession, { ...base, name, prompt: relayMessage({ cwd, ownRoot: o.ownRoot, part, id, push }) });
+  const launched = await claudeCall(o.launchSession, { ...base, name, prompt: relayMessage({ cwd, ownRoot: o.ownRoot, part, id, push }), permissionMode: driverMode, model: RELAY_SESSION_MODEL });
   let failure = null;
   let bgId = null;
   if (launched?.spawnError) failure = `launch failed: ${launched.spawnError}`;
@@ -643,6 +670,26 @@ async function outcome(argv, o) {
     return writeErr ? { recorded: false, reason: `could not write ${dispatchRel(part)}: ${writeErr}` } : { recorded: true, reason: '' };
   });
   return result(o.out, got.busy ? { recorded: false, reason: got.busy } : got.value);
+}
+
+/** `mode <part>`: the mode the hook has just recorded for this session, else null (and a record that is not is removed). */
+function mode(argv, o) {
+  const [part, ...rest] = argv;
+  if (!SLUG.test(part || '') || rest.length) {
+    o.err.write(USAGE);
+    return 1;
+  }
+  const file = path.join(o.cwd, '.am', part, DRIVER_MODE_FILE);
+  const dm = readJson(file);
+  const own = typeof o.env.CLAUDE_CODE_SESSION_ID === 'string' && o.env.CLAUDE_CODE_SESSION_ID;
+  const age = dm && typeof dm === 'object' && Number.isFinite(dm.t) ? o.now() - dm.t : NaN;
+  if (dm && typeof dm === 'object' && own && dm.sessionId === own && age >= 0 && age <= MODE_FRESH_MS) return result(o.out, { ok: true, mode: dm.mode ?? null });
+  if (existsSync(file)) {
+    try {
+      rmSync(file, { force: true });
+    } catch {}
+  }
+  return result(o.out, { ok: true, mode: null });
 }
 
 async function close(argv, o) {
@@ -913,6 +960,7 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, ownRo
   if (command === 'start') return start(rest, o);
   if (command === 'end') return end(rest, o);
   if (command === 'dispatch') return dispatch(rest, o);
+  if (command === 'mode') return mode(rest, o);
   if (command === 'claim') return claim(rest, o);
   if (command === 'outcome') return outcome(rest, o);
   if (command === 'wait') return wait(rest, o);
