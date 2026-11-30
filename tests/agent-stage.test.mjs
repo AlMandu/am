@@ -4,7 +4,7 @@
 // launches a background session through fake claude commands; claim, outcome, wait, close).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -347,6 +347,61 @@ test('start: the user models file - none, stage and default keys, broken, not an
   assert.equal(f.effort, 'max');
   assert.match(f.note, /model "claude-opus-4-5" in .*models\.json is not one of opus, sonnet, haiku, fable; the stage agent's \w+ is used/);
   assert.equal(f.error, null);
+});
+
+test('start: a session that runs an am-auto from the cache other than the enabled install gets a note and goes on', async (t) => {
+  // A cached copy of am-auto inside the repo's config folder stands for the running one (only its agents are read).
+  const cachedOwn = (repo) => {
+    const root = path.join(repo.cfg, 'plugins', 'cache', 'am-workflow', 'am-auto', '0.1.8');
+    cpSync(path.join(OWN, 'agents'), path.join(root, 'agents'), { recursive: true });
+    return root;
+  };
+  const entry = (installPath, fields = {}) => ({ id: 'am-auto@am-workflow', enabled: true, installPath, ...fields });
+  const newer = path.join(os.tmpdir(), 'am-auto-0.9.9');
+  const STALE = /this session runs am-auto from .+0\.1\.8, but the installed am-auto is .*am-auto-0\.9\.9: the plugin was updated after this session started, so open a new Claude Code session to use the update$/;
+  const start = async (plugins, { dev = false, models = null, same = false } = {}) => {
+    const repo = makeRepo(t, { plan: SMALL });
+    const ownRoot = dev ? OWN : cachedOwn(repo);
+    if (models) {
+      mkdirSync(path.join(repo.cfg, 'am'), { recursive: true });
+      writeFileSync(path.join(repo.cfg, 'am', 'models.json'), JSON.stringify(models));
+    }
+    const list = same ? [entry(process.platform === 'win32' ? ownRoot.toUpperCase() : ownRoot)] : plugins;
+    let calls = 0;
+    const r = await run(repo, ['start', 'do', 'demo'], { ownRoot, plugins: () => (calls++, list) });
+    assert.equal(r.json.error, null);
+    assert.ok(existsSync(path.join(repo.dir, '.am', 'demo', AGENT_RECORD)), 'the stage still starts');
+    return { note: r.json.note, calls };
+  };
+  const other = await start([entry(newer)]);
+  assert.match(other.note, STALE);
+  assert.match(other.note, /^this session/);
+  assert.equal(other.calls, 1);
+  // The same folder (any case on Windows), a disabled entry, only am, a failed list: no note.
+  assert.equal((await start(null, { same: true })).note, null);
+  assert.equal((await start([entry(newer, { enabled: false })])).note, null);
+  assert.equal((await start([{ id: 'am@am-workflow', enabled: true, installPath: newer }])).note, null);
+  assert.equal((await start(null)).note, null);
+  // A development copy (outside the cache) never reads the list.
+  const dev = await start([entry(newer)], { dev: true });
+  assert.deepEqual([dev.note, dev.calls], [null, 0]);
+  // With the model note both are given, the model note first.
+  const both = await start([entry(newer)], { models: { model: { default: 'claude-opus-4-5' } } });
+  assert.match(both.note, /^model "claude-opus-4-5" in .*models\.json is not one of .*; this session runs am-auto from /);
+  assert.match(both.note, STALE);
+});
+
+test('main: with no core given the default lookup runs, and the plugin list is read at most once', async (t) => {
+  const repo = makeRepo(t, { plan: SMALL });
+  const root = path.join(repo.cfg, 'plugins', 'cache', 'am-workflow', 'am-auto', '0.1.8');
+  cpSync(path.join(OWN, 'agents'), path.join(root, 'agents'), { recursive: true });
+  let calls = 0;
+  const plugins = () => (calls++, [{ id: 'am@am-workflow', enabled: true, installPath: AM }, { id: 'am-auto@am-workflow', enabled: true, installPath: path.join(os.tmpdir(), 'am-auto-0.9.9') }]);
+  // core: null leaves the default lookup; in this repository it finds the development sibling plugin/ without the list.
+  const r = (await run(repo, ['start', 'do', 'demo'], { ownRoot: root, core: null, plugins })).json;
+  assert.equal(r.error, null);
+  assert.match(r.note, /^this session runs am-auto from /);
+  assert.equal(calls, 1);
 });
 
 // ------------------------------------------------------------------ dispatch, claim, outcome, wait, close

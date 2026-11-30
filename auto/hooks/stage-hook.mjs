@@ -7,7 +7,8 @@ export const STAGE_PREFIX = 'am-auto:stage-';
 export const DRIVER_MODE_FILE = 'driver-mode.json';
 export const DRIVER_MODES = ['acceptEdits', 'auto', 'bypassPermissions'];
 
-const MODE_CALL = /^\s*node\s+"[^"\r\n]*[\\/]agent-stage\.mjs"\s+mode\s+([a-z0-9][a-z0-9-]*)\s*$/;
+// 경로는 큰따옴표나 작은따옴표 한 쌍으로 감싼다(셸 층이 작은따옴표로 바꿔 보내기도 함). 여닫는 따옴표는 같아야 한다.
+const MODE_CALL = /^\s*node\s+(?:"[^"\r\n]*[\\/]agent-stage\.mjs"|'[^'\r\n]*[\\/]agent-stage\.mjs')\s+mode\s+([a-z0-9][a-z0-9-]*)\s*$/;
 const DRIVER_MODE_NAME = /^driver-mode\.json$/i;
 const FILE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 

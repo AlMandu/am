@@ -412,6 +412,8 @@ test("stage-hook.mjs records the relay driver's permission mode", async () => {
   for (const mode of ['default', 'plan', 'dontAsk', undefined]) assert.equal((await call({ permission_mode: mode })).mode, null, String(mode));
   assert.equal((await call({ session_id: undefined })).sessionId, null);
   assert.equal((await call({ tool_name: 'PowerShell' })).mode, 'acceptEdits');
+  // A path in single quotes (as a shell layer may rewrite it) records too.
+  assert.equal((await call({ tool_input: { command: "node 'C:/plugins/am-auto/scripts/agent-stage.mjs' mode task" } })).mode, 'acceptEdits');
   // A record already there is replaced.
   writeFileSync(file, '{"mode":"auto","sessionId":"old","t":1}\n');
   assert.equal(await stageOutput(input()), null);
@@ -422,7 +424,7 @@ test("stage-hook.mjs records the relay driver's permission mode", async () => {
   await stageOutput(input({ agent_type: 'am-auto:stage-plan', agent_id: 'a1' }));
   assert.equal(existsSync(file), false);
   // Commands that are not exactly the mode call, other events and bad slugs record nothing.
-  for (const command of [cmd('mode Task'), cmd('mode ../x'), cmd('mode a/b'), `cd x && ${cmd('mode task')}`, cmd('mode task extra'), 'node C:/plugins/agent-stage.mjs mode task']) assert.equal(await call({ tool_input: { command } }), null, command);
+  for (const command of [cmd('mode Task'), cmd('mode ../x'), cmd('mode a/b'), `cd x && ${cmd('mode task')}`, cmd('mode task extra'), 'node C:/plugins/agent-stage.mjs mode task', `node "C:/plugins/agent-stage.mjs' mode task`, `node 'C:/plugins/agent-stage.mjs" mode task`]) assert.equal(await call({ tool_input: { command } }), null, command);
   assert.equal(await call({ hook_event_name: 'PostToolUse' }), null);
   // No folder: neither the file nor the folder is created.
   assert.equal(await stageOutput(input({ tool_input: { command: cmd('mode none') } })), null);

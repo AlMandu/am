@@ -45,7 +45,9 @@
 //     Writes the file's text under every open card of plan.md, as written, and marks the cards answered.
 // The stage agents and claude-opinion are this plugin's (OWN_ROOT); the skills come from the core am (findCore), whose
 // folder stage.json keeps as `core` for the stage hook. The model and effort are the stage agent's frontmatter, or the user models file's stage (else default) values; a model
-// that is not an alias keeps the frontmatter's, with a note.
+// that is not an alias keeps the frontmatter's, with a note. start also notes (and goes on) when this session runs an
+// am-auto from the plugin cache that is not the enabled one of `claude plugin list --json` (a session opened before an
+// update): open a new session. The list is read once per run and shared with findCore.
 // Exit codes: 0 result printed (the failures of start, end and the dispatch commands are in their JSON line), 1 bad
 // arguments or a file that cannot be read or used (card, answer), 2 no open card (card, answer).
 // Node only, no dependencies.
@@ -55,9 +57,9 @@ import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, w
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, readDispatch, skillCall, takeLock, taskState } from './stage.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, skillCall, takeLock, taskState } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
-import { findCore } from '../hooks/handover.mjs';
+import { findCore, installedPaths, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -341,6 +343,19 @@ const result = (out, obj) => {
 const startLine = (fields) => Object.fromEntries(START_KEYS.map((k) => [k, fields[k] ?? null]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * A note when this session runs an am-auto from the plugin cache that is not the enabled installed one (a session opened
+ * before an update keeps the old copy); null for a development copy, a matching install or an unreadable list.
+ */
+export function staleSessionNote(ownRoot, env, plugins, platform = process.platform) {
+  // 개발 사본(캐시 밖)은 목록을 읽지 않는다.
+  if (pluginDirFor(ownRoot, env) !== '') return null;
+  const key = (p) => (platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const installed = installedPaths((p) => String(p.id).startsWith('am-auto@') && p.enabled === true && typeof p.installPath === 'string' && path.isAbsolute(p.installPath), plugins);
+  if (!installed.length || installed.some((p) => key(p) === key(ownRoot))) return null;
+  return `this session runs am-auto from ${ownRoot}, but the installed am-auto is ${installed.join(', ')}: the plugin was updated after this session started, so open a new Claude Code session to use the update`;
+}
+
 async function start(argv, o) {
   const args = startArgs(argv);
   if (!args) {
@@ -369,6 +384,9 @@ async function start(argv, o) {
     note = `model ${JSON.stringify(picked.model)} in ${userFile} is not one of ${OPINION_MODELS.join(', ')}; the stage agent's ${fm.model} is used`;
     picked.model = fm.model;
   }
+  // 업데이트 전에 열린 세션은 옛 am-auto 를 계속 쓴다: 그때는 새 세션을 열라고 알리고 그대로 진행한다.
+  const stale = staleSessionNote(ownRoot, env, o.plugins, o.platform);
+  if (stale) note = note ? `${note}; ${stale}` : stale;
   const dir = path.join(cwd, '.am', slug);
   if (stage === 'plan' && !existsSync(path.join(dir, 'request.md'))) return fail(`no .am/${slug}/request.md: write the request there first`);
   if (stage !== 'plan' && !existsSync(path.join(dir, 'plan.md'))) return fail(`no .am/${slug}/plan.md: run the plan stage first`);
@@ -959,8 +977,11 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, core = () => findCore(), out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS } = {}) {
-  const o = { cwd, env, ownRoot, core, out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs };
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS } = {}) {
+  // `claude plugin list --json` 는 한 번만 읽고 core 찾기와 옛 세션 확인이 같이 쓴다.
+  let listed;
+  const listOnce = () => (listed === undefined ? (listed = plugins() ?? null) : listed);
+  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'end') return end(rest, o);

@@ -1,5 +1,12 @@
 # Changelog
 
+## am-auto 0.1.9 (2026-11-30)
+
+- `am-auto:relay` 가 띄운 세션이 이 세션의 권한 모드 대신 사용자 기본 모드로 시작하던 문제를 고쳤다. 권한 모드를 기록하는 명령의 스크립트 경로가 작은따옴표로 감싸여 실행되면 훅이 그 명령을 알아보지 못했다. 이제 큰따옴표와 작은따옴표를 모두 받는다.
+- 플러그인을 업데이트하기 전에 열린 세션에서 `am-auto:agent`·`am-auto:relay` 단계를 시작하면, 옛 am-auto 를 쓰고 있으니 새 세션을 열라는 한 줄 안내가 나온다. 실행은 멈추지 않는다. 개발 사본이거나 플러그인 목록을 읽지 못하면 안내하지 않는다.
+- 업데이트 방법: `claude plugin marketplace update am-workflow`, `claude plugin update am-auto@am-workflow` 를 실행한 뒤 새 Claude Code 세션에서 relay 를 실행한다.
+- 필요한 am 최소 버전은 이번 변경으로 바뀌지 않는다.
+
 ## am-auto 0.1.8 (2026-11-27)
 
 - `am-auto:relay` 가 띄운 세션에서 단계가 파일을 쓰지 못해 1~2분 만에 이유 없이 BLOCKED 로 끝나던 문제를 고쳤다. Claude Code 의 백그라운드 세션 보호(작업 트리 격리 전에는 하위 에이전트가 공유 작업 폴더에 쓰지 못함) 때문이었다.
