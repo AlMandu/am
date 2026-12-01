@@ -10,7 +10,7 @@ The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rul
 - `plugin.json` must not list `hooks`, `skills` or `agents` (the default folders are scanned; listing registers twice), except am-art's two `skills` paths.
 - Hooks always exit 0; stdout is empty or exactly one JSON object; block with `hookSpecificOutput.permissionDecision: "deny"` plus a non-empty reason.
 - `plugin/hooks/hooks.json` is frozen byte for byte (SHA-256 pinned in `tests/gate.test.mjs`): changing a `hooks.json` makes every Codex user re-trust the hook. `plugin/hooks/hook.mjs` ends with no output and loads nothing for input whose `agent_type` starts with `am-auto:stage-`.
-- Shared copies: edit only the `plugin/` source of files that `auto/` and `util/` ship as copies (the gate, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `second-opinion.md`; `COPIES` of `scripts/sync-shared.mjs`), then run `node scripts/sync-shared.mjs` (`--check` lists drift).
+- Shared copies: edit only the `plugin/` source of files that `auto/` and `util/` ship as copies (the gate, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `claude-opinion.mjs`, `second-opinion.md`; `COPIES` of `scripts/sync-shared.mjs`), then run `node scripts/sync-shared.mjs` (`--check` lists drift).
 - Skills: English bodies; frontmatter `description` and `argument-hint`, README and CHANGELOG in Korean. The common rules block is edited only in `shared/common.md` and written into every SKILL.md by `node scripts/skills.mjs`. Size limits are enforced by `tests/skills.test.mjs`. Refer to other skills as "the am:check skill", not by slash command.
 - Model and effort: change values only in `models.json`, then run `node scripts/models.mjs` (it rewrites every frontmatter and code target; `--check` lists drift). Write models as aliases (`opus`), never full IDs.
 - The repository is public: company values (work folders, tool paths, page IDs, personal mail addresses) never go into it (`tests/art.test.mjs`).
@@ -26,7 +26,7 @@ Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep 
 - `auto/hooks/handover.mjs` (`findCore`, `AM_MIN_VERSION`); any am skill file, am:do's done mark, the plan skeleton, `codex-opinion.mjs` or plugin.json `name`/`version` -> Rules, `Core lookup:`
 - `auto/flow/`, the `## Parts` lines, skill size limits and skill homes -> Rules, `Skills:`
 - `auto/flow/run.md`'s rules for running without stops -> also Rules, `Stage sessions:` and the Orchestrator plugin section's bullet beginning `Its rules for running without a user`
-- `plugin/agents/`, `auto/agents/`, `scripts/second-opinion.md` -> Rules, `Second opinion:`; `codex-opinion.mjs`, `auto/scripts/claude-opinion.mjs` -> Rules, `Codex second opinion:`
+- `plugin/agents/`, `auto/agents/`, `scripts/second-opinion.md` -> Rules, `Second opinion:`; `codex-opinion.mjs`, `claude-opinion.mjs` -> Rules, `Codex second opinion:`
 - `models.json`, `scripts/models.mjs`, skill frontmatter -> Rules, `Model and effort:` and `One source for model and effort:`
 - `plugin/scripts/user-files.mjs`, `user-models.mjs`, `user-settings.mjs`, `plugin/hooks/hook.mjs` -> Rules, `User files:`
 - The hand-over hook code (`auto/hooks/handover.mjs` `main`/`decide`; no skill declares it now) -> Rules, `Hand-over hook:`

@@ -976,7 +976,7 @@ test("am-auto's hooks.json sends the shell tools, the file tools and SubagentSto
 test('plugin/ holds none of the files that moved to auto/', () => {
   const plugin = fileURLToPath(new URL('../plugin', import.meta.url));
   const moved = [
-    ...['stage', 'agent-stage', 'progress', 'sessions', 'memory-guard', 'proc-tree', 'claude-opinion'].map((n) => path.join('scripts', `${n}.mjs`)),
+    ...['stage', 'agent-stage', 'progress', 'sessions', 'memory-guard', 'proc-tree'].map((n) => path.join('scripts', `${n}.mjs`)),
     ...['handover', 'stage-guard', 'stage-hook'].map((n) => path.join('hooks', `${n}.mjs`)),
     ...['plan', 'do', 'check', 'commit', 'commit-push'].map((n) => path.join('agents', `stage-${n}.md`)),
     ...['auto-multi', 'auto-one', 'auto-agent', 'sessions', 'multi', 'one', 'agent'].map((n) => path.join('skills', n)),

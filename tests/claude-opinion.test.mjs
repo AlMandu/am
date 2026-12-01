@@ -2,13 +2,15 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_HEADER, buildPrompt, checkBrief, claudeArgs, main, parseArgs, reviewerName } from '../auto/scripts/claude-opinion.mjs';
 import { MAX_BRIEF_BYTES, checkBrief as codexCheckBrief } from '../auto/scripts/codex-opinion.mjs'; // the copy claude-opinion.mjs imports
 import { EMPTY_MCP_CONFIG } from '../auto/scripts/stage.mjs';
+import { PARENT_SESSION_VARS as STAGE_PARENT_VARS } from '../auto/scripts/agent-stage.mjs';
+import * as source from '../plugin/scripts/claude-opinion.mjs';
 import { FRONTMATTER, OPINION_MODELS, USER_EFFORTS, frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -175,8 +177,8 @@ test('bad arguments: usage and exit 1 before claude starts', async () => {
     assert.match(r.text, /^usage: node claude-opinion\.mjs/, argv.join(' '));
   }
   assert.deepEqual(calls(t), []);
-  assert.deepEqual(parseArgs([b]), { brief: b, as: null });
-  assert.deepEqual(parseArgs([b, '--as', '2']), { brief: b, as: '2' });
+  assert.deepEqual(parseArgs([b]), { brief: b, as: null, bg: false, session: null });
+  assert.deepEqual(parseArgs([b, '--as', '2']), { brief: b, as: '2', bg: false, session: null });
 });
 
 test('--as: the name line for 1 and 2 right before the note; the same body, with the rule for Claude 2, for all', async () => {
@@ -273,4 +275,255 @@ test('CLI: usage error without a brief', () => {
   const r = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^usage: node claude-opinion\.mjs/);
+});
+
+// --bg: the plugin/ source with a fake set of claude commands (claudeCli); nothing real is launched.
+const SOURCE_AGENT = path.join(here, '..', 'plugin', 'agents', 'second-opinion.md');
+const SOURCE_BODY = readFileSync(SOURCE_AGENT, 'utf8').replace(FRONTMATTER, '').trim();
+const BG_ID = 'bg7f3a';
+const SID = '0d6c7f1e-2b3a-4c5d-8e9f-a0b1c2d3e4f5';
+const OTHER_SID = '9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d';
+const ok = (stdout = '') => ({ code: 0, stdout, stderr: '', timedOut: false, spawnError: null });
+const after1 = (args, flag) => args[args.indexOf(flag) + 1];
+
+/**
+ * A fake claudeCli. rows(n, c) gives the n-th list (n counts every list call, the launch confirmation included) as an
+ * array of rows, or null for a failed list; c.row(status, extra) is the launched session's row and c.write(text) writes
+ * the answer file the launch allowed.
+ */
+function fakeCli(t, { launch = null, rows = defaultRows } = {}) {
+  const log = [];
+  let n = 0;
+  let name = null;
+  let answerFile = null;
+  const c = {
+    row: (status, extra = {}) => ({ id: BG_ID, name, cwd: t.repo, kind: 'background', status, state: 'working', sessionId: SID, ...extra }),
+    write: (text) => writeFileSync(answerFile, text),
+  };
+  return {
+    log,
+    async launch(args, o) {
+      name = after1(args, '-n');
+      answerFile = path.join(t.repo, /^Edit\(\.\/(.*)\)$/.exec(after1(args, '--allowedTools'))[1]);
+      log.push({ cmd: 'launch', args, env: o.env, cwd: o.cwd, settings: readFileSync(after1(args, '--settings'), 'utf8'), mcp: readFileSync(after1(args, '--mcp-config'), 'utf8') });
+      return launch ? launch(args, name) : ok(`Starting...\nbackgrounded · ${BG_ID} · ${name}\n`);
+    },
+    async list() {
+      n += 1;
+      log.push({ cmd: 'list' });
+      const got = rows(n, c);
+      return got === null ? { code: 1, stdout: '', stderr: 'list failed', timedOut: false, spawnError: null } : ok(JSON.stringify(got));
+    },
+    async stop(id) {
+      log.push({ cmd: 'stop', id });
+      return ok();
+    },
+    async remove(id) {
+      log.push({ cmd: 'rm', id });
+      return ok();
+    },
+  };
+}
+// Busy on the confirmation and the first wait, then the answer is written and the session is idle.
+function defaultRows(n, c) {
+  if (n >= 3) c.write('Cache: B\nWhy: fewer writes.\nRisk: none\n');
+  return [c.row(n >= 3 ? 'idle' : 'busy')];
+}
+
+async function callBg(t, argv, cli, { timeoutMs = 20000, extra = {}, pathDir = t.bin } = {}) {
+  let text = '';
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: t.config, PATH: pathDir, CLAUDE_CODE_SESSION_ID: 'parent', CLAUDE_PID: '1', CLAUDECODE: '1', AM_HANDOVER_OWNER: '7', ...extra };
+  const code = await source.main(argv, { cwd: t.repo, env, timeoutMs, out: { write: (s) => (text += s) }, claudeCli: cli, pollMs: 1, launchConfirmMs: 100, cleanupMs: 1000 });
+  return { code, text };
+}
+const cmds = (cli) => cli.log.map((e) => e.cmd);
+const lastTwo = (cli) => cli.log.slice(-2).map((e) => `${e.cmd} ${e.id}`);
+
+test('--bg: the launch argv, the settings and MCP files, one-line prompt, request file, answer and session line, stop then rm', async () => {
+  const t = setup();
+  const cli = fakeCli(t);
+  const r = await callBg(t, [BRIEF, '--bg'], cli);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, `Claude session: ${SID}\n${ANSWER_HEADER}\nCache: B\nWhy: fewer writes.\nRisk: none\n`);
+  const [l] = cli.log;
+  const name = after1(l.args, '-n');
+  assert.match(name, /^am-opinion-brief-claude-[0-9a-f]{6}$/);
+  const tag = name.slice('am-opinion-'.length);
+  const answerRel = `.am/x/${tag}-answer.md`;
+  const prompt = l.args.at(-1);
+  assert.deepEqual(l.args, source.bgArgs({ name, session: null, settingsFile: after1(l.args, '--settings'), mcpFile: after1(l.args, '--mcp-config'), answerRel, prompt }, frontmatterModels(SOURCE_AGENT)));
+  assert.equal(after1(l.args, '--allowedTools'), `Edit(./${answerRel})`, 'Write allowed for the answer file only');
+  assert.equal(after1(l.args, '--tools'), 'Read,Grep,Glob,Write');
+  assert.ok(!l.args.includes('--resume') && !l.args.includes('-p'));
+  assert.equal(l.settings, source.BG_SETTINGS);
+  assert.equal(l.settings, readFileSync(path.join(here, '..', 'auto', 'scripts', 'relay-session-settings.json'), 'utf8').trim() + '\n');
+  assert.equal(l.mcp, EMPTY_MCP_CONFIG);
+  assert.ok(!existsSync(path.dirname(after1(l.args, '--settings'))), 'temporary folder removed');
+  const repo = realpathSync(t.repo); // the script names files by the brief's real path
+  const requestFile = path.join(repo, '.am', 'x', `${tag}-request.md`);
+  assert.ok(!prompt.includes('\n') && !prompt.includes('"') && !prompt.includes('%'), prompt);
+  assert.ok(prompt.startsWith('am second-opinion request: read ') && prompt.includes(requestFile.split(path.sep).join('/')), prompt);
+  const request = readFileSync(requestFile, 'utf8');
+  assert.ok(request.includes(SOURCE_BODY), 'instructions body');
+  assert.ok(!request.includes('You are Claude '), 'no name line without --as');
+  assert.ok(request.includes('# Brief\n\n## Choices\n1. Cache: A or B\n'));
+  assert.ok(request.trimEnd().endsWith(path.join(repo, '.am', 'x', `${tag}-answer.md`).split(path.sep).join('/')), 'the answer path closes the request');
+  for (const k of [...source.PARENT_SESSION_VARS, 'AM_HANDOVER_OWNER']) assert.equal(l.env[k], undefined, k);
+  assert.equal(l.env.DISABLE_AUTOUPDATER, '1');
+  assert.equal(l.env.FORCE_PROMPT_CACHING_5M, '1');
+  assert.deepEqual(lastTwo(cli), [`stop ${BG_ID}`, `rm ${BG_ID}`]);
+});
+
+test('--bg: PARENT_SESSION_VARS is the list of agent-stage.mjs', () => {
+  assert.deepEqual(source.PARENT_SESSION_VARS, STAGE_PARENT_VARS);
+});
+
+test('--bg --session: --resume <id>, the same full request with the name line; any order of the flags', async () => {
+  const t = setup();
+  const cli = fakeCli(t, { rows: (n, c) => (n >= 2 ? (c.write('A'), [c.row('idle', { sessionId: OTHER_SID })]) : [c.row('busy')]) });
+  const r = await callBg(t, [BRIEF, `--session=${SID}`, '--as', '2', '--bg'], cli);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, `Claude session: ${OTHER_SID}\n${ANSWER_HEADER}\nA\n`, 'the id the list shows');
+  const { args } = cli.log[0];
+  assert.deepEqual(args.slice(0, 5), ['--bg', '-n', after1(args, '-n'), '--resume', SID]);
+  assert.match(after1(args, '-n'), /^am-opinion-brief-claude2-[0-9a-f]{6}$/);
+  const tag = after1(args, '-n').slice('am-opinion-'.length);
+  const request = readFileSync(path.join(t.repo, '.am', 'x', `${tag}-request.md`), 'utf8');
+  assert.ok(request.includes(`\n\n${source.reviewerName('2')}\n\n`) && request.includes(SOURCE_BODY) && request.includes('# Brief\n\n## Choices'));
+});
+
+test('--bg: no session id in the row prints the note instead of the session line', async () => {
+  const t = setup();
+  const cli = fakeCli(t, { rows: (n, c) => (n >= 2 ? (c.write('A'), [c.row('idle', { sessionId: 'not-a-uuid' })]) : [c.row('busy')]) });
+  const r = await callBg(t, [BRIEF, '--bg'], cli);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, `${source.NO_SESSION_NOTE}\n${ANSWER_HEADER}\nA\n`);
+  assert.ok(!source.NO_SESSION_NOTE.startsWith('Claude session:'));
+});
+
+test('--bg: a session that did not start is exit 3; one with an id is stopped and removed', async () => {
+  const cases = [
+    ['launch error', { launch: () => ({ code: null, stdout: '', stderr: '', timedOut: false, spawnError: 'spawn EPERM' }) }, /did not start \(launch spawn EPERM\)/, false],
+    ['launch exit', { launch: () => ({ code: 1, stdout: '', stderr: 'unknown option --bg', timedOut: false, spawnError: null }) }, /launch exit 1: unknown option --bg/, false],
+    ['launch timeout', { launch: () => ({ code: null, stdout: '', stderr: '', timedOut: true, spawnError: null }) }, /launch timed out/, false],
+    ['not understood', { launch: () => ok('something else\n') }, /launch output is not understood: something else/, false],
+    ['other name', { launch: () => ok(`backgrounded · ${BG_ID} · am-opinion-other\n`) }, /not understood/, true],
+    ['never listed', { rows: () => [] }, /is not in claude agents --json: no such row/, true],
+    ['blocked twice', { rows: (n, c) => [c.row('waiting', { state: n >= 2 ? 'blocked' : 'working' })] }, /state blocked/, true],
+  ];
+  for (const [label, opts, re, stopped] of cases) {
+    const t = setup();
+    const cli = fakeCli(t, opts);
+    const r = await callBg(t, [BRIEF, '--bg'], cli);
+    assert.equal(r.code, 3, `${label}: ${r.text}`);
+    assert.match(r.text, re, label);
+    if (stopped) assert.deepEqual(lastTwo(cli), [`stop ${BG_ID}`, `rm ${BG_ID}`], label);
+    else assert.ok(!cmds(cli).includes('stop') && !cmds(cli).includes('rm'), label);
+    assert.ok(!existsSync(path.dirname(after1(cli.log[0].args, '--settings'))), `${label}: temporary folder removed`);
+  }
+  const t = setup();
+  const cli = fakeCli(t, { launch: () => ({ code: 1, stdout: '', stderr: 'no such session', timedOut: false, spawnError: null }) });
+  const r = await callBg(t, [BRIEF, '--bg', `--session=${SID}`], cli);
+  assert.equal(r.code, 3, r.text);
+  assert.match(r.text, new RegExp(`^Claude failed: session ${SID} cannot be resumed \\(launch exit 1: no such session\\)`));
+});
+
+test('--bg: a session that ran without an answer is exit 1; a failed list resets the count; stop and rm at every end', async () => {
+  const cases = [
+    ['left the list', (n, c) => (n >= 3 ? [] : [c.row('busy')]), /left claude agents --json without an answer/],
+    ['idle twice after busy', (n, c) => [c.row(n >= 3 ? 'idle' : 'busy')], /stopped working without writing the answer file/],
+    ['done without answer', (n, c) => [c.row('idle', { state: n >= 2 ? 'done' : 'working' })], /ended its turn without writing the answer file/],
+  ];
+  for (const [label, rows, re] of cases) {
+    const t = setup();
+    const cli = fakeCli(t, { rows });
+    const r = await callBg(t, [BRIEF, '--bg'], cli);
+    assert.equal(r.code, 1, `${label}: ${r.text}`);
+    assert.match(r.text, re, label);
+    assert.deepEqual(lastTwo(cli), [`stop ${BG_ID}`, `rm ${BG_ID}`], label);
+  }
+  // Idle before it was ever busy is not a stop; an answer still busy is not read yet.
+  const t1 = setup();
+  const early = fakeCli(t1, { rows: (n, c) => (n >= 5 ? (c.write('A'), [c.row(n >= 6 ? 'idle' : 'busy')]) : [c.row('idle')]) });
+  assert.equal((await callBg(t1, [BRIEF, '--bg'], early)).code, 0);
+  // busy, busy, idle (1), failed list (back to 0), idle (1), answer: no early end.
+  const t2 = setup();
+  const reset = fakeCli(t2, { rows: (n, c) => (n === 4 ? null : n >= 6 ? (c.write('A'), [c.row('idle')]) : [c.row(n >= 3 ? 'idle' : 'busy')]) });
+  const r2 = await callBg(t2, [BRIEF, '--bg'], reset);
+  assert.equal(r2.code, 0, r2.text);
+  // Always busy: the time limit, counted from the start.
+  const t3 = setup();
+  const slow = fakeCli(t3, { rows: (n, c) => [c.row('busy')] });
+  const r3 = await callBg(t3, [BRIEF, '--bg'], slow, { timeoutMs: 300 });
+  assert.equal(r3.code, 1, r3.text);
+  assert.match(r3.text, /no answer within 0 s/);
+  assert.deepEqual(lastTwo(slow), [`stop ${BG_ID}`, `rm ${BG_ID}`]);
+});
+
+test('--bg: a row gone from the list after the answer was written still gives the answer, with the note', async () => {
+  const t = setup();
+  const cli = fakeCli(t, { rows: (n, c) => (n >= 3 ? (c.write('A'), []) : [c.row('busy')]) });
+  const r = await callBg(t, [BRIEF, '--bg'], cli);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, `${source.NO_SESSION_NOTE}\n${ANSWER_HEADER}\nA\n`);
+  assert.deepEqual(lastTwo(cli), [`stop ${BG_ID}`, `rm ${BG_ID}`]);
+});
+
+test('--bg: a failed stop or rm is one line and keeps the answer', async () => {
+  const t = setup();
+  const cli = fakeCli(t);
+  cli.stop = async (id) => (cli.log.push({ cmd: 'stop', id }), { code: 1, stdout: '', stderr: 'gone', timedOut: false, spawnError: null });
+  const r = await callBg(t, [BRIEF, '--bg'], cli);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, `could not stop the review session ${BG_ID} (exit 1: gone); see claude agents.\nClaude session: ${SID}\n${ANSWER_HEADER}\nCache: B\nWhy: fewer writes.\nRisk: none\n`);
+  assert.deepEqual(lastTwo(cli), [`stop ${BG_ID}`, `rm ${BG_ID}`]);
+});
+
+test('--bg: claude not on PATH is exit 2 and nothing is called', async () => {
+  const t = setup();
+  const cli = fakeCli(t);
+  const r = await callBg(t, [BRIEF, '--bg'], cli, { pathDir: t.empty });
+  assert.equal(r.code, 2);
+  assert.equal(r.text, 'Claude is not installed: no claude command on PATH.\n');
+  assert.deepEqual(cli.log, []);
+});
+
+test('--bg through cmd.exe: a path with % is refused before the launch', { skip: !WIN }, async () => {
+  const t = setup();
+  mkdirSync(path.join(t.repo, '.am', 'p%q'));
+  writeFileSync(path.join(t.repo, '.am', 'p%q', 'brief.md'), 'b\n');
+  const cli = fakeCli(t);
+  const r = await callBg(t, ['.am/p%q/brief.md', '--bg'], cli);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.text, /cannot go through cmd\.exe/);
+  assert.deepEqual(cli.log, []);
+});
+
+test('--bg arguments: any order is taken; duplicates, --session without --bg, a non-UUID and unknown flags are usage errors', async () => {
+  const b = BRIEF;
+  assert.deepEqual(source.parseArgs([b, '--bg']), { brief: b, as: null, bg: true, session: null });
+  assert.deepEqual(source.parseArgs([b, '--bg', '--as', '1']), { brief: b, as: '1', bg: true, session: null });
+  assert.deepEqual(source.parseArgs([b, '--as', '2', '--bg', `--session=${SID.toUpperCase()}`]), { brief: b, as: '2', bg: true, session: SID.toUpperCase() });
+  assert.deepEqual(source.parseArgs([b, `--session=${SID}`, '--bg']), { brief: b, as: null, bg: true, session: SID });
+  const bad = [[b, '--bg', '--bg'], [b, `--session=${SID}`], [b, '--bg', '--session=abc'], [b, '--bg', '--session='], [b, '--bg', `--session=${SID}`, `--session=${SID}`], [b, '--bg', '--resume', SID], [b, '--bg', '--as', '3'], ['--bg', b]];
+  const t = setup();
+  const cli = fakeCli(t);
+  for (const argv of bad) {
+    assert.equal(source.parseArgs(argv), null, argv.join(' '));
+    const r = await callBg(t, argv, cli);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.equal(r.text, 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--bg [--session=<Claude session id>]]\n');
+  }
+  assert.deepEqual(cli.log, []);
+});
+
+test('the util copy reads the second-opinion.md beside it', async () => {
+  const util = await import('../util/scripts/claude-opinion.mjs');
+  const t = setup();
+  let text = '';
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: t.config, PATH: t.bin, FAKE_CLAUDE_OPINION: 'ok', FAKE_CLAUDE_OPINION_LOG: t.log };
+  const code = await util.main([BRIEF], { cwd: t.repo, env, timeoutMs: 20000, out: { write: (s) => (text += s) } });
+  assert.equal(code, 0, text);
+  const utilBody = readFileSync(path.join(here, '..', 'util', 'scripts', 'second-opinion.md'), 'utf8').replace(FRONTMATTER, '').trim();
+  assert.ok(calls(t)[0].stdin.includes(utilBody));
 });

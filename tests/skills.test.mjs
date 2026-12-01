@@ -672,7 +672,7 @@ test('the am-auto:relay hand-over agent stays pinned and drives only the dispatc
 // of what moved to auto/ and util/. CHANGELOG.md and tests/ keep them on purpose (history, inputs), and
 // plugin/hooks/hooks.json is frozen byte for byte (tests/gate.test.mjs).
 const OLD_NAME = /am:(?:auto\b|sessions\b|land\b|stage-|solo\b|lean\b)|am-art:git-sync\b/;
-const OLD_PATH = /plugin\/(?:scripts\/(?:stage|agent-stage|progress|sessions|claude-opinion|memory-guard|proc-tree)\.mjs|hooks\/(?:handover|stage-guard|stage-hook)\.mjs|agents\/stage-|skills\/(?:multi|one|agent|sessions|land|auto|solo|lean)\b)|skills\/auto-(?:multi|one|agent)\b/;
+const OLD_PATH = /plugin\/(?:scripts\/(?:stage|agent-stage|progress|sessions|memory-guard|proc-tree)\.mjs|hooks\/(?:handover|stage-guard|stage-hook)\.mjs|agents\/stage-|skills\/(?:multi|one|agent|sessions|land|auto|solo|lean)\b)|skills\/auto-(?:multi|one|agent)\b/;
 const OLD_SCOPE = ['plugin/', 'auto/', 'util/', 'art/', 'shared/', 'scripts/', 'orchestrator/skills/', 'orchestrator/scripts/', 'README.md', 'README-ART.md', 'orchestrator/README.md', 'CLAUDE.md', 'CLAUDE.full.md'];
 const OLD_SKIP = ['plugin/hooks/hooks.json'];
 // The only places an old name stays: the stored .gate phase (written and read), the README's notice of the rename and the
