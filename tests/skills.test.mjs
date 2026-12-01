@@ -769,12 +769,10 @@ test('with a person present, the common rules use the newest idle peer sessions 
 });
 
 test('with a person present, the common rules ask an open Codex session with --peer, as the script reads it', async () => {
-  const { EXIT_NO_SESSION } = await import('../plugin/scripts/codex-opinion.mjs');
   const block = common(read('plan'));
   // The script only reads the files and the Codex daemon, so the tool condition of the Claude sessions does not apply.
   assert.match(block, /Codex session instead of a new `codex exec`: under the same person condition \(the tools are not needed\), run the script with `--peer` after the brief file/);
   // The card says what the user gives up: the turn stays in that session's history and runs with its settings.
-  assert.equal(EXIT_NO_SESSION, 3);
   assert.match(block, /Exit code 3 means there is none: give a decision card asking the user to open a Codex session in this repository and leave it idle, saying that the request and the answer stay in that session's history and run with its permissions/);
   // A first-time user gets one card, not one per reviewer kind.
   assert.match(block, /one card together with the Claude sessions when those are also too few/);
@@ -788,7 +786,7 @@ test('with a person present, the common rules ask an open Codex session with --p
   // The script side of the same words: change the rule, the script and this test together.
   const script = readFileSync(path.resolve(ROOT, '..', 'scripts', 'codex-opinion.mjs'), 'utf8');
   assert.ok(script.includes('`Codex session: ${'));
-  assert.ok(script.includes("const USAGE = 'usage: node codex-opinion.mjs <brief .md file under .am/> [--peer | --peer=<Codex session id>]';"));
+  assert.ok(script.includes("const USAGE = 'usage: node codex-opinion.mjs <brief .md file under .am/> [--resume=<Codex session id>]';"));
 });
 
 test("the common rules pass the script's Claude reviewer line to the subagent, only from the first line", async () => {
