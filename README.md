@@ -378,44 +378,26 @@ Claude Code 에서 쓰고 PC 에 codex CLI 가 깔려 있으면(`codex` 명령�
 - Codex 의 읽기 전용 샌드박스는 디스크의 파일을 읽을 수 있으므로, Codex 가 읽은 내용은 OpenAI 로 갑니다.
 - Codex 안에서 am 을 쓸 때는 바뀌지 않습니다(Claude 2차 의견이 없음).
 
-### 열린 다른 세션을 Claude 검토자로 쓰기
+### 검토 세션을 스스로 띄우기
 
-Claude Code 에서 사람이 지켜보는 세션(손으로 부른 `am:plan` 등)이면, Claude 2차 의견은 서브에이전트 대신 같은 저장소 폴더에 열려 있는 다른 Claude Code 세션이 맡습니다.
+Claude Code 에서 사람이 지켜보는 세션(손으로 부른 `am:plan` 등)이면, Claude 2차 의견은 서브에이전트 대신 작업 세션이 스스로 띄운 백그라운드 Claude 세션이 맡습니다. 창을 따로 열어 둘 필요는 없습니다.
 
-- 고르는 세션: `claude agents --json` 이 보여 주는 세션 가운데 작업 폴더가 이 저장소이고 쉬고 있는(`idle`) 대화형 세션을 가장 최근에 연 것부터 씁니다. 권한 확인 창을 기다리는 세션은 쉬는 세션으로 보지 않습니다. Codex 가 있으면 하나, 없으면 둘(Claude 1, Claude 2)이 필요합니다. 하던 일을 끊지 않도록 작업 중인 세션에는 보내지 않습니다.
-- 모자라면: 이 저장소에서 새 세션을 몇 개 더 열어 두라는 결정 카드를 보여 주고 기다립니다. 열었다고 답하면 목록을 다시 보고 이어서 진행합니다. 열지 않겠다고 하면 이번에는 서브에이전트로 정합니다.
-- 보내는 것: 작업 세션이 검토자 지침을 요약 파일 옆 `reviewer.md` 로 저장하고, 각 세션에 저장소 경로, 지침, 요약 파일 경로를 담은 메시지를 보냅니다. 받은 세션은 자기 대화 내용은 제쳐 두고 요약과 코드만으로 판단하며, 파일을 고치지 않고, 메시지로 답을 돌려보냅니다. 다시 묻는 라운드도 같은 세션으로 갑니다.
-- 실패로 보는 경우: 메시지가 거절되거나 답 없이 세션이 쉬는 상태로 돌아오면 그 검토자는 실패한 것으로 보고, 위와 같이 다른 쪽 답으로 정합니다. 다른 폴더에서 열린 세션이라고 답하면 다음 후보로 넘어갑니다.
-- 제한:
-  - 받는 세션은 자기 모델로 돕니다. 사용자 설정 파일의 `second-opinion` 키는 적용되지 않습니다.
-  - 받는 세션의 권한 모드가 다르면 메시지가 그 세션에서 승인을 기다릴 수 있습니다.
-  - 받는 세션에는 서브에이전트 같은 도구 제한이 없습니다. 고치지 않는다는 것은 지침으로만 지킵니다.
-  - 사람이 없는 실행(`am-auto` 단계, 오케스트레이터 세션, 서브에이전트)은 지금처럼 서브에이전트나 별도 `claude -p` 검토자를 씁니다.
-
-### 열린 Codex 세션에 묻기
-
-Claude Code 에서 사람이 지켜보는 세션이고 codex CLI 가 깔려 있으면, Codex 쪽 2차 의견은 새 `codex exec` 대신 같은 저장소 폴더에 열어 둔 Codex 세션이 맡습니다.
-
-- 고르는 세션: 작업 폴더가 이 저장소이고 쉬고 있는, 사용자가 연 Codex 세션 가운데 가장 최근 것입니다. 제목을 짓는 임시 세션이나 다른 세션에 딸린 하위 세션은 고르지 않습니다. Codex 창을 닫아도 Codex 데몬이 그 세션을 붙들고 있는 동안은 쉬는 세션으로 보이므로, 닫은 세션이 답하고 요청과 답은 다시 열었을 때 그 기록에 보입니다.
-- 없으면: 이 저장소에서 Codex 세션을 하나 열어 아무 입력 없이 두라는 결정 카드를 보여 주고 기다립니다(Claude 세션도 모자라면 한 장의 카드로 함께 묻습니다). 열었다고 답하면 다시 그 세션에 묻고, 열지 않겠다고 하거나 열었는데도 찾지 못하면 이 작업이 끝날 때까지 지금처럼 `codex exec` 로 묻고 다시 묻지 않습니다.
-- 다시 묻는 라운드: 같은 세션에 짧은 요청을 보냅니다(앞 라운드에서 받은 검토자 지침을 가리킴). 그 세션이 그사이 바빠지거나 닫히면 그 라운드는 Codex 실패로 보고 Claude 답으로 정합니다(Codex 를 아예 꺼서 데몬에 붙지 못하면 그 라운드는 `codex exec` 로 묻습니다).
-- `codex exec` 로 대신 묻는 경우: 사람이 지켜보는 세션이 아닐 때(Claude Code 가 주는 사람 확인 값이 `1` 이 아님), 요청이 60,000바이트를 넘을 때, Codex 데몬에 붙지 못할 때, 세션 id 없이 세션을 찾는 동안 데몬이 모르는 모양으로 답할 때(다음 라운드처럼 세션 id 를 주었으면 그 라운드는 Codex 실패). 이때 스크립트는 이유 한 줄을 먼저 출력합니다.
-- 제한:
-  - 그 세션의 모델·샌드박스·승인 설정 그대로 돕니다. 사용자 설정 파일의 `codex-opinion` 키는 적용되지 않습니다.
-  - 요청과 답이 그 세션의 대화 기록에 남습니다.
-  - 그 세션이 승인이나 답을 기다리면 그 화면에서 답하라는 줄이 나옵니다. 9분 안에 끝나지 않으면 그 요청 turn 을 멈추고 실패로 봅니다.
-  - Codex 데몬 기능은 아직 실험 단계라 Codex 업데이트로 깨질 수 있습니다. 그때는 위 경우처럼 `codex exec` 로 묻거나 그 라운드가 Codex 실패가 됩니다.
-- 사람이 없는 실행(`am-auto` 단계, 오케스트레이터 세션)은 지금처럼 `codex exec` 로 묻습니다.
+- 보이는 것: 검토하는 동안 `claude agents` 목록에 `am-opinion-…` 세션이 잠깐 보였다가, 답을 받으면 멈추고 목록에서 사라집니다. 그 대화는 `claude --resume` 으로 다시 볼 수 있습니다. codex 가 없어 Claude 검토자가 둘이면 두 세션이 동시에 돕니다.
+- 다시 묻는 라운드: 앞 라운드와 같은 대화로 이어서 묻습니다. Claude 는 같은 검토 세션을 다시 이어 띄우고, Codex 도 앞 라운드의 Codex 대화를 이어 갑니다.
+- 못 띄우면: 세션이 시작되지 않거나 권한 확인에서 멈추면 그 검토자만 이 요약의 남은 라운드 동안 서브에이전트가 맡습니다. 세션이 답 없이 끝나면 그 검토자는 실패로 보고 다른 쪽 답으로 정합니다.
+- 모델과 effort: 사용자 설정 파일의 `second-opinion` 키가 그대로 적용됩니다(없으면 서브에이전트와 같은 기본값).
+- 쓰기: 검토 세션은 읽기 도구와, 요약 옆에 정해 둔 답 파일 하나에만 쓰는 허용을 받습니다. 사용자 설정에 넓은 쓰기 허용이 있으면 그것까지 막지는 못하므로, 답 파일 밖은 고치지 말라는 지침으로 막습니다.
+- 사람이 없는 실행(`am-auto` 단계, `am-auto:relay` 의 부분, 오케스트레이터 세션, 서브에이전트)은 지금처럼 서브에이전트나 별도 `claude -p` 검토자와 `codex exec` 를 씁니다.
 
 <details>
 <summary>Codex 를 부르는 방식과 실행 조건</summary>
 
-- 방식: 작업 세션이 결정 요약을 `.am/` 아래 파일로 쓰고, `plugin/scripts/codex-opinion.mjs` 로 Codex 를 한 번 돌린 뒤 같은 요약을 Claude 2차 의견에도 보냅니다. 두 호출은 차례로 돕니다. codex 가 없으면(스크립트 종료 코드 2) Claude 2차 의견 서브에이전트 둘을 한 번에 띄우고, 각 호출에 자기가 Claude 1 인지 Claude 2 인지 한 줄로 알려 줍니다.
-- 다시 물을 때는 매번 새로 띄우므로 전체 사정을 다시 넘깁니다. 열린 Codex 세션에 물을 때는(스크립트에 `--peer`) 스크립트가 고른 세션 id 를 `Codex session: <id>` 줄로 알려 주고, 다음 라운드는 `--peer=<id>` 로 같은 세션에 앞 요청의 지침을 가리키는 짧은 요청을 보냅니다. 맞는 세션이 없으면 종료 코드 3 으로 끝납니다. 상대 이유는 주장으로 보고 코드로 확인하며, 놓친 사실이 있을 때만 바꾸게 합니다.
+- 방식: 작업 세션이 결정 요약을 `.am/` 아래 파일로 쓰고, `plugin/scripts/codex-opinion.mjs` 로 Codex 를 한 번 돌린 뒤 같은 요약을 Claude 2차 의견에도 보냅니다. Codex 와 Claude 는 차례로 돕니다. codex 가 없으면(스크립트 종료 코드 2) Claude 2차 의견 둘(서브에이전트, 사람이 지켜보는 세션이면 백그라운드 세션)을 한 번에 띄우고, 각 호출에 자기가 Claude 1 인지 Claude 2 인지 한 줄로 알려 줍니다.
+- 스크립트는 Codex 대화 id 를 `Codex session: <id>` 줄로 알려 주고, 사람이 지켜보는 세션의 다음 라운드는 `--resume=<id>` 로 같은 대화를 이어 갑니다. 이어 가도 전체 사정은 다시 넘깁니다. 이어 가지 못하면 그 라운드는 Codex 실패로 보고 Claude 답으로 정합니다(새 대화로 다시 묻지 않음). 상대 이유는 주장으로 보고 코드로 확인하며, 놓친 사실이 있을 때만 바꾸게 합니다.
 - Codex 실행: 읽기 전용 샌드박스, 승인 요청 없음, 모델과 effort 는 기본이 아래 "모델과 effort 기본값" 표의 값(모델을 비워 두면 사용자의 codex 설정 그대로)이고, 사용자 설정 파일에 `codex-opinion` 키가 있으면 그 값입니다.
-- 사용자의 MCP 서버와 실행 규칙(`.rules`)은 싣지 않고, 실행 기록도 남기지 않습니다(`--ephemeral`).
+- 사용자의 MCP 서버와 실행 규칙(`.rules`)은 싣지 않습니다. 실행은 Codex 기록에 남습니다(`codex resume` 으로 볼 수 있음).
 - 9분 안에 답이 없으면 끝냅니다.
-- 스크립트는 `.am/` 안의 `.md` 요약 하나와 `--peer`·`--peer=<세션 id>` 만 받고 다른 인자는 거부합니다.
+- 스크립트는 `.am/` 안의 `.md` 요약 하나와 `--resume=<세션 id>` 만 받고 다른 인자는 거부합니다.
 
 </details>
 
@@ -605,7 +587,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
   - 적용: 단계 세션만이 아니라 Claude Code 에서 2차 의견이 도는 모든 곳(손으로 부른 `am:plan` 등, `am-auto:agent`, 오케스트레이터의 계획 세션)에 쓰입니다. Codex 안에서 쓰는 am 에는 2차 의견이 없어 쓰이지 않습니다.
   - `default` 를 물려받지 않습니다. 적지 않으면 위 "모델과 effort 기본값" 표의 값 그대로입니다. 이미 `default` 를 적어 둔 사용자의 2차 의견이 모르는 새 바뀌지 않게 하려는 것이고, Codex 는 Claude 모델 이름을 쓸 수 없기 때문입니다.
   - 값: `second-opinion` 의 모델은 별칭 `opus`·`sonnet`·`haiku`·`fable` 중 하나(전체 모델 ID 는 안 됨), effort 는 위 목록입니다. `codex-opinion` 의 모델은 글자로 시작하고 글자·숫자·`.`·`_`·`:`·`-` 만 쓴 이름(따옴표·공백은 안 됨), effort 는 `minimal`·`low`·`medium`·`high`·`xhigh` 중 하나(`max` 는 안 됨)입니다.
-  - 동작: `codex-opinion` 은 codex CLI 가 깔려 있을 때만 쓰입니다. `second-opinion` 은 Codex 가 없어도 적용됩니다. Codex 2차 의견 스크립트가 먼저 이 파일을 읽고 첫 줄 `Claude reviewer: model …, effort … (from the user's setting …)` 로 알려 주며, 값이 기본값과 같으면 그 줄은 나오지 않습니다. 파일이 깨졌으면 Codex 2차 의견 스크립트가 첫 줄에 파일 경로와 이유를 알립니다. codex 가 깔려 있으면 Codex 2차 의견이 실패로 표시되고 Claude 2차 의견은 기본값으로 돕니다. codex 가 없으면 Claude 2차 의견 둘이 기본값으로 돕니다. `am-auto:agent` 는 단계를 시작할 때 파일이 깨져 있으면 시작하지 않고, 실행 도중 깨지면 계획 단계의 Claude 2차 의견 스크립트가 경고 한 줄 뒤 기본값으로 돕니다.
+  - 동작: `codex-opinion` 은 codex CLI 가 깔려 있을 때만 쓰입니다. `second-opinion` 은 Codex 가 없어도 적용됩니다. Codex 2차 의견 스크립트가 먼저 이 파일을 읽고 첫 줄 `Claude reviewer: model …, effort … (from the user's setting …)` 로 알려 주며, 값이 기본값과 같으면 그 줄은 나오지 않습니다. 파일이 깨졌으면 Codex 2차 의견 스크립트가 첫 줄에 파일 경로와 이유를 알립니다. codex 가 깔려 있으면 Codex 2차 의견이 실패로 표시되고 Claude 2차 의견은 기본값으로 돕니다. codex 가 없으면 Claude 2차 의견 둘이 기본값으로 돕니다. `am-auto:agent` 는 단계를 시작할 때 파일이 깨져 있으면 시작하지 않고, 실행 도중 깨지면 계획 단계의 Claude 2차 의견 스크립트가 경고 한 줄 뒤 기본값으로 돕니다. 사람이 지켜보는 세션이 띄우는 Claude 검토 세션(`claude-opinion.mjs`)도 같은 키를 씁니다.
   - 필요한 버전: am 0.1.29, am-orchestrator 0.8.1 이상. 그보다 옛 버전은 두 키를 모르는 키로 보고 세션을 띄우기 전에 멈추므로 두 플러그인을 함께 업데이트합니다.
 - 정하는 순서: 모델과 effort 따로, 그 세션의 키 → `default` → 위 "모델과 effort 기본값" 표의 값입니다. 오케스트레이터에서는 대상 저장소의 `.orchestrator/config.json` 이 이 파일보다 먼저입니다(자세한 순서는 [orchestrator/README.md](orchestrator/README.md) 의 "모델과 effort").
 - 적용 방식: 단계 에이전트는 정해진 값을 그 에이전트 호출에 넘깁니다. 오케스트레이터는 정해진 값이 그 스킬의 기본값(위 표)과 다른 단계만 스킬 본문을 머리말 없이 넘기는 inline 으로 부르고 `--model`·`--effort` 를 붙입니다. 슬래시로 부르면 스킬 머리말의 값도 함께 실리는데, 넘긴 플래그와 어느 쪽이 쓰이는지 Claude Code 문서에 없기 때문입니다. 이때 오케스트레이터는 실행 첫 줄과 `run --dry-run` 의 "스킬 호출 방식"에 inline 으로 바뀐 단계를 보여 줍니다. 값이 같거나 파일에 적지 않은 단계는 지금과 똑같이 돕니다.
@@ -662,8 +644,8 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 
 저장소 루트가 마켓플레이스이고, 플러그인 넷이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
-- `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex 2차 의견 스크립트(`codex-opinion.mjs`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
-- `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), 계획 단계 에이전트의 Claude 2차 의견(`claude-opinion.mjs`), 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
+- `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex 2차 의견 스크립트(`codex-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
+- `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), 계획 단계 에이전트의 Claude 2차 의견(`claude-opinion.mjs`, am 사본), 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
 - `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`).
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - 사본: `plugin/` 의 게이트·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다. `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).
