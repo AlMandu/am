@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
+import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
 import { DEFAULTS, formatEvent, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
 import { handedStartBranch, readPlan } from '../auto/hooks/handover.mjs';
 import { CODEX_EFFORTS, OPINION_MODELS, USER_EFFORTS, USER_MODEL_KEYS, readUserModels, resolveOwn, resolveUser, userModelsFile } from '../plugin/scripts/user-models.mjs';
@@ -422,12 +422,14 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
       // The stage hook refuses shell characters in a commit command, so the message goes through a file (stage-guard.mjs).
       assert.ok(text.includes(`that file, .am/${slug}/commit-message.txt (below) and ${reply} are the only files this stage can write`), name);
       assert.ok(text.includes(`write the commit message to .am/${slug}/commit-message.txt with the Write tool and commit with \`git commit -F .am/${slug}/commit-message.txt\``), name);
+      assert.ok(text.includes(submoduleRule(slug)) && text.includes(`git -C game commit -F ../.am/${slug}/commit-message.txt`), name);
       assert.ok(!text.includes('several -m flags'), name);
     }
     // Exactly the session text with the swaps: undo every swap and drop the added lines and the base comes back byte for byte.
     const { swaps } = agentSwaps(stage, slug, { part, owner: 'demo', runId });
     let back = text.slice(0, -`${status}\n`.length);
     if (stage === 'plan') back = back.replace(/- Claude reviewer: [^\n]*\n$/, '');
+    if (stage === 'commit') back = back.slice(0, -submoduleRule(slug).length);
     for (const [from, to] of [...swaps].reverse()) {
       assert.equal(back.split(to).length, 2, `${name}: ${to} once`);
       back = back.replace(to, () => from);

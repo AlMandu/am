@@ -448,14 +448,21 @@ export function agentSwaps(stage, slug, { part = false, owner = '', runId = '' }
 }
 
 /**
+ * The commit stage agent's rule for changes inside a submodule: the stage guard lets its git run there with -C and the
+ * .gitmodules path only (submoduleDir of auto/hooks/stage-guard.mjs), and reads -F from the submodule folder.
+ */
+export const submoduleRule = (slug) => `- Changes inside a git submodule of this repository (a \`path\` of \`.gitmodules\`): only for those, run git as \`git -C <path> <subcommand> …\` with \`<path>\` exactly as \`.gitmodules\` writes it; the am stage hook allows \`-C\` with that path and no other option before the subcommand. Commit there with \`git -C <path> commit -F <the message file named from the submodule folder>\` (for the path \`game\`, \`git -C game commit -F ../.am/${slug}/commit-message.txt\`). Commit the submodule's changes before the repository's own, and record each commit in .am/${slug}/commits.md naming the submodule. Stage the submodule's new commit in this repository (its path in \`git add\`) only when the plan says so; otherwise leave it out and name it in .am/${slug}/reply-commit.md.\n`;
+
+/**
  * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
  * match exactly once), then, for plan, the Claude reviewer line, and last the status line with this run's runId.
  */
 export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT } = {}) {
   const { swaps, status } = agentSwaps(stage, slug, { part, owner, runId });
   const text = applySwaps(agentBase(stage, slug, { push, fix, part, owner }), swaps);
+  const submodule = stage === 'commit' ? submoduleRule(slug) : '';
   const opinion = stage === 'plan' ? `- Claude reviewer: this stage has no Agent tool, so instead of the am:second-opinion subagent run \`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\` from the repository root with a 10-minute timeout; it prints the answer under \`Claude's answer:\`. When the Codex command ends with exit code 2 (Codex is not installed), run it twice instead, with \`--as 1\` as Claude 1 and with \`--as 2\` as Claude 2. Exit code 2 of this command means no Claude reviewer can run.\n` : '';
-  return `${text}${opinion}${status}\n`;
+  return `${text}${opinion}${submodule}${status}\n`;
 }
 
 /**

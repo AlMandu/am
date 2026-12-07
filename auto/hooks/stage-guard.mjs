@@ -2,7 +2,8 @@
 // stage-hook.mjs sends here only the hook input of the five stage agents (`agent_type` am-auto:stage-*): PreToolUse of the
 // shell tools and the file tools (the Bash|PowerShell and Write|Edit|MultiEdit|NotebookEdit groups of hooks.json) and
 // SubagentStop. A stage agent runs inside the user's session, so what this module allows runs without a question: each
-// stage gets its own allow list and everything else is denied. On every tool call it also binds the task's open stage
+// stage gets its own allow list and everything else is denied (the commit stage's git may also run in a checked-out submodule
+// with `git -C <.gitmodules path>`). On every tool call it also binds the task's open stage
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
 // as a heartbeat. The plan stage may run codex-opinion.mjs of this plugin, of the record's `core` am (outside the repository)
 // or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
@@ -191,20 +192,60 @@ function strictShell(command, { stage, push, slug, root, pluginRoots, coreRoots:
   const parsed = plainWords(command);
   if (parsed.error) return deny(`am stage hook: the ${stage} stage refused this command (${parsed.error}). Quote the word or ${PLAIN_HINT.toLowerCase()}`);
   const words = parsed.words;
-  if (words[0] === 'git') return stageGit(words.slice(1), { stage, push, slug, root });
+  if (words[0] === 'git') return stageGit(words.slice(1), { stage, push, slug, root, submodule: null });
   if (words[0] === 'node' && stage === 'plan') return opinionScript(words.slice(1), { slug, pluginRoots, coreRoots: cores });
   return deny(`am stage hook: the ${stage} stage may not run ${JSON.stringify(words[0] ?? '')}. ${stage === 'plan' ? 'It runs read-only git commands and the second-opinion scripts of the skill only.' : 'It runs git status, diff, log, ls-files, check-ignore, rev-parse, add, commit and restore --staged only.'}`);
 }
 
-function stageGit(args, { stage, push, slug, root }) {
+/** The paths of .gitmodules at the repository root, as it writes them; [] when there is no such file. */
+export function submodulePaths(root) {
+  let text;
+  try {
+    text = readFileSync(path.join(root, '.gitmodules'), 'utf8');
+  } catch {
+    return [];
+  }
+  const paths = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*path\s*=\s*(.+?)\s*$/.exec(line);
+    if (m) paths.push(m[1]);
+  }
+  return paths;
+}
+
+/**
+ * The submodule a commit stage's `git -C <dir>` names, or null: <dir> (one trailing / dropped) must be a path of .gitmodules
+ * exactly, relative with no empty, . or .. segment, and a real folder (not a link) holding .git, that is, checked out.
+ */
+export function submoduleDir(root, given) {
+  if (typeof given !== 'string') return null;
+  const dir = given.endsWith('/') ? given.slice(0, -1) : given;
+  if (dir === '' || path.isAbsolute(dir) || dir.split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
+  if (!submodulePaths(root).includes(dir)) return null;
+  try {
+    if (!lstatSync(path.join(root, dir)).isDirectory()) return null;
+    lstatSync(path.join(root, dir, '.git'));
+  } catch {
+    return null;
+  }
+  return dir;
+}
+
+function stageGit(args, { stage, push, slug, root, submodule }) {
   const [sub, ...rest] = args;
+  // The commit stage may run git in a checked-out submodule of this repository with -C, once, before the subcommand.
+  if (sub === '-C' && stage === 'commit' && submodule === null) {
+    const dir = submoduleDir(root, rest[0]);
+    if (!dir) return deny('am stage hook: git -C is allowed in the commit stage only with the path of a checked-out submodule of this repository, exactly as .gitmodules writes it.');
+    return stageGit(rest.slice(1), { stage, push, slug, root, submodule: dir });
+  }
   if (sub === undefined || sub.startsWith('-')) return deny('am stage hook: run git in its plain form `git <subcommand> …`, with no option before the subcommand (no -C, -c, --no-pager).');
   const bad = badOption(rest);
   if (bad) return deny(`am stage hook: the git option ${bad} is refused in a stage (it writes a file, runs a program or points git elsewhere).`);
   if (GIT_READ.includes(sub)) return allow(`am stage hook: git ${sub} is allowed in the ${stage} stage`);
   if (stage === 'commit') {
     if (sub === 'add') return allow('am stage hook: git add is allowed in the commit stage');
-    if (sub === 'commit') return commitArgs(rest, { slug, root });
+    if (sub === 'commit') return commitArgs(rest, { slug, root, submodule });
     if (sub === 'restore') {
       if (rest[0] === '--staged' && rest[1] === '--' && rest.length > 2) return allow('am stage hook: git restore --staged is allowed in the commit stage');
       return deny('am stage hook: the only restore form allowed is git restore --staged -- <paths>.');
@@ -217,10 +258,13 @@ function stageGit(args, { stage, push, slug, root }) {
   return deny(`am stage hook: git ${sub} is not allowed in the ${stage} stage.`);
 }
 
-function commitArgs(rest, { slug, root }) {
+function commitArgs(rest, { slug, root, submodule = null }) {
   const file = `.am/${slug}/${COMMIT_MESSAGE}`;
-  const hint = `write the message to ${file} with the Write tool and run git commit -F ${file}, or use -m with a message of plain words.`;
-  if (rest.length === 2 && rest[0] === '-F' && rest[1] === file) {
+  // Inside a submodule git reads -F from the submodule folder, so the message file is named from there.
+  const given = submodule ? path.posix.relative(submodule, file) : file;
+  const run = submodule ? `git -C ${submodule} commit -F ${given}` : `git commit -F ${file}`;
+  const hint = `write the message to ${file} with the Write tool and run ${run}, or use -m with a message of plain words.`;
+  if (rest.length === 2 && rest[0] === '-F' && rest[1] === given) {
     try {
       if (lstatSync(path.join(root, file)).isSymbolicLink()) return deny(`am stage hook: ${file} is a symbolic link; write it as a plain file.`);
     } catch {
@@ -230,7 +274,7 @@ function commitArgs(rest, { slug, root }) {
   }
   const pairs = rest.length > 0 && rest.length % 2 === 0 && rest.every((w, i) => (i % 2 === 0 ? w === '-m' : true));
   if (pairs) return allow('am stage hook: git commit -m is allowed in the commit stage');
-  return deny(`am stage hook: git commit takes only -m <message> or -F ${file} here; ${hint}`);
+  return deny(`am stage hook: git commit takes only -m <message> or -F ${given} here; ${hint}`);
 }
 
 function pushArgs(rest) {

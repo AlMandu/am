@@ -197,6 +197,37 @@ test('commit: a message file that is a symbolic link is refused', { skip: !FILE_
   s.done();
 });
 
+test('commit: git -C runs only in a checked-out submodule named as .gitmodules writes it', () => {
+  const s = setup('commit');
+  writeFileSync(path.join(s.root, '.gitmodules'), '[submodule "game"]\n\tpath = game\n\turl = ../game.git\n[submodule "lib"]\n\tpath = libs/lib\n\turl = ../lib.git\n[submodule "gone"]\n\tpath = gone\n\turl = ../gone.git\n');
+  mkdirSync(path.join(s.root, 'game'));
+  writeFileSync(path.join(s.root, 'game', '.git'), 'gitdir: ../.git/modules/game\n');
+  mkdirSync(path.join(s.root, 'libs', 'lib', '.git'), { recursive: true });
+  mkdirSync(path.join(s.root, 'other', '.git'), { recursive: true });
+  for (const c of ['git -C game status', 'git -C game/ diff', 'git -C game add scripts/a.ts', 'git -C game commit -m x', 'git -C game commit -F ../.am/task/commit-message.txt', 'git -C game restore --staged -- a.ts', 'git -C libs/lib log', 'git -C libs/lib commit -F ../../.am/task/commit-message.txt']) assert.equal(s.bash(c), 'allow', c);
+  for (const c of ['git -C other status', 'git -C gone status', 'git -C ./game status', 'git -C game/../other status', 'git -C . status', 'git -C game -C game status', 'git -C game -c x=y status', 'git -C game', 'git -C', 'git -C game commit -F .am/task/commit-message.txt', 'git -C game commit -F ../.am/other/commit-message.txt', 'git -C game push', 'git -C game reset --hard', 'git -C GAME status', 'git -C game log -C x']) assert.equal(s.bash(c), 'deny', c);
+  // No -C in the plan stage, and none at all without .gitmodules.
+  const plan = setup('plan');
+  writeFileSync(path.join(plan.root, '.gitmodules'), '[submodule "game"]\n\tpath = game\n');
+  mkdirSync(path.join(plan.root, 'game', '.git'), { recursive: true });
+  assert.equal(plan.bash('git -C game status'), 'deny');
+  plan.done();
+  const bare = setup('commit');
+  mkdirSync(path.join(bare.root, 'game', '.git'), { recursive: true });
+  assert.equal(bare.bash('git -C game status'), 'deny');
+  bare.done();
+  s.done();
+});
+
+test('commit-push: git -C pushes a submodule with the same push rules', () => {
+  const s = setup('commit', { push: true });
+  writeFileSync(path.join(s.root, '.gitmodules'), '[submodule "game"]\n\tpath = game\n');
+  mkdirSync(path.join(s.root, 'game', '.git'), { recursive: true });
+  assert.equal(s.bash('git -C game push origin develop'), 'allow');
+  assert.equal(s.bash('git -C game push --force'), 'deny');
+  s.done();
+});
+
 test('commit-push: push takes only [-u] [remote [branch]]', () => {
   const s = setup('commit', { push: true });
   for (const c of ['git push', 'git push origin', 'git push origin main', 'git push -u origin feat/x', 'git push --set-upstream origin main']) assert.equal(s.bash(c), 'allow', c);
