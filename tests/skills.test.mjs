@@ -501,6 +501,12 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   for (const s of [`${cmd} mode <slug>-p<k>`, `${cmd} card <slug>-p<k>`, `${cmd} answer <slug>-p<k> <that file>`]) assert.ok(parts.includes(`\`${s}\``), s);
   for (const s of ['could not run stage agents', 'stays in the `claude agents` list', 'a new background session', 'this skill with the parent slug', 'is not that result, so ignore it', '`card` ending with exit code 2 (no open card) goes to loop step 3 again, once; a second time stops', 'the stage from the line, or that it is unknown when `-`']) assert.ok(parts.includes(s), s);
   assert.ok(!parts.includes('decision card whether the user will open'), 'no card asking for another session');
+  // 멈추면 기록을 읽어 원인을 찾고, 수정안을 결정 카드로 물은 뒤 승인되면 고치고 이어 간다(am-auto:agent 에는 없음).
+  const stops = relay.split('\n## Stops\n')[1];
+  assert.ok(stops, 'the Stops section');
+  assert.ok(relay.split('\n## Parts\n')[0].includes('follow `## Stops` below before you stop'), 'the additions point at Stops');
+  for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`Hand-over:`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
+  assert.ok(!withoutCommon(read('agent')).includes('## Stops'), 'am-auto:agent has no Stops section');
   // Every state the relay agent and wait can end with is one this skill names.
   const script = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8');
   const waitStates = [...script.matchAll(/(?:waitLine\(\{ state: |closeAs\(d, )'([a-z]+)'/g)].map((m) => m[1]);
