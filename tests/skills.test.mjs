@@ -15,14 +15,14 @@ const ROOT = path.join(REPO_ROOT, 'plugin', 'skills');
 const AGENT = path.resolve(ROOT, '..', 'agents', 'second-opinion.md');
 // am-auto's folder: its skills, scripts, hooks and stage agents.
 const AUTO = path.join(REPO_ROOT, 'auto');
-const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120 };
+const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120, worktree: 100 };
 // am-art's Claude Code skills carry the art owner rules block instead of the common block (scripts/skills.mjs BLOCKS.art).
 const ART = ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'];
 // Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry neither block.
 const ART_PLUGIN = [...ART, 'ad-auto', 'ad-execute'];
 const skillPath = (name) => `${SKILL_HOME[name] ?? 'plugin'}/${SKILL_SUB[name] ?? 'skills'}/${name}/SKILL.md`;
 // Plugin folder of each skill that is not in plugin/ (am); the folders scanned for skill folders.
-const SKILL_HOME = { land: 'util', 'update-branch': 'util', 'tidy-commits': 'util', 'git-sync': 'util', agent: 'auto', relay: 'auto', sessions: 'auto', ...Object.fromEntries(ART_PLUGIN.map((n) => [n, 'art'])) };
+const SKILL_HOME = { land: 'util', 'update-branch': 'util', 'tidy-commits': 'util', 'git-sync': 'util', worktree: 'util', agent: 'auto', relay: 'auto', sessions: 'auto', ...Object.fromEntries(ART_PLUGIN.map((n) => [n, 'art'])) };
 const PLUGIN_FOLDERS = ['plugin', 'util', 'auto', 'art'];
 // am-art has no default skills/ (both tools add a manifest's skills path to it): art/claude-skills/ for Claude Code, art/codex-skills/ for Codex (user decision).
 const SKILL_SUB = { ...Object.fromEntries(ART.map((n) => [n, 'claude-skills'])), 'ad-auto': 'claude-skills', 'ad-execute': 'codex-skills' };
@@ -359,6 +359,18 @@ test('am-util:tidy-commits rewrites only through commit-tree and update-ref afte
   for (const line of skill.split('\n').filter((l) => l.includes('git push'))) assert.doesNotMatch(line, /--force|-f |\+/, line);
   // A checkout only takes one side of a conflicted file (the temporary worktree's `--no-checkout` is not one).
   assert.doesNotMatch(skill, /(?<!no-)checkout (?!--(ours|theirs) -- <path>)/);
+});
+
+test('am-util:worktree is model-invocable, prepares a feature branch worktree and never merges, pushes or deletes the branch', () => {
+  const text = read('worktree');
+  // User decision: the user's usual sentence calls it, in both tools.
+  assert.ok(!('disable-model-invocation' in frontmatter(text)), 'model-invocable');
+  assert.match(readFileSync(path.join(skillDir('worktree'), 'agents', 'openai.yaml'), 'utf8'), /allow_implicit_invocation: true/);
+  const skill = withoutCommon(text);
+  for (const s of ['git worktree add -b feature/<slug> .claude/worktrees/<slug> <start>', 'git -C <orig> rev-parse HEAD', 'original folder: <orig>', 'am-gate.json copied untracked', 'info/exclude', 'git rev-parse --path-format=absolute --git-common-dir', 'hooks/gate.mjs" --run --json --cwd', 'EnterWorktree', 'ExitWorktree', 'git worktree remove', 'git diff --no-index --stat', '\n## Close\n']) assert.ok(skill.includes(s), s);
+  // The branch stays and nothing is merged or pushed; `git merge-base` only tells whether it is merged.
+  assert.doesNotMatch(skill, /git (-C \S+ )?(push|merge|rebase|reset)\s|git (-C \S+ )?branch -[dD]\b/);
+  assert.doesNotMatch(skill, /git (-C \S+ )?worktree remove --force/);
 });
 
 test('am:commit records its commits outside am-orchestrator', () => {

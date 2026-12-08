@@ -516,6 +516,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 | `am-util:update-branch` | `opus` | `high` |
 | `am-util:tidy-commits` | `opus` | `high` |
 | `am-util:git-sync` | `opus` | `high` |
+| `am-util:worktree` | `opus` | `medium` |
 | `am-art:ad-review` | `opus` | `high` |
 | `am-art:ad-auto` | `opus` | `high` |
 | `am-art:pipe-apply` | `opus` | `medium` |
