@@ -4,7 +4,7 @@ GET  /                 게시판 화면
 GET  /api/posts        모든 패키지의 글 + 답 상태 + 켜진 세션
 GET  /files/<n>/<경로>  저장소(roots[n]) 안 파일 읽기 전용
 POST /api/reveal       저장소 안 파일 위치를 탐색기로 열기 (파일 선택된 채로)
-POST /api/answer       답·첨부 저장 → 글 쓴 세션에 알림 (꺼져 있으면 같은 패키지 세션 → 새 세션)
+POST /api/answer       답·첨부 저장 → 세션에 알림 (deliver.py: hc 터미널 → 글 쓴 Claude 세션 이어 띄우기 → 새 세션)
 """
 import base64
 import json
@@ -14,15 +14,17 @@ import re
 import subprocess
 import sys
 import threading
-import time
 import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import boardlib as B
+import deliver as D
 
 LOCK = threading.Lock()
+POST_LOCKS = {}                       # 글 키 → 그 글의 답 저장·전달을 하나씩 (사전은 LOCK 으로 보호)
+REQUEST = re.compile(r"[A-Za-z0-9-]{8,64}")
 LOG = B.HOME / "server.log"
 
 
@@ -79,7 +81,7 @@ def write_new(folder, name, data):
             continue
 
 
-def save_answer(pkg, post, body):
+def save_answer(pkg, post, body, rid=None):
     pid = post["id"]
     pkg.answers.mkdir(parents=True, exist_ok=True)
     n = len(B.answer_files(pkg, pid)) + 1
@@ -96,6 +98,7 @@ def save_answer(pkg, post, body):
              f"- 글번호: {pid}",
              f"- 글: {B.rel(pkg.root, pkg.posts / (pid + '.json'))}",
              f"- 답한 시각: {B.now()} 오너",
+             *([f"- 요청: {rid}"] if rid else []),
              "- 보낸 곳: (보내는 중)",
              "- 읽음:", "", "## 답", "", body.get("text", "").strip(), ""]
     if saved:
@@ -105,67 +108,57 @@ def save_answer(pkg, post, body):
     return f
 
 
-# ───────── 세션에 알림 ─────────
-def clean(s):
-    return re.sub(r"[\"'`\r\n]+", " ", s).strip()
+def earlier_answer(pkg, post, rid):
+    """같은 요청 id 로 이미 저장된 답이면 그 답의 결과, 아니면 None. 머리말(## 답 앞)에서만 찾는다."""
+    for f in B.answer_files(pkg, post["id"]):
+        head = re.split(r"^## 답\s*$", f.read_text(encoding="utf-8"), maxsplit=1, flags=re.M)[0]
+        if B.header_value(head, "요청") != rid:
+            continue
+        sent = B.header_value(head, "보낸 곳")
+        res = {"to": "", "how": "이미 받은 요청", "saved": B.rel(pkg.root, f)}
+        if sent.startswith("완료 ·"):
+            return {**res, "ok": True, "to": sent[len("완료 ·"):].strip(), "steps": [f"같은 요청이 이미 처리됨: {sent}"]}
+        if sent.startswith("실패 ·"):
+            return {**res, "ok": False, "steps": [f"같은 요청이 이미 처리됨: {sent}"]}
+        return {**res, "ok": False, "steps": ["앞서 보낸 처리가 끝나지 않음 — 확인 필요"]}
+    return None
 
 
-def notify(pkg, post, ans_file):
-    rel_ans = B.rel(pkg.root, ans_file)
-    rel_post = B.rel(pkg.root, pkg.posts / (post["id"] + ".json"))
-    msg = clean(f"[게시판 답] {post.get('title', '')} — 오너 답이 왔습니다. "
-                f"답 파일 {pkg.root.as_posix()}/{rel_ans} 과 글 파일 {rel_post} 을 읽고 이어서 진행하세요. "
-                f"읽은 뒤 python {B.HERE.as_posix()}/board_post.py read {post['id']}")
-    live = B.sessions()
-    want = (post.get("session") or {}).get("hc")
-    steps = []
+def post_lock(post_file):
+    key = B.post_key(post_file)
+    with LOCK:
+        return POST_LOCKS.setdefault(key, threading.Lock())
 
-    target, how = None, ""
-    if want and any(t["address"] == want for t in live):
-        target, how = want, "글 쓴 세션"
-    else:
-        if want:
-            steps.append(f"글 쓴 세션 {want} 꺼짐")
-        same = [t for t in live if t.get("agent") == "claude-code" and B.norm(t.get("cwd", "")) == B.norm(pkg.base)]
-        same.sort(key=lambda t: 0 if B.state_of(t) in ("done", "idle") else 1)
-        if same:
-            target, how = same[0]["address"], "같은 패키지의 다른 세션"
+
+def answer(body):
+    """답 저장과 전달 — 같은 글은 하나씩. 같은 요청 id 가 다시 오면 저장·전달 없이 앞 결과를 돌려줌."""
+    rid = body.get("request")
+    _, f, post = B.find_post(body.get("id"))
+    if not post:
+        return {"ok": False, "error": "글을 찾지 못함"}, 404
+    with post_lock(f):
+        pkg, _, post = B.find_post(body.get("id"))
+        if not post:
+            return {"ok": False, "error": "글을 찾지 못함"}, 404
+        if rid:
+            prev = earlier_answer(pkg, post, rid)
+            if prev:
+                log(f"답 {post['id']} 같은 요청 {rid} → {prev}")
+                return prev, 200
+        ans = save_answer(pkg, post, body, rid)
+        try:
+            res = D.deliver(pkg, post, ans)
+        except Exception as e:
+            log("전달 오류 " + traceback.format_exc())
+            res = {"ok": False, "to": "", "how": "전달 오류", "steps": [f"전달 중 오류: {e}"]}
+        if res["ok"]:
+            sent = f"완료 · {res.get('to') or '없음'} ({res['how']}) {B.now()}"
         else:
-            target, how = launch(pkg, steps), "새로 띄운 세션"
-    if not target:
-        return {"ok": False, "to": "", "how": "세션 없음", "steps": steps + ["새 세션 띄우기 실패 — 답 파일만 저장됨"]}
-
-    code, out, err = B.hc("send", target, msg, timeout=90)
-    if code != 0:
-        return {"ok": False, "to": target, "how": how, "steps": steps + [f"알림 실패: {err or out}"]}
-    # 실제로 받아서 일을 시작했는지 확인 (Enter 는 자동으로 보내지 않음)
-    state = ""
-    for _ in range(8):
-        time.sleep(1.5)
-        g = B.hc_json("get", target)
-        state = B.state_of(g)
-        if state == "working":
-            break
-    ok = state == "working"
-    steps.append("받은 세션이 작업 시작" if ok else f"알림은 넣었지만 작업 시작 확인 안 됨 (상태: {state or '알 수 없음'}) — 그 세션 화면 확인 필요")
-    return {"ok": ok, "to": target, "how": how, "steps": steps}
-
-
-def launch(pkg, steps):
-    name = f"board-{pkg.ascii}-{B.now('%H%M%S')}"
-    code, out, err = B.hc("run", "--bg", "--name", name, "--cwd", str(pkg.base), *B.CFG.get("launch", []), timeout=60)
-    if code != 0:
-        steps.append(f"새 세션 실행 실패: {err or out}")
-        return None
-    addr = None
-    try:
-        addr = json.loads(out).get("address")
-    except Exception:
-        m = re.search(r"\b(t[0-9a-z]+)\b", out)
-        addr = m.group(1) if m else name
-    steps.append(f"새 세션 {addr} 띄움 ({pkg.base})")
-    B.hc("wait", addr, timeout=200)       # 준비(대기 상태)될 때까지
-    return addr
+            sent = f"실패 · {(res.get('steps') or [res['how']])[-1]} {B.now()}"
+        B.set_header(ans, "보낸 곳", sent)
+        res["saved"] = B.rel(pkg.root, ans)
+        log(f"답 {post['id']} → {res}")
+        return res, 200
 
 
 # ───────── HTTP ─────────
@@ -287,16 +280,12 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode("utf-8"))
             if self.path == "/api/reveal":
                 return self.reveal(body)
-            with LOCK:
-                pkg, _, post = B.find_post(body["id"])
-                if not post:
-                    return self.send_json({"ok": False, "error": "글을 찾지 못함"}, 404)
-                ans = save_answer(pkg, post, body)
-            res = notify(pkg, post, ans)
-            B.set_header(ans, "보낸 곳", f"{res.get('to') or '없음'} ({res['how']}) {B.now()}")
-            res["saved"] = B.rel(pkg.root, ans)
-            log(f"답 {post['id']} → {res}")
-            self.send_json(res)
+            rid = body.get("request")
+            # 요청 id 는 머리말 한 줄에 들어가므로 정해진 글자만
+            if rid is not None and not (isinstance(rid, str) and REQUEST.fullmatch(rid)):
+                return self.send_json({"ok": False, "error": "요청 id 형식이 아님"}, 400)
+            res, code = answer(body)
+            self.send_json(res, code)
         except Exception as e:
             log("POST 오류 " + traceback.format_exc())
             self.send_json({"ok": False, "error": str(e)}, 500)

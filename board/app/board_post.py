@@ -97,14 +97,15 @@ def cmd_new(args, check_only=False):
     while (pkg.posts / f"{pid}.json").exists():
         pid, n = f"{base}-{n}", n + 1
     post = {"id": pid, "kind": d["kind"], "time": B.now(), "author": d.get("author", "AD"),
-            "session": {"hc": args.session or os.environ.get("HC_TERMINAL_ID", ""), "cwd": os.getcwd()},
+            "session": {"hc": args.session or os.environ.get("HC_TERMINAL_ID", ""),
+                        "claude": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "cwd": os.getcwd()},
             "title": d["title"], "summary": d["summary"], "facts": d["facts"],
             "images": d["images"], "questions": d["questions"]}
     f = pkg.posts / f"{pid}.json"
     f.write_text(json.dumps(post, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"올림: {pkg.label} · {pid}\n파일: {f}\n게시판: http://127.0.0.1:{B.CFG.get('port', 8770)}")
-    if not post["session"]["hc"]:
-        print("주의: 세션 주소(HC_TERMINAL_ID) 없음 — 답은 같은 패키지 세션 또는 새 세션으로 감")
+    if not post["session"]["hc"] and not post["session"]["claude"]:
+        print("주의: 세션 주소(HC_TERMINAL_ID, CLAUDE_CODE_SESSION_ID) 없음 — 답은 같은 패키지 세션 또는 새 세션으로 감")
 
 
 def cmd_list(args):

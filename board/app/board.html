@@ -441,18 +441,21 @@ function setSendBtn(p) {
 async function sendAnswer(p) {
   if (SENT[p.id] && SENT[p.id].cls === 'busy') return;
   const at = ATT[p.id] || [];
-  SENT[p.id] = { cls:'busy', label:'<span class="spin"></span>보내는 중…', note:'세션을 새로 띄우면 1분쯤 걸릴 수 있음' }; setSendBtn(p);
+  // 요청 id: 실패·연결 오류 뒤 다시 보내도 같은 id 라 서버가 답을 두 번 저장하지 않음 (저장된 응답 뒤에만 새로)
+  const rid = (SENT[p.id] && SENT[p.id].rid) || (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
+  SENT[p.id] = { cls:'busy', label:'<span class="spin"></span>보내는 중…', note:'세션을 새로 띄우면 1분쯤 걸릴 수 있음', rid }; setSendBtn(p);
   try {
-    const body = { id:p.id, text:answerText(p), attachments:await Promise.all(at.map(async a => ({ slot:a.slot, name:a.name, type:a.type, data:await b64(a.blob) }))) };
+    const body = { id:p.id, request:rid, text:answerText(p), attachments:await Promise.all(at.map(async a => ({ slot:a.slot, name:a.name, type:a.type, data:await b64(a.blob) }))) };
     const r = await fetch('/api/answer', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
     const d = await r.json();
-    if (d.error && !d.saved) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:d.error }; setSendBtn(p); return; }
+    if (d.error && !d.saved) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:d.error, rid }; setSendBtn(p); return; }
     for (const a of at) await attDel(p, a.key);       // 보낸 첨부는 브라우저 임시 저장에서 지움
+    const last = (d.steps || []).slice(-1)[0] || '';  // 사본으로 이어짐·이미 처리 중 같은 안내는 마지막 줄
     SENT[p.id] = d.ok
-      ? { cls:'ok', label:'보냈습니다 ✓', note:`→ ${d.to} (${d.how})` }
-      : { cls:'warn', label:'보냄 · 확인 필요', note:`답은 저장됨 → ${d.to || '세션 없음'} · ${(d.steps || []).slice(-1)[0] || ''}` };
+      ? { cls:'ok', label:'보냈습니다 ✓', note:`→ ${d.to} (${d.how})${last ? ' · ' + last : ''}` }
+      : { cls:'warn', label:'보냄 · 확인 필요', note:`답은 저장됨 → ${d.to || '세션 없음'} · ${last}` };
     await load(); openPost(p.id);
-  } catch (e) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:'서버 연결 확인 · ' + e }; setSendBtn(p); }
+  } catch (e) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:'서버 연결 확인 · ' + e, rid }; setSendBtn(p); }
 }
 function attLine(p, slot) { const l = (ATT[p.id] || []).filter(a => a.slot === slot); return l.length ? ` / 첨부 ${l.length}장: ${l.map(a => a.name).join(', ')}` : ''; }
 function compose(slot, name, ph, val) {
