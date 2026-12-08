@@ -4,6 +4,7 @@
   "_am-auto": "agent·relay·sessions: am-auto 의 그 스킬을 부른 차례(모델은 별칭). compact: 단계 세션 앞에서 넘길 작업 파일을 줄이는 압축 세션(지금은 띄우는 am-auto 명령 없음; 별칭, auto/scripts/stage.mjs 의 COMPACT_MODEL). relay-part: am-auto:relay 가 부분마다 부르는 전달 에이전트(auto/agents/relay-part.md, 별칭). relay-session: am-auto:relay 가 부분마다 띄우는 백그라운드 세션(별칭, auto/scripts/agent-stage.mjs 의 RELAY_SESSION_MODEL; 사용자 모델 파일은 읽지 않음).",
   "_am-util": "land·update-branch·tidy-commits·git-sync·worktree: am-util 의 그 스킬을 부른 차례(모델은 별칭). git-sync 는 Claude Code 전용.",
   "_am-art": "ad-review·ad-auto·pipe-apply·log-compare·log-resume·ad-execute: am-art 의 그 스킬을 부른 차례(모델은 별칭). ad-auto 는 하위 작업(context: fork)에서 돌므로 그 하위 작업의 모델이다. 앞의 다섯은 Claude Code 전용(art/claude-skills/), ad-execute 는 Codex 전용(art/codex-skills/)이라 Claude Code 에는 나타나지 않고, Codex 는 이 값을 무시한다.",
+  "_am-board": "board: am-board:board 스킬을 부른 차례(모델은 별칭). Claude Code 전용.",
   "_orchestrator": "run: am-orchestrator:run 스킬을 부른 차례. split: 설계 문서를 작업으로 나누는 세션.",
   "am": {
     "plan": { "model": "opus", "effort": "high" },
@@ -35,6 +36,9 @@
     "log-compare": { "model": "sonnet", "effort": "medium" },
     "log-resume": { "model": "opus", "effort": "high" },
     "ad-execute": { "model": "sonnet", "effort": "low" }
+  },
+  "am-board": {
+    "board": { "model": "sonnet", "effort": "medium" }
   },
   "orchestrator": {
     "run": { "model": "opus", "effort": "medium" },

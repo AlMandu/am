@@ -32,7 +32,7 @@ export const BLOCKS = {
   },
 };
 // Every SKILL.md under these folders is scanned for markers, targets or not (a missing folder is skipped).
-const SKILL_DIRS = ['plugin/skills', 'util/skills', 'auto/skills', 'orchestrator/skills', 'art/claude-skills', 'art/codex-skills'];
+const SKILL_DIRS = ['plugin/skills', 'util/skills', 'auto/skills', 'orchestrator/skills', 'art/claude-skills', 'art/codex-skills', 'board/skills'];
 const MARKER = /<!-- am:(?:common|shared:([^\s>]*?)):(?:start|end) -->/g;
 
 const readText = (file) => readFileSync(file, 'utf8').replace(/^﻿/, '');

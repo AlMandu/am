@@ -15,21 +15,22 @@ const ROOT = path.join(REPO_ROOT, 'plugin', 'skills');
 const AGENT = path.resolve(ROOT, '..', 'agents', 'second-opinion.md');
 // am-auto's folder: its skills, scripts, hooks and stage agents.
 const AUTO = path.join(REPO_ROOT, 'auto');
-const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120, worktree: 100 };
+const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120, worktree: 100, board: 100 };
 // am-art's Claude Code skills carry the art owner rules block instead of the common block (scripts/skills.mjs BLOCKS.art).
 const ART = ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'];
 // Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry neither block.
 const ART_PLUGIN = [...ART, 'ad-auto', 'ad-execute'];
 const skillPath = (name) => `${SKILL_HOME[name] ?? 'plugin'}/${SKILL_SUB[name] ?? 'skills'}/${name}/SKILL.md`;
 // Plugin folder of each skill that is not in plugin/ (am); the folders scanned for skill folders.
-const SKILL_HOME = { land: 'util', 'update-branch': 'util', 'tidy-commits': 'util', 'git-sync': 'util', worktree: 'util', agent: 'auto', relay: 'auto', sessions: 'auto', ...Object.fromEntries(ART_PLUGIN.map((n) => [n, 'art'])) };
-const PLUGIN_FOLDERS = ['plugin', 'util', 'auto', 'art'];
+const SKILL_HOME = { land: 'util', 'update-branch': 'util', 'tidy-commits': 'util', 'git-sync': 'util', worktree: 'util', agent: 'auto', relay: 'auto', sessions: 'auto', board: 'board', ...Object.fromEntries(ART_PLUGIN.map((n) => [n, 'art'])) };
+const PLUGIN_FOLDERS = ['plugin', 'util', 'auto', 'art', 'board'];
 // am-art has no default skills/ (both tools add a manifest's skills path to it): art/claude-skills/ for Claude Code, art/codex-skills/ for Codex (user decision).
 const SKILL_SUB = { ...Object.fromEntries(ART.map((n) => [n, 'claude-skills'])), 'ad-auto': 'claude-skills', 'ad-execute': 'codex-skills' };
 const SKILL_ROOTS = [...PLUGIN_FOLDERS.map((f) => [f, 'skills']), ['art', 'claude-skills'], ['art', 'codex-skills']];
 // Skills with neither the common nor the art block: am-util:git-sync keeps three artist rules in its body, because the
-// common block's decision cards and "never revert others' changes" clash with what it does, and the art block names art.json.
-const NO_BLOCK = ['git-sync'];
+// common block's decision cards and "never revert others' changes" clash with what it does, and the art block names art.json;
+// am-board:board only runs its setup script for one person and keeps its few rules in its body.
+const NO_BLOCK = ['git-sync', 'board'];
 const skillDir = (name) => path.join(REPO_ROOT, SKILL_HOME[name] ?? 'plugin', SKILL_SUB[name] ?? 'skills', name);
 // The values themselves are models.json's (tests/models.test.mjs checks them where that file exists); here only their form.
 const ALIAS = /^[a-z]+(\[1m\])?$/;
@@ -155,8 +156,8 @@ test('skills stay within their line limits and name themselves after their folde
   }
 });
 
-test('am:plan, am:do, am-auto:agent, am-auto:relay, am-util:land, am-util:update-branch, am-util:tidy-commits and am-util:git-sync are user-invoked only in both tools', () => {
-  for (const name of ['plan', 'do', 'agent', 'relay', 'land', 'update-branch', 'tidy-commits', 'git-sync']) {
+test('am:plan, am:do, am-auto:agent, am-auto:relay, am-util:land, am-util:update-branch, am-util:tidy-commits, am-util:git-sync and am-board:board are user-invoked only in both tools', () => {
+  for (const name of ['plan', 'do', 'agent', 'relay', 'land', 'update-branch', 'tidy-commits', 'git-sync', 'board']) {
     assert.match(read(name), /\ndisable-model-invocation: true\n/, name);
     const yaml = readFileSync(path.join(skillDir(name), 'agents', 'openai.yaml'), 'utf8');
     assert.match(yaml, /allow_implicit_invocation: false/, name);
@@ -199,6 +200,17 @@ test('am-util:git-sync is Claude Code only and keeps its pattern list in am-util
   assert.ok(!text.includes('art-settings'));
   for (const s of ['(추천)', 'file:///']) assert.ok(text.includes(s), s);
   assert.ok(existsSync(path.join(REPO_ROOT, 'util', 'scripts', 'git-sync-settings.mjs')));
+});
+
+test('am-board:board is Claude Code only and runs only its setup script', () => {
+  const text = read('board');
+  const lines = text.split('\n');
+  assert.match(lines[lines.indexOf('Argument: $ARGUMENTS') + 1], /^If you are not Claude Code \(for example Codex\): .*, and stop;/);
+  assert.match(frontmatter(text).description, /Claude Code 전용/);
+  for (const s of ['node "${CLAUDE_PLUGIN_ROOT}/scripts/board-setup.mjs"', '(추천)', 'file:///', '"--permission-mode","auto"']) assert.ok(text.includes(s), s);
+  // Processes are ended only by the script's stop.
+  for (const s of ['taskkill', 'Stop-Process']) assert.ok(!text.includes(s), s);
+  assert.ok(existsSync(path.join(REPO_ROOT, 'board', 'scripts', 'board-setup.mjs')));
 });
 
 // The loop runs each unattended AD round in a forked subagent, so the owner's conversation keeps only the reports (user decision).
@@ -251,10 +263,10 @@ test('every skill folder of every plugin folder is a skill with limits, in its o
 });
 
 // Each plugin is installed on its own; only am-auto depends on am (it runs am's skills).
-test('am, am-util and am-art declare no dependencies, and am-auto depends on am alone', () => {
+test('am, am-util, am-art and am-board declare no dependencies, and am-auto depends on am alone', () => {
   const market = JSON.parse(readFileSync(path.join(REPO_ROOT, '.claude-plugin', 'marketplace.json'), 'utf8'));
   assert.equal(market.plugins.find((p) => p.name === 'am-art')?.source, './art');
-  for (const name of ['am', 'am-util', 'am-art']) {
+  for (const name of ['am', 'am-util', 'am-art', 'am-board']) {
     const entry = market.plugins.find((p) => p.name === name);
     assert.ok(entry, name);
     const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, entry.source, '.claude-plugin', 'plugin.json'), 'utf8'));
@@ -311,7 +323,7 @@ test('every skill sets the model and effort its turn runs with', () => {
   for (const name of Object.keys(LIMITS)) {
     const fm = frontmatter(read(name));
     // Claude Code ignores a misspelled key without an error, which would silently drop the default.
-    const userOnly = ['plan', 'do', 'agent', 'relay', 'land', 'update-branch', 'tidy-commits', 'git-sync', 'ad-execute'].includes(name) ? ['disable-model-invocation'] : [];
+    const userOnly = ['plan', 'do', 'agent', 'relay', 'land', 'update-branch', 'tidy-commits', 'git-sync', 'ad-execute', 'board'].includes(name) ? ['disable-model-invocation'] : [];
     // ad-auto runs in a forked subagent; its model value is that subagent's.
     const fork = name === 'ad-auto' ? ['context'] : [];
     assert.deepEqual(Object.keys(fm).sort(), ['argument-hint', 'description', 'effort', 'model', 'name', ...userOnly, ...fork].sort(), name);

@@ -60,7 +60,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 저장소는 GitHub 공개 저장소 [AlMandu/am](https://github.com/AlMandu/am) 입니다. 아래 명령을 Claude Code 나 Codex 안에서 그대로 입력하면 됩니다.
 
-같은 마켓플레이스에 플러그인이 다섯 있고, 필요한 것만 설치합니다.
+같은 마켓플레이스에 플러그인이 여섯 있고, 필요한 것만 설치합니다.
 
 | 플러그인 | 담긴 명령 | 도구 |
 |---|---|---|
@@ -69,6 +69,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 | `am-util` | `am-util:land`·`am-util:update-branch`·`am-util:tidy-commits`, `am-util:git-sync`(Claude Code 전용) | Claude Code·Codex |
 | `am-orchestrator` | `am-orchestrator:run`(아래 "큰 작업: 오케스트레이터") | Claude Code 전용 |
 | `am-art` | Claude Code 에는 `am-art:ad-review`·`am-art:ad-auto`·`am-art:pipe-apply`·`am-art:log-compare`·`am-art:log-resume`, Codex 에는 `am-art:ad-execute` 만(아래 "아트 작업") | Claude Code·Codex, 아트 PC 에만 |
+| `am-board` | `am-board:board`(AD 통합 게시판 설치·켜기·끄기, 아래 "게시판") | Claude Code 전용, 파이썬 필요, 게시판을 쓰는 PC 에만 |
 
 **Claude Code**
 
@@ -152,6 +153,7 @@ Claude Code 에서 0으로 나눌 때 오류 문구를 보여 주는 기능을 �
 | tidy-commits 전 자리로 되돌리기 | `/am-util:tidy-commits backup/<브랜치>-<시각>` | `$am-util:tidy-commits backup/<브랜치>-<시각>` |
 | 아티스트용 git 상태·커밋·push·오류 설명 | `/am-util:git-sync [상태\|커밋\|올리기\|설명]` | Claude Code 전용 |
 | 돌고 있는 세션 보기 | `/am-auto:sessions` | Claude Code 전용 |
+| AD 게시판 설치·켜기·끄기·상태 | `/am-board:board [설치\|켜기\|끄기\|상태\|설정\|링크\|링크해제]` | Claude Code 전용 |
 
 ## 명령별 설명
 
@@ -497,6 +499,23 @@ Codex 에서는 `codex plugin add am-art@am-workflow` 로 설치합니다(Codex 
 
 `am-art:ad-execute` 를 뺀 다섯은 Claude Code 를 기준으로 만들었습니다(체크식 질문, `/loop`, Claude Code 대화 기록에 기댑니다). 그래서 같은 am-art 를 설치해도 Claude Code 에는 그 다섯만, Codex 에는 `am-art:ad-execute` 하나만 목록에 나타납니다(Codex 는 플러그인의 Codex 전용 설명 파일이 가리키는 폴더만 읽습니다). 혹시 잘못된 쪽에서 불리더라도 `am-art:ad-review`·`am-art:ad-auto`·`am-art:ad-execute` 는 "다른 도구용"이라는 한 줄만 말하고 멈춥니다.
 
+## 게시판 (`am-board`, 별도 플러그인)
+
+AD 패키지의 세션이 올린 질문·확인·결과 글을 브라우저 한 화면에서 보고, 답을 보내면 그 답이 글을 쓴 세션에 전달되는 게시판입니다. 서버는 이 PC 에서만 도는 파이썬 프로그램이고, 개발 워크플로와 상관없이 am 없이도 돕니다. 게시판을 쓰는 PC 에만 설치하며 Claude Code 전용입니다(Codex 에서 불리면 한 줄로 멈춥니다). 파이썬이 필요합니다.
+
+```
+/plugin install am-board@am-workflow
+/am-board:board 설치
+```
+
+- `설치`: 설정이 없으면 차례로 묻습니다. 옛 게시판의 board.json 이 있으면 그 경로(가져오기), 없으면 AD 패키지들이 든 폴더(절대 경로), hc 를 쓸지와 그 경로, 답을 받은 세션의 권한 모드입니다. 권한 모드는 `auto`(추천, 안전한 동작은 진행하고 위험한 것만 멈춤), `acceptEdits`(파일 수정만 진행, 명령마다 멈춤), `bypassPermissions`(아무것도 묻지 않음, 게시판 글 내용이 그대로 실행될 수 있어 위험), 지정 안 함 중에서 고릅니다. 계정에서 `auto` 를 쓸 수 없으면 답 전달이 실패로 기록되니 `/am-board:board 설정` 으로 다른 모드로 바꿉니다. 그다음 앱을 복사하고 켜며, Windows 면 `adboard://` 링크 등록(파일로 연 board.html 에서 게시판을 켜는 링크, 사용자 레지스트리를 바꿈)을 한 번 묻습니다. 끝에 게시판 주소(`http://127.0.0.1:<포트>`)와 AD 세션이 쓸 글쓰기 명령을 알려 줍니다.
+- `켜기`·`끄기`·`상태`(인자가 없을 때의 기본)·`설정`·`링크`·`링크해제`(Windows 전용). 끄기는 전달 중인 답을 기다린 뒤 서버를 끕니다. 로그인할 때 저절로 켜지지는 않습니다.
+- PC별 설정: `<CLAUDE_CONFIG_DIR 또는 ~/.claude>/am/board/board.json` 에 두고, 스킬이 설정 스크립트로만 읽고 씁니다. 키는 `roots`(저장소 폴더 목록, 항목마다 `path`, 패키지 폴더 이름 앞부분 `packages` 기본 `AD_Codex_`, 공통 게시판 폴더 `common` 기본 `Board`), `hc`(hc 실행 파일, 선택), `python`(파이썬, 적지 않으면 PATH 의 것), `port`(기본 8770), `launchArgs`(답을 받은 세션을 띄울 때 claude 뒤에 붙일 인자, 예: `["--permission-mode","auto"]`), `labels`(패키지 이름 → 탭 이름), `order`(탭 순서), `ascii`(탭 → 세션 이름에 쓸 영문)입니다. 같은 폴더의 `app/` 은 설치 때마다 통째로 바뀌므로, 플러그인을 업데이트하면 `설치` 를 다시 합니다.
+- AD 세션의 글쓰기: `python "<app 폴더>/board_post.py" new <초안.json>`(글 올리기), `list`(안 읽은 답), `read <글번호>`(답 읽음 표시). 앱 폴더의 절대 경로는 `설치`·`상태` 가 알려 줍니다.
+- 답 전달 순서: hc 가 설정돼 있으면 글 쓴 터미널(없으면 같은 패키지의 claude-code 터미널)에 먼저 보냅니다. 아니면 기록된 세션이나 글에 적힌 Claude 세션을 `claude --bg --resume` 으로 이어 띄우고, 그것도 없으면 패키지 폴더에서 새 세션을 띄웁니다. 띄운 세션이 권한 확인에서 서 있으면 결과 창에 "권한 확인에서 멈춤" 이 보이니 `claude agents` 에서 그 세션을 열어 허용합니다. 열려 있는 세션을 이어 띄우면 사본으로 이어져 대화가 둘로 갈릴 수 있습니다(결과 창에 알림).
+- 옛 설치에서 옮기기: `설치` 의 첫 질문에서 옛 board.json 을 가져옵니다(같은 이름의 키와 `launch` 를 옮김). 옛 서버가 포트를 쓰고 있으면 켜지 않고 알리기만 하므로 옛 서버를 직접 끄거나 다른 포트를 고릅니다. 옛 `adboard://` 링크 등록과 시작 프로그램의 옛 게시판 항목은 지우지 않고 알리기만 합니다(링크는 `링크` 로 새 앱을 가리키게 바뀜). 회사 규칙 문서 등에 옛 게시판 경로가 적혀 있으면 새 경로로 바꿉니다.
+- 보안: 서버는 `127.0.0.1`·`localhost` 주소로 온 요청만 받고, 다른 사이트에서 브라우저를 거쳐 온 요청과 다른 출처의 쓰기 요청은 거절합니다. 다른 사이트가 게시판을 틀 안에 넣지 못하게 하고, 한 번에 받는 크기는 100 MB 까지입니다.
+
 ## 모델과 effort 기본값
 
 Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모델과 effort 로 돕니다. 설치만 하면 적용되고 따로 설정할 것은 없습니다. `am-auto:agent`·`am-auto:relay` 의 단계 에이전트와 오케스트레이터가 띄우는 세션과 두 2차 의견은 아래 사용자 설정 파일로 바꿀 수 있습니다.
@@ -523,6 +542,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 | `am-art:log-compare` | `sonnet` | `medium` |
 | `am-art:log-resume` | `opus` | `high` |
 | `am-art:ad-execute` | `sonnet` | `low` |
+| `am-board:board` | `sonnet` | `medium` |
 | 단계 사이 맥락 압축 세션(지금은 띄우는 am-auto 명령 없음) | `sonnet` | `medium` |
 | 2차 의견 서브에이전트(`am:second-opinion`) | `opus` | `high` |
 | `am-auto:agent` 계획 단계 에이전트(`am-auto:stage-plan`) | `opus` | `high` |
@@ -640,15 +660,17 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - 0.1.67 로 올리면 자동 실행 명령과 land 가 am 에서 빠집니다. 계속 쓰려면 위 "설치" 대로 am-auto(Claude Code)·am-util 을 설치합니다.
 - am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다.
 - am-util 0.1.3·am-art 0.1.4 부터 am-art 의 git-sync 는 `/am-util:git-sync` 로 옮겨졌습니다. 아트 PC 는 am-util 도 설치·업데이트합니다. am-art 0.1.4 의 옛 자리는 새 명령을 알려 주기만 했고, 0.1.5 에서 없앴습니다.
+- am-board 를 업데이트하면 `/am-board:board 설치` 를 다시 해야 새 앱이 게시판 폴더에 들어갑니다.
 
 ## 개발
 
-저장소 루트가 마켓플레이스이고, 플러그인 넷이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
+저장소 루트가 마켓플레이스이고, 플러그인 여섯이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
 - `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex 2차 의견 스크립트(`codex-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
 - `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), 계획 단계 에이전트의 Claude 2차 의견(`claude-opinion.mjs`, am 사본), 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
 - `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`).
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
+- `board/`(am-board, Claude Code 전용, 파이썬 필요): 스킬 `board`, 게시판 앱(`app/`, 파이썬 서버·글쓰기 도구·전달), 설치·설정·켜기·끄기 스크립트(`scripts/board-setup.mjs`).
 - 사본: `plugin/` 의 게이트·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다. `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).
 
 플러그인을 고치는 사람은 저장소 주소 대신 로컬 경로(예: `C:\Projects\am`)로 설치하면, 커밋하지 않은 수정도 바로 시험할 수 있습니다.
