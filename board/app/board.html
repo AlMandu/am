@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AD 통합 게시판</title>
+<style>
+  :root { color-scheme:dark; --bg:#14161A; --card:#1C1F24; --raise:#252930; --field:#121418; --ink:#E6E3DD; --sub:#979DA6; --line:#30353D;
+          --accent:#E2583F; --pick:#3A231E; --q:#E2583F; --c:#D69A2E; --r:#3FA36B; --done:#7C828A; --img:#2A2E35; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:18px/1.6 "Pretendard","Pretendard Variable","Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); }
+  .top { max-width:none; margin:0; padding:8px 20px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  .top h1 { font-size:23.5px; margin:0; white-space:nowrap; }
+  .sample { white-space:nowrap; font-size:14.5px; background:var(--raise); border:1px solid var(--line); color:var(--sub); border-radius:4px; padding:2px 8px; }
+  .stat { display:flex; gap:8px; flex-wrap:wrap; }
+  .stat button { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:999px; padding:4px 12px; font:inherit; font-size:16px; cursor:pointer; }
+  .stat button b { color:var(--accent); margin-left:4px; }
+  .stat button.on { border-color:var(--accent); background:var(--pick); }
+  .wrap { max-width:none; margin:0; padding:16px 20px 60px; display:grid; grid-template-columns:minmax(320px,20%) 1fr; gap:16px; align-items:start; }
+  /* 왼쪽 목록 · 오른쪽 글 — 위아래 스크롤 따로 (머리줄·세션 탭은 고정) */
+  @media (min-width:1001px) {
+    html, body { height:100%; }
+    body { display:flex; flex-direction:column; overflow:hidden; }
+    header { position:static; flex:none; }
+    .wrap { flex:1; min-height:0; padding:16px 20px; grid-template-rows:minmax(0,1fr); align-items:stretch; }
+    .wrap > .list, .wrap > article { min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+    .tools { position:sticky; top:0; z-index:2; background:var(--card); }
+    article { padding-bottom:0; }
+    .list::-webkit-scrollbar, article::-webkit-scrollbar { width:10px; }
+    .list::-webkit-scrollbar-thumb, article::-webkit-scrollbar-thumb { background:#3A3F48; border-radius:5px; border:2px solid var(--card); }
+    .list::-webkit-scrollbar-track, article::-webkit-scrollbar-track { background:transparent; }
+  }
+  @media (max-width:1000px) { .wrap { grid-template-columns:1fr; } }
+
+  /* 세션 탭 — 맨 위 한 줄 */
+  nav.pk { flex:1; min-width:0; display:flex; flex-wrap:wrap; gap:2px; border-left:1px solid var(--line); padding-left:12px; }
+  nav.pk button { display:flex; align-items:center; gap:8px; background:none; border:0; border-radius:999px; padding:5px 12px; font:inherit; color:var(--ink); cursor:pointer; }
+  nav.pk button:hover { background:var(--raise); }
+  nav.pk button.on { background:var(--pick); color:var(--accent); font-weight:bold; }
+  nav.pk button i { font-style:normal; font-size:14.5px; color:var(--sub); }
+  nav.pk button i.w { color:#fff; background:var(--accent); border-radius:999px; padding:0 7px; }
+
+  .list { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .tools { display:flex; gap:6px; padding:10px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .tools input { background:var(--field); color:var(--ink); flex:1; min-width:120px; border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; font-size:17px; }
+  .tools select { border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; font-size:16px; background:var(--field); color:var(--ink); }
+  .row { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); padding:10px 12px; font:inherit; color:inherit; cursor:pointer; }
+  .row:hover { background:var(--raise); }
+  .row.sel { background:var(--pick); }
+  .row .t { font-weight:bold; font-size:16px; line-height:1.45; word-break:keep-all; display:flex; gap:6px; align-items:center; }
+  .row .t .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); flex:none; }
+  .row .m { font-size:14.5px; color:var(--sub); margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .empty { padding:30px; text-align:center; color:var(--sub); }
+
+  .tag { font-size:13.5px; border-radius:4px; padding:1px 6px; color:#fff; white-space:nowrap; }
+  /* 글 종류(질문·확인 요청·결과 보고) = 빈 상자, 상태(답변 대기·보냄·읽음·참고) = 칠한 상자 (★ 오너 11-27) */
+  .k-질문 { background:transparent; color:var(--q); border:1px solid var(--q); }
+  .k-확인 { background:transparent; color:var(--c); border:1px solid var(--c); }
+  .k-결과 { background:transparent; color:var(--r); border:1px solid var(--r); }
+  .s-대기 { background:var(--accent); color:#fff; border:1px solid var(--accent); }
+  .s-완료 { background:var(--done); color:#fff; border:1px solid var(--done); }
+  .s-참고 { background:var(--r); color:#fff; border:1px solid var(--r); }
+  .pkg { background:var(--raise); color:var(--ink); border:1px solid var(--line); }
+
+  article { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px 24px; min-height:300px; }
+  article h2 { font-size:23.5px; margin:6px 0 4px; }
+  article .meta { color:var(--sub); font-size:16px; margin-bottom:14px; }
+  .box { border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:12px 0; background:var(--raise); }
+  .box h3 { font-size:17px; margin:0 0 6px; color:var(--sub); }
+  .box ul { margin:0; padding-left:20px; }
+  details.facts { padding:8px 16px; }
+  details.facts > summary { cursor:pointer; color:var(--sub); font-size:17px; list-style:none; user-select:none; }
+  details.facts > summary::-webkit-details-marker { display:none; }
+  details.facts > summary::before { content:'▸'; display:inline-block; width:1.1em; transition:transform .15s; }
+  details.facts[open] > summary::before { transform:rotate(90deg); }
+  details.facts[open] > summary .hint { display:none; }
+  details.facts[open] > summary { margin-bottom:6px; }
+  code, .path { font-family:Consolas,"Pretendard",monospace; font-size:15px; word-break:break-all; }
+  .imgs { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:10px; margin:12px 0; }
+  figure { margin:0; }
+  figure video { width:100%; border:1px solid var(--line); border-radius:6px; display:block; background:#000; }
+  figure img { width:100%; border:1px solid var(--line); border-radius:6px; display:block; cursor:zoom-in; background:var(--img); }
+  figcaption { font-size:14.5px; color:var(--sub); margin-top:3px; }
+  section.q { border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:14px 0; }
+  section.q h4 { font-size:19px; margin:0 0 4px; }
+  section.q h4 .n { color:var(--accent); margin-right:6px; }
+  .why { color:var(--sub); font-size:16.5px; margin:0 0 8px; }
+  label.opt { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin:6px 0; cursor:pointer; }
+  label.opt:hover { border-color:#4A515B; }
+  label.opt input { margin-top:5px; accent-color:var(--accent); }
+  label.opt:has(input:checked) { background:var(--pick); border-color:var(--accent); }
+  .opt b { display:block; } .opt span { font-size:16px; color:var(--sub); }
+  .rec { font-size:13.5px; color:#fff; background:var(--accent); border-radius:4px; padding:1px 6px; margin-left:6px; vertical-align:2px; }
+  textarea { background:var(--field); color:var(--ink); width:100%; min-height:40px; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; font-size:17px; margin-top:4px; }
+  .bar { position:sticky; bottom:0; background:var(--card); padding:12px 0 2px; border-top:1px solid var(--line); margin-top:16px; }
+  .btns { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .bar .btns .hint { flex:1 1 0; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  button.b { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; font:inherit; cursor:pointer; }
+  button.b.sub { background:#3A3F48; } button.b.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  #out { width:100%; min-height:100px; margin-top:8px; font-family:Consolas,"Pretendard",monospace; font-size:15px; }
+  .hint { font-size:14.5px; color:var(--sub); }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#E6E3DD; color:#14161A; padding:8px 16px; border-radius:8px; font-size:17px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .toast.on { opacity:1; }
+  .compose { border:1px solid var(--line); border-radius:8px; background:var(--field); margin-top:6px; transition:border-color .15s, background .15s; }
+  .compose:focus-within { border-color:#5A626D; }
+  .compose.over, body.dragfile .compose { border:1px dashed var(--accent); background:var(--pick); }
+  .compose textarea { border:0; margin:0; border-radius:8px 8px 0 0; outline:none; background:transparent; resize:vertical; }
+  .compose .ct { display:flex; gap:8px; align-items:center; padding:4px 10px 6px; border-top:1px dashed var(--line); font-size:14.5px; color:var(--sub); }
+  .compose .ct button { background:var(--raise); border:1px solid var(--line); border-radius:5px; padding:1px 8px; font:inherit; font-size:14.5px; cursor:pointer; color:var(--ink); }
+  .thumbs { display:flex; flex-wrap:wrap; gap:8px; padding:0 10px 10px; }
+  .thumbs:empty { display:none; }
+  .thumb { position:relative; width:300px; border:1px solid var(--line); border-radius:8px; background:var(--img); padding:5px; }
+  .thumb img { width:100%; height:220px; object-fit:contain; display:block; cursor:zoom-in; }
+  .thumb .nm { font-family:Consolas,"Pretendard",monospace; font-size:12.5px; color:var(--sub); word-break:break-all; margin-top:3px; }
+  .ib { position:absolute; top:6px; background:rgba(42,38,34,.78); color:#fff; border:0; border-radius:5px; padding:2px 7px; font:inherit; font-size:14.5px; cursor:pointer; opacity:0; transition:opacity .15s; }
+  .thumb:hover .ib, figure:hover .ib { opacity:1; }
+  .ib.cp { right:6px; } .ib.x { left:6px; background:rgba(200,67,47,.9); }
+  figure { position:relative; }
+  .nb { white-space:nowrap; }
+  .reveal { cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
+  .reveal:hover { color:var(--accent); }
+  .clip { font-size:14.5px; color:var(--sub); }
+  .sentbox { border:1px solid var(--r); border-radius:8px; padding:10px 14px; margin:12px 0; background:rgba(63,163,107,.08); }
+  .sentbox h3 { font-size:16px; margin:0 0 6px; color:var(--r); }
+  .sentbox pre { white-space:pre-wrap; font-family:Consolas,"Pretendard",monospace; font-size:14.5px; margin:6px 0 0; color:var(--ink); }
+  .sentbox .imgs { margin:8px 0 0; }
+  .sess { font-size:13.5px; border-radius:4px; padding:1px 6px; border:1px solid var(--line); }
+  .sess.on { color:var(--r); border-color:var(--r); } .sess.off { color:var(--sub); }
+  .s-보냄 { background:var(--c); color:#fff; border:1px solid var(--c); }
+  .spin { display:inline-block; width:14px; height:14px; border:2px solid var(--sub); border-top-color:transparent; border-radius:50%; animation:sp 0.8s linear infinite; vertical-align:-2px; margin-right:6px; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  /* 글 내용 줄 폭 제한 — 한 줄이 너무 길지 않게 */
+  #view > p, #view .box, #view section.q .why, #view .opt span { max-width:46em; }
+  #view > p { line-height:1.75; }
+  #view .box li { margin:4px 0; }
+  button.b.busy { opacity:.85; cursor:wait; }
+  button.b.ok { background:var(--r); }
+  button.b.warn { background:var(--c); }
+  button.b.err { background:#8C2416; }
+  #live.err { color:#fff; background:#8C2416; border-color:#8C2416; }
+  #boot { position:fixed; inset:0; z-index:50; background:var(--bg); display:flex; align-items:center; justify-content:center; text-align:center; }
+  #boot h2 { margin:0 0 12px; font-size:23.5px; }
+  #boot p { margin:10px 0; } #boot .hint { color:var(--sub); font-size:15px; line-height:1.7; }
+  #zoom { position:fixed; inset:0; background:rgba(0,0,0,.88); display:none; align-items:center; justify-content:center; z-index:9; cursor:zoom-out; }
+  #zoom img { max-width:92vw; max-height:88vh; background:var(--img); border-radius:6px; }
+  #zoom div { position:absolute; bottom:14px; color:#fff; font-family:Consolas,"Pretendard",monospace; font-size:16px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>AD 통합 게시판</h1><span class="sample" id="live" title="켜진 세션 · 마지막 갱신">연결 중…</span>
+    <nav class="pk" id="pk"></nav>
+    <div class="stat" id="stat"></div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="list">
+    <div class="tools">
+      <input id="q" placeholder="제목·내용 검색">
+      <select id="fk"><option value="">종류 전체</option><option>질문</option><option>확인</option><option>결과</option></select>
+      <select id="fs"><option value="">상태 전체</option><option>대기</option><option>완료</option><option>참고</option></select>
+    </div>
+    <div id="rows"></div>
+  </div>
+  <article id="view"><div class="empty">왼쪽 목록에서 글을 고르세요.</div></article>
+</div>
+<div class="toast" id="toast"></div>
+<div id="zoom"><img alt=""><div></div></div>
+
+<script>
+/* ───────── 글 (서버 /api/posts — 각 패키지 피드백/Board/글/*.json) ───────── */
+let POSTS = [], PKGS = [], SESSIONS = [], LOADED = false;
+const fileUrl = (p, path) => `/files/${p._root || 0}/${String(path).split('/').map(encodeURIComponent).join('/')}`;
+function normPost(p) {
+  p.facts = p.facts || []; p.images = (p.images || []).map(im => Array.isArray(im) ? im : [im.label || '', im.path || '']);
+  p.questions = (p.questions || []).map(q => ({ ...q, type:q.type || 'radio', images:(q.images || []).map(im => Array.isArray(im) ? im : [im.label || '', im.path || '']), opts:(q.opts || []).map(o => Array.isArray(o) ? o : [o.v, o.d || '', !!o.rec]) }));
+  p.answers = p.answers || []; return p;
+}
+async function load() {
+  try {
+    const r = await fetch('/api/posts', { cache:'no-store' }); const d = await r.json();
+    const sig = x => JSON.stringify(x.map(p => [p.id, p.answers.map(a => a.read + a.sent)]));
+    const before = sig(POSTS); POSTS = d.posts.map(normPost); PKGS = d.packages; SESSIONS = d.sessions || [];
+    $('#live').textContent = `세션 ${SESSIONS.filter(t => t.agent === 'claude-code').length}개 켜짐 · ${d.now.slice(11)}`;
+    $('#live').classList.remove('err'); $('#live').onclick = null; $('#live').style.cursor = '';
+    if (!LOADED) { LOADED = true; render(); const first = filtered()[0]; if (first) openPost(first.id); return; }
+    renderNav(); renderRows();
+    if (cur.sel && before !== sig(POSTS)) { const p = POSTS.find(x => x.id === cur.sel); if (p) updateHead(p); }
+  } catch (e) {
+    $('#live').textContent = '서버 꺼짐 — 눌러서 켜기'; $('#live').classList.add('err');
+    $('#live').style.cursor = 'pointer'; $('#live').onclick = launchServer;
+  }
+}
+
+/* ───────── 서버 자동 켜기 ─────────
+   board.html 을 파일(file://)로 열면: 서버가 켜져 있으면 바로 게시판 주소로 넘어가고,
+   꺼져 있으면 adboard://start 링크(board_start.pyw --install 로 등록)로 서버를 켠 뒤 넘어간다. */
+const BOARD_URL = 'http://127.0.0.1:8770/';
+function probe() {
+  return new Promise(res => {
+    const sc = document.createElement('script'); sc.src = BOARD_URL + 'ping.js?' + Date.now();
+    sc.onload = () => { sc.remove(); res(true); }; sc.onerror = () => { sc.remove(); res(false); };
+    document.head.appendChild(sc);
+  });
+}
+function launchServer() { location.href = 'adboard://start'; }
+async function bootFromFile() {
+  document.body.insertAdjacentHTML('beforeend', `<div id="boot"><div>
+    <h2>AD 통합 게시판</h2><p id="bootmsg">서버 확인 중…</p>
+    <button class="b" id="bootbtn" style="display:none">서버 켜기 ▶</button>
+    <p class="hint" id="boothint"></p></div></div>`);
+  if (await probe()) return location.replace(BOARD_URL);
+  $('#bootmsg').innerHTML = '<span class="spin"></span>서버가 꺼져 있어 켜는 중…';
+  $('#bootbtn').style.display = ''; $('#bootbtn').onclick = launchServer;
+  $('#boothint').innerHTML = '브라우저가 “열기”를 물으면 허용해 주세요 (항상 허용 체크하면 다음부터 안 물음).<br>안 켜지면 위 버튼, 그래도 안 되면 Claude Code 에서 <span class="path">am-board:board</span> 스킬로 켜 주세요';
+  launchServer();
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (await probe()) { $('#bootmsg').textContent = '켜졌습니다 — 게시판으로 이동'; return location.replace(BOARD_URL); }
+  }
+  $('#bootmsg').textContent = '서버가 켜지지 않았습니다.';
+}
+
+/* ───────── 저장 (이 브라우저에만) ───────── */
+const KEY = 'ad_board_v1';
+let ST = {}; try { ST = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {} }
+const st = id => (ST[id] = ST[id] || { done:false, read:false, ans:{} });
+const status = p => !p.questions.length ? '참고' : (p.answers.length ? '완료' : '대기');
+const stLabel = (p, s) => s === '대기' ? '답변 대기' : s === '참고' ? '참고' : (p.answers.at(-1).read ? '답변 읽음' : '답변 보냄');
+
+/* ───────── 첨부 이미지 — 글쓰기 칸마다 (지금은 이 브라우저 IndexedDB, 서버 연결 후에는 피드백 폴더로) ───────── */
+const ATT = {};               // post id → [{key, slot, name, type, blob, url}]
+let DB = null, lastSlot = null;
+function idb() { return DB ? Promise.resolve(DB) : new Promise((ok, no) => {
+  const r = indexedDB.open('ad_board', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('att', { keyPath:'key' });
+  r.onsuccess = () => ok(DB = r.result); r.onerror = () => no(r.error); }); }
+async function attLoadAll() {
+  try { const db = await idb();
+    const all = await new Promise((ok, no) => { const q = db.transaction('att').objectStore('att').getAll(); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    all.sort((a, b) => a.time - b.time).forEach(r => (ATT[r.post] = ATT[r.post] || []).push({ ...r, url:URL.createObjectURL(r.blob) }));
+  } catch (e) { console.warn('첨부 불러오기 실패', e); }
+}
+const slotLabel = slot => slot === 'memo' ? '메모' : slot.toUpperCase();
+async function attAdd(p, slot, blob) {
+  const list = ATT[p.id] = ATT[p.id] || [];
+  const n = String(list.filter(a => a.slot === slot).reduce((m, a) => Math.max(m, a.n || 0), 0) + 1).padStart(2, '0');
+  const ext = ({ 'image/jpeg':'jpg', 'image/gif':'gif', 'image/webp':'webp' })[blob.type] || 'png';
+  const rec = { key:`${p.id}|${slot}|${n}|${Date.now()}`, post:p.id, slot, n:+n, name:`첨부_${p.pkg}_${p.id}_${slotLabel(slot)}_${n}.${ext}`, type:blob.type || 'image/png', blob, time:Date.now() };
+  list.push({ ...rec, url:URL.createObjectURL(blob) });   // 화면에는 바로 보이고, 저장은 뒤에서
+  idb().then(db => { const t = db.transaction('att', 'readwrite'); t.objectStore('att').put(rec); t.onerror = () => toast('브라우저 저장 실패 — 새로고침하면 사라짐'); })
+       .catch(() => toast('브라우저 저장 실패 — 새로고침하면 사라짐'));
+}
+async function attDel(p, key) {
+  ATT[p.id] = (ATT[p.id] || []).filter(a => a.key !== key);
+  idb().then(db => db.transaction('att', 'readwrite').objectStore('att').delete(key)).catch(() => {});
+}
+async function addFiles(files, slot) {
+  const p = POSTS.find(x => x.id === cur.sel); if (!p) { toast('먼저 글을 여세요'); return; }
+  slot = slot || lastSlot || defaultSlot(p);
+  const imgs = files.filter(f => f && f.type && f.type.startsWith('image/'));
+  if (!imgs.length) { toast('이미지가 아닙니다'); return; }
+  for (const f of imgs) await attAdd(p, slot, f);
+  toast(`${slotLabel(slot)} 칸에 이미지 ${imgs.length}장`); refreshAttach(p);
+}
+const defaultSlot = p => p.questions.length ? 'q1' : 'memo';
+async function toPngBlob(src) {
+  const im = new Image(); im.src = src; await im.decode();
+  const c = document.createElement('canvas'); c.width = im.naturalWidth || 320; c.height = im.naturalHeight || 320;
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  return await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('변환 실패')), 'image/png'));
+}
+async function copyImage(src, blob) {
+  try {
+    const png = blob && blob.type === 'image/png' ? blob : await toPngBlob(src);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png':png })]); toast('이미지 복사됨 — Ctrl+V 로 붙여넣기');
+  } catch (e) { toast('복사 막힘 — 오른쪽 클릭 → 이미지 복사, 또는 끌어다 놓기'); }
+}
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+
+/* ───────── 목록 ───────── */
+let showOut = false;   // 답변 텍스트칸 — 기본은 숨김, [답변 보기]로 펼침
+let cur = { pkg:'', kind:'', stat:'', q:'', sel:null };
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function filtered() {
+  return POSTS.filter(p => (!cur.pkg || p.pkg === cur.pkg) && (!cur.kind || p.kind === cur.kind) && (!cur.stat || status(p) === cur.stat)
+    && (!cur.q || (p.title + p.summary + p.facts.join(' ')).toLowerCase().includes(cur.q.toLowerCase())))
+   .sort((a, b) => (status(a) === '대기' ? 0 : 1) - (status(b) === '대기' ? 0 : 1) || b.time.localeCompare(a.time));
+}
+function renderNav() {
+  const cnt = k => POSTS.filter(p => !k || p.pkg === k).length;
+  const wait = k => POSTS.filter(p => (!k || p.pkg === k) && status(p) === '대기').length;
+  const btn = (k, name) => { const w = wait(k), c = cnt(k); if (k && !c) return '';
+    return `<button class="${cur.pkg === k ? 'on' : ''}" data-k="${k}">${name}${w ? `<i class="w">${w}</i>` : `<i>${c}</i>`}</button>`; };
+  $('#pk').innerHTML = btn('', '전체') + PKGS.map(k => btn(k, k)).join('');
+  $('#pk').querySelectorAll('button').forEach(b => b.onclick = () => { cur.pkg = b.dataset.k; render(); });
+  const n = s => POSTS.filter(p => status(p) === s).length, nk = k => POSTS.filter(p => p.kind === k && status(p) === '대기').length;
+  $('#stat').innerHTML = `<button data-s="대기" class="${cur.stat === '대기' ? 'on' : ''}">내 답 필요<b>${n('대기')}</b></button>
+    <button data-k="질문">질문 대기<b>${nk('질문')}</b></button><button data-k="확인">확인 대기<b>${nk('확인')}</b></button>
+    <button id="allcopy">대기 답 전부 복사</button>`;
+  $('#stat').querySelectorAll('button[data-s]').forEach(b => b.onclick = () => { cur.stat = cur.stat === '대기' ? '' : '대기'; $('#fs').value = cur.stat; render(); });
+  $('#stat').querySelectorAll('button[data-k]').forEach(b => b.onclick = () => { cur.kind = b.dataset.k; cur.stat = '대기'; $('#fk').value = cur.kind; $('#fs').value = '대기'; render(); });
+  $('#allcopy').onclick = () => { const t = POSTS.filter(p => status(p) === '대기').map(answerText).join('\n\n'); copy(t || '(대기 글 없음)'); };
+}
+function renderRows() {
+  const list = filtered();
+  $('#rows').innerHTML = list.length ? list.map(p => { const s = status(p), unread = !st(p.id).read;
+    return `<button class="row ${cur.sel === p.id ? 'sel' : ''}" data-id="${p.id}">
+      <div class="t">${unread ? '<span class="dot"></span>' : ''}${esc(p.title)}</div>
+      <div class="m"><span class="tag s-${s === '완료' && !p.answers.at(-1).read ? '보냄' : s}">${stLabel(p, s)}</span>
+        <span class="tag k-${p.kind}">${p.kind === '확인' ? '확인 요청' : p.kind === '결과' ? '결과 보고' : '질문'}</span>
+        <span class="tag pkg">${p.pkg}</span><span>${p.time}</span>${p.questions.length ? `<span>· 질문 ${p.questions.length}</span>` : ''}${(ATT[p.id] || []).length ? `<span class="clip">· 📎 ${ATT[p.id].length}</span>` : ''}</div></button>`; }).join('')
+    : '<div class="empty">조건에 맞는 글이 없습니다.</div>';
+  $('#rows').querySelectorAll('.row').forEach(r => r.onclick = () => openPost(r.dataset.id));
+}
+function render() { renderNav(); renderRows(); }
+
+/* ───────── 글 보기 ───────── */
+function openPost(id) {
+  const p = POSTS.find(x => x.id === id); cur.sel = id; const S = st(id); S.read = true; persist();
+  let h = `<div id="phead">${headHtml(p)}</div>
+    <p>${fmt(p.summary)}</p>`;
+  if (p.facts.length) h += `<details class="box facts"><summary>근거·경로 <span class="hint">${p.facts.length}개 · 눌러서 펼치기</span></summary><ul>${p.facts.map(f => `<li>${fmt(f)}</li>`).join('')}</ul></details>`;
+  const imgsHtml = list => `<div class="imgs">${list.map(([l, path]) => /\.(mp4|webm|mov)$/i.test(path)
+      ? `<figure class="vid"><video src="${fileUrl(p, path)}" controls preload="metadata"></video><figcaption><b>🎬 ${esc(l)}</b><br><span class="path reveal" data-path="${esc(path)}" title="눌러서 파일 위치 열기">${esc(path)}</span></figcaption></figure>`
+      : `<figure><img src="${fileUrl(p, path)}" alt="${esc(l)}" data-path="${esc(path)}" loading="lazy"><button class="ib cp" title="이미지 복사">복사</button><figcaption><b>${esc(l)}</b><br><span class="path reveal" data-path="${esc(path)}" title="눌러서 파일 위치 열기">${esc(path)}</span></figcaption></figure>`).join('')}</div>`;
+  if (p.images.length) h += imgsHtml(p.images);
+  p.questions.forEach((q, i) => {
+    const n = `q${i + 1}`, saved = S.ans[n];
+    if (q.images.length) h += imgsHtml(q.images);
+    h += `<section class="q"><h4><span class="n">Q${i + 1}</span>${esc(q.q)}${q.type === 'check' ? ' <span class="hint">(여러 개)</span>' : ''}</h4>
+      ${q.why ? `<p class="why">${fmt(q.why)}</p>` : ''}
+      ${q.opts.map(([v, d, rec]) => { const on = saved ? (saved.v || []).includes(v) : !!rec;
+        return `<label class="opt"><input type="${q.type === 'check' ? 'checkbox' : 'radio'}" name="${n}" value="${esc(v)}" ${on ? 'checked' : ''}>
+        <div><b>${esc(v)}${rec ? '<span class="rec">추천</span>' : ''}</b>${d ? `<span>${fmt(d)}</span>` : ''}</div></label>`; }).join('')}
+      ${compose(n, `${n}_note`, '덧붙일 말 (선택) — 이미지는 여기에 Ctrl+V', saved ? saved.note : '')}</section>`;
+  });
+  if (!p.questions.length) h += `<section class="q"><h4>메모 <span class="hint">(선택 — 답할 것은 없지만 덧붙일 말·그림이 있으면)</span></h4>
+      ${compose('memo', 'memo', '덧붙일 말 — 이미지는 여기에 Ctrl+V', S.memo || '')}</section>`;
+  h += `<div class="bar"><div class="btns">
+      <button class="b ${SENT[p.id] ? SENT[p.id].cls : ''}" id="send" ${SENT[p.id] && SENT[p.id].cls === 'busy' ? 'disabled' : ''}>${SENT[p.id] ? SENT[p.id].label : '답변 보내기 ▶'}</button><button class="b sub" id="cp">답변 복사</button><button class="b sub" id="sv">txt 로 저장</button><button class="b sub" id="sva">첨부 이미지 저장</button>
+      <span class="hint" id="sendnote">${SENT[p.id] ? esc(SENT[p.id].note) : (p.questions.length ? 'AD 추천이 미리 체크됨 · ' : '') + '자동 저장'}</span>
+      <button class="b ghost" id="tgl" type="button" style="margin-left:auto">${showOut ? '답변 숨기기' : '답변 보기'}</button></div>
+      <textarea id="out" readonly ${showOut ? '' : 'hidden'}></textarea></div>`;
+  $('#view').innerHTML = h; $('#view').scrollTop = 0;
+  const v = $('#view');
+  bindFigs(v);
+  v.querySelectorAll('figure .ib.cp').forEach(b => b.onclick = e => { e.stopPropagation(); copyImage(b.previousElementSibling.src); });
+  const upd = () => { p.questions.forEach((q, i) => { const n = `q${i + 1}`;
+      S.ans[n] = { v:[...v.querySelectorAll(`input[name="${n}"]:checked`)].map(x => x.value), note:v.querySelector(`textarea[name="${n}_note"]`).value }; });
+    const m = v.querySelector('textarea[name="memo"]'); if (m) S.memo = m.value;
+    persist(); $('#out').value = answerText(p); };
+  v.querySelectorAll('input:not([type=file]),textarea[name]').forEach(x => x.addEventListener('input', upd)); upd();
+  $('#cp').onclick = () => copy($('#out').value);
+  $('#send').onclick = () => sendAnswer(p);
+  v.querySelectorAll('input:not([type=file]),textarea[name]').forEach(x => x.addEventListener('input', () => {
+    if (SENT[p.id] && SENT[p.id].cls !== 'busy') { delete SENT[p.id]; setSendBtn(p); } }));
+  $('#tgl').onclick = () => { showOut = !showOut; $('#out').hidden = !showOut; $('#tgl').textContent = showOut ? '답변 숨기기' : '답변 보기'; };
+  $('#sv').onclick = () => { download(new Blob([$('#out').value], { type:'text/plain;charset=utf-8' }), `답_${p.pkg}_${p.id}.txt`); toast('다운로드 폴더에 저장'); };
+  $('#sva').onclick = () => { const l = ATT[p.id] || []; if (!l.length) { toast('첨부 이미지 없음'); return; } l.forEach(a => download(a.blob, a.name)); toast(`${l.length}장 다운로드 폴더에 저장`); };
+  lastSlot = null;
+  v.querySelectorAll('.compose').forEach(c => {
+    const slot = c.dataset.slot, ta = c.querySelector('textarea'), fi = c.querySelector('input[type=file]');
+    ta.addEventListener('focus', () => lastSlot = slot);
+    c.querySelector('.pick').onclick = () => fi.click();
+    fi.onchange = e => { addFiles([...e.target.files], slot); e.target.value = ''; };
+    c.addEventListener('dragenter', () => { lastSlot = slot; v.querySelectorAll('.compose.over').forEach(x => x.classList.remove('over')); c.classList.add('over'); });
+  });
+  refreshAttach(p);
+  renderRows(); renderNav();
+}
+function answerText(p) {
+  const S = st(p.id), L = [`[게시판 답 · ${p.pkg} · ${p.id}] ${p.title}`];
+  p.questions.forEach((q, i) => { const a = S.ans[`q${i + 1}`]; const picked = a ? a.v : q.opts.filter(o => o[2]).map(o => o[0]);
+    L.push(`Q${i + 1} ${q.q} → ${picked.length ? picked.join(', ') : '(선택 없음)'}${a && a.note ? ` / 메모: ${a.note}` : ''}${attLine(p, `q${i + 1}`)}`); });
+  if (!p.questions.length && (S.memo || (ATT[p.id] || []).length)) L.push(`메모: ${S.memo || ''}${attLine(p, 'memo')}`);
+  return L.join('\n');
+}
+
+/* ───────── 공용 ───────── */
+async function copy(t) {
+  try { await navigator.clipboard.writeText(t); toast('복사됨'); }
+  catch (e) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('복사됨'); }
+}
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1400); }
+function headHtml(p) {
+  const s = status(p), want = (p.session || {}).hc, on = want && SESSIONS.some(t => t.address === want);
+  let h = `<div class="m" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="tag pkg">${p.pkg}</span>
+      <span class="tag k-${p.kind}">${p.kind === '확인' ? '확인 요청' : p.kind === '결과' ? '결과 보고' : '질문'}</span>
+      <span class="tag s-${s === '완료' && !p.answers.at(-1).read ? '보냄' : s}">${stLabel(p, s)}</span>
+      ${want ? `<span class="sess ${on ? 'on' : 'off'}" title="이 글을 쓴 세션 — 답이 여기로 갑니다">글 쓴 세션 ${esc(want)} · ${on ? '켜짐' : '꺼짐 (보내면 새로 띄움)'}</span>` : ''}</div>
+    <h2>${esc(p.title)}</h2><div class="meta">${esc(p.time)} · ${esc(p.author || 'AD')} · 글 번호 <code>${esc(p.id)}</code> · <span class="path">${esc(p._file || '')}</span></div>`;
+  p.answers.forEach((a, i) => {
+    const imgs = [...a.text.matchAll(/`([^`]+\.(?:png|jpe?g|gif|webp))`/gi)].map(m => m[1]);
+    const body = (a.text.split(/^## 답\s*$/m)[1] || a.text).split(/^## 첨부 파일/m)[0].trim();
+    h += `<div class="sentbox"><h3>보낸 답${p.answers.length > 1 ? ` ${i + 1}` : ''} — ${esc(a.time)} · 보낸 곳 ${esc(a.sent || '-')} · ${a.read ? `읽음 ${esc(a.read)}` : '아직 안 읽음'}</h3>
+      <pre>${esc(body)}</pre>${imgs.length ? `<div class="imgs">${imgs.map(x => `<figure><img src="${fileUrl(p, x)}" data-path="${esc(x)}"><figcaption class="path reveal" data-path="${esc(x)}" title="눌러서 파일 위치 열기">${esc(x)}</figcaption></figure>`).join('')}</div>` : ''}
+      <div class="hint path">${esc(a.file)}</div></div>`;
+  });
+  return h;
+}
+function updateHead(p) { const el = $('#phead'); if (el) { el.innerHTML = headHtml(p); bindFigs(el); } }
+function bindFigs(root) {
+  root.querySelectorAll('figure img').forEach(im => im.onclick = () => zoom(im.src, im.dataset.path));
+  root.querySelectorAll('.reveal').forEach(el => el.onclick = e => { e.stopPropagation(); const p = POSTS.find(x => x.id === cur.sel); if (p) reveal(p, el.dataset.path); });
+}
+async function reveal(p, path) {
+  try {
+    const r = await (await fetch('/api/reveal', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ root:p._root || 0, path }) })).json();
+    toast(r.ok ? '파일 위치를 열었습니다' : '파일을 찾지 못했습니다');
+  } catch (e) { toast('서버에 연결하지 못했습니다'); }
+}
+// 글 내용 줄바꿈: 글에 넣은 줄바꿈 그대로 + 문장 끝('다.' '요.' '?' '!' 뒤 공백)마다 줄바꿈
+//   폭이 모자라 자동으로 꺾일 때 안 끊기게 묶는 것 (원문 글자는 그대로, `경로` 안은 건드리지 않음)
+//   - 괄호 묶음: 앞뒤에 붙은 낱말까지 (예: 흐름(생성 → … 배치)이) — 괄호 안 40자 넘으면 묶지 않음
+//   - 숫자 사이 하이픈: 11-11~27, 10-27
+function nobreak(s) {
+  return s.replace(/[^\s<>()]*\([^()<>\n]{1,40}\)[^\s<>()]*/g, '<span class="nb">$&</span>')
+    .replace(/\d+(?:-\d+)+(?:~\d+)?/g, '<span class="nb">$&</span>');
+}
+function fmt(t) {
+  return String(t).split(/(`[^`\n]+`)/).map((s, i) => i % 2 ? `<span class="path">${esc(s.slice(1, -1))}</span>` : nobreak(esc(s))).join('')
+    .replace(/\n/g, '<br>')
+    .replace(/([.?!])\s+(?=[^\s<]|<span class="nb">)/g, '$1<br>');
+}
+const b64 = blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+const SENT = {};   // 글번호 → { cls: busy|ok|warn|err, label: 버튼 글자, note: 옆 안내 }
+function setSendBtn(p) {
+  if (cur.sel !== p.id || !$('#send')) return;
+  const st = SENT[p.id], b = $('#send');
+  b.className = 'b' + (st ? ' ' + st.cls : ''); b.disabled = !!st && st.cls === 'busy';
+  b.innerHTML = st ? st.label : '답변 보내기 ▶';
+  $('#sendnote').textContent = st ? st.note : (p.questions.length ? 'AD 추천이 미리 체크됨 · ' : '') + '자동 저장';
+}
+async function sendAnswer(p) {
+  if (SENT[p.id] && SENT[p.id].cls === 'busy') return;
+  const at = ATT[p.id] || [];
+  SENT[p.id] = { cls:'busy', label:'<span class="spin"></span>보내는 중…', note:'세션을 새로 띄우면 1분쯤 걸릴 수 있음' }; setSendBtn(p);
+  try {
+    const body = { id:p.id, text:answerText(p), attachments:await Promise.all(at.map(async a => ({ slot:a.slot, name:a.name, type:a.type, data:await b64(a.blob) }))) };
+    const r = await fetch('/api/answer', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error && !d.saved) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:d.error }; setSendBtn(p); return; }
+    for (const a of at) await attDel(p, a.key);       // 보낸 첨부는 브라우저 임시 저장에서 지움
+    SENT[p.id] = d.ok
+      ? { cls:'ok', label:'보냈습니다 ✓', note:`→ ${d.to} (${d.how})` }
+      : { cls:'warn', label:'보냄 · 확인 필요', note:`답은 저장됨 → ${d.to || '세션 없음'} · ${(d.steps || []).slice(-1)[0] || ''}` };
+    await load(); openPost(p.id);
+  } catch (e) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:'서버 연결 확인 · ' + e }; setSendBtn(p); }
+}
+function attLine(p, slot) { const l = (ATT[p.id] || []).filter(a => a.slot === slot); return l.length ? ` / 첨부 ${l.length}장: ${l.map(a => a.name).join(', ')}` : ''; }
+function compose(slot, name, ph, val) {
+  return `<div class="compose" data-slot="${slot}"><textarea name="${name}" placeholder="${ph}">${esc(val)}</textarea>
+    <div class="thumbs" data-thumbs="${slot}"></div>
+    <div class="ct">🖼 Ctrl+V 붙여넣기 · 끌어 놓기 · <button type="button" class="pick">파일 고르기</button><input type="file" accept="image/*" multiple hidden></div></div>`;
+}
+function zoom(src, cap) { $('#zoom img').src = src; $('#zoom div').textContent = cap || ''; $('#zoom').style.display = 'flex'; }
+function refreshAttach(p) {
+  if (cur.sel !== p.id) return;
+  document.querySelectorAll('#view [data-thumbs]').forEach(box => {
+    const slot = box.dataset.thumbs, list = (ATT[p.id] || []).filter(a => a.slot === slot);
+    box.innerHTML = list.map(a => `<div class="thumb" data-k="${a.key}"><img src="${a.url}" alt=""><button class="ib x" title="빼기">✕</button><button class="ib cp" title="이미지 복사">복사</button><div class="nm">${esc(a.name)}</div></div>`).join('');
+    box.querySelectorAll('.thumb').forEach(t => { const a = list.find(x => x.key === t.dataset.k);
+      t.querySelector('img').onclick = () => zoom(a.url, a.name);
+      t.querySelector('.cp').onclick = () => copyImage(a.url, a.blob);
+      t.querySelector('.x').onclick = async () => { await attDel(p, a.key); toast('첨부 뺌'); refreshAttach(p); }; });
+  });
+  if ($('#out')) $('#out').value = answerText(p);
+  renderRows();
+}
+// 붙여넣기: 커서가 있는 글쓰기 칸에 바로 들어감 (칸 밖이면 마지막으로 쓴 칸, 없으면 첫 칸). 글자는 평소대로.
+document.addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile());
+  if (!files.length) return;
+  e.preventDefault();
+  const c = document.activeElement?.closest?.('.compose');
+  addFiles(files, c ? c.dataset.slot : null);
+});
+// 끌어 놓기: 놓은 글쓰기 칸에 들어감 (탐색기 파일 · 다른 창 이미지 · 게시판 안 이미지)
+let dragDepth = 0;
+const isDrop = e => [...(e.dataTransfer?.types || [])].some(t => t === 'Files' || t === 'text/uri-list');
+document.addEventListener('dragenter', e => { if (isDrop(e)) { dragDepth++; document.body.classList.add('dragfile'); } });
+document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragfile'); } });
+document.addEventListener('dragover', e => { if (isDrop(e)) e.preventDefault(); });
+document.addEventListener('drop', async e => {
+  if (!isDrop(e)) return; e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragfile');
+  document.querySelectorAll('.compose.over').forEach(x => x.classList.remove('over'));
+  const c = e.target.closest?.('.compose'), slot = c ? c.dataset.slot : null;
+  const files = [...e.dataTransfer.files];
+  if (files.length) { addFiles(files, slot); return; }
+  const url = (e.dataTransfer.getData('text/uri-list') || '').split('\n').map(u => u.trim()).find(u => u && !u.startsWith('#'));
+  if (!url) return;
+  try { const b = await (await fetch(url)).blob(); addFiles([b.type.startsWith('image/') && b.type !== 'image/svg+xml' ? b : await toPngBlob(url)], slot); }
+  catch (er) { try { addFiles([await toPngBlob(url)], slot); } catch (er2) { toast('이 이미지는 끌어오기가 막힘 — 복사(Ctrl+C) 후 Ctrl+V'); } }
+});
+$('#zoom').onclick = () => $('#zoom').style.display = 'none';
+$('#q').oninput = e => { cur.q = e.target.value; renderRows(); };
+$('#fk').onchange = e => { cur.kind = e.target.value; render(); };
+$('#fs').onchange = e => { cur.stat = e.target.value; render(); };
+if (location.protocol === 'file:') bootFromFile();
+else {
+  load();
+  attLoadAll().then(() => { const p = POSTS.find(x => x.id === cur.sel); if (p) refreshAttach(p); });
+  setInterval(load, 10000);
+}
+</script>
+</body>
+</html>
