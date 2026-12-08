@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PARENT_SESSION_VARS } from '../auto/scripts/agent-stage.mjs';
+import { main as setup, PARENT_SESSION_VARS as SETUP_VARS, renameWithRetry } from '../board/scripts/board-setup.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP = path.join(REPO, 'board', 'app');
@@ -234,6 +235,26 @@ describe('am-board server', { skip: noPython }, () => {
     assert.equal(top.headers['content-security-policy'], "frame-ancestors 'none'");
     const none = await request(b.port, { path: '/api/posts', headers: { 'Sec-Fetch-Site': 'none' } });
     assert.equal(none.status, 200);
+  });
+
+  test('/api/info answers only the same origin, and /api/stop refuses another Origin and a text/plain body', async () => {
+    const info = await request(b.port, { path: '/api/info', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(info.status, 200, info.text);
+    assert.equal(real(info.json.app), real(path.join(b.home, 'app')));
+    assert.equal(info.json.port, b.port);
+    assert.ok(Number.isInteger(info.json.pid));
+    for (const headers of [{ 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors' }, { Host: `evil.example:${b.port}` }, { 'Sec-Fetch-Site': 'same-site' }]) {
+      const r = await request(b.port, { path: '/api/info', headers });
+      assert.equal(r.status, 403, JSON.stringify(headers));
+      assert.ok(!r.text.includes(b.base), JSON.stringify(headers));
+    }
+    const other = await json(b.port, '/api/stop', {}, { Origin: 'http://evil.example' });
+    assert.equal(other.status, 403);
+    const plain = await request(b.port, { method: 'POST', path: '/api/stop', body: '{}', headers: { 'Content-Type': 'text/plain', 'Content-Length': '2' } });
+    assert.equal(plain.status, 403);
+    // still serving after the refused stops
+    const again = await request(b.port, { path: '/api/posts' });
+    assert.equal(again.status, 200);
   });
 
   test('a body over the limit is refused before it is read, and a body without a length gets 411', async () => {
@@ -619,6 +640,389 @@ describe('am-board writing tool', { skip: noPython }, () => {
       assert.deepEqual(JSON.parse(r.stdout), PARENT_SESSION_VARS);
     } finally {
       rmSync(bd.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+});
+
+// ───────── setup script (board/scripts/board-setup.mjs) ─────────
+// Each case gets its own config folder (made here, as a real one would exist) and calls main with env, out and err.
+const PLUGIN_JSON = path.join(REPO, 'board', '.claude-plugin', 'plugin.json');
+const PLUGIN_VERSION = JSON.parse(readFileSync(PLUGIN_JSON, 'utf8')).version;
+
+function makeSetup() {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'am-board-setup-'));
+  const cfgDir = path.join(base, 'cfg');
+  mkdirSync(cfgDir);
+  const root = path.join(base, 'root');
+  mkdirSync(path.join(root, PKG, '피드백', 'Board', '글'), { recursive: true });
+  // the source app with a __pycache__ that install must leave out
+  const src = path.join(base, 'src', 'app');
+  cpSync(APP, src, { recursive: true, filter: (s) => path.basename(s) !== '__pycache__' });
+  mkdirSync(path.join(src, '__pycache__'));
+  writeFileSync(path.join(src, '__pycache__', 'x.pyc'), 'x');
+  const home = path.join(cfgDir, 'am', 'board');
+  const env = { CLAUDE_CONFIG_DIR: cfgDir };
+  const calls = { spawn: [] };
+  const run = async (args, extra = {}) => {
+    let out = '';
+    let err = '';
+    const code = await setup(args, {
+      env,
+      out: (s) => (out += s),
+      err: (s) => (err += s),
+      appSource: src,
+      pluginJson: PLUGIN_JSON,
+      startupDir: null,
+      regQuery: () => null,
+      findPython: () => null,
+      spawnDetached: (...a) => calls.spawn.push(a),
+      probeMs: 1000,
+      ...extra,
+    });
+    return { code, out, err };
+  };
+  const remove = () => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  return { base, cfgDir, root, src, home, app: path.join(home, 'app'), env, run, calls, remove, cfgFile: path.join(home, 'board.json') };
+}
+
+const swapLeft = (home) => readdirSync(home).filter((n) => /^app\.(old|new)-/.test(n));
+const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
+
+// A Node server on a free port standing in for a board server: `info` answers /api/info (null: 404), /ping.js answers
+// like an old board; /api/stop records its headers, removes server.pid (when given) and closes.
+async function fakeServer({ info = null, pidFile = null } = {}) {
+  const port = await freePort();
+  const stops = [];
+  const srv = http.createServer((req, res) => {
+    const send = (code, body, type = 'application/json') => {
+      res.writeHead(code, { 'Content-Type': type });
+      res.end(body);
+    };
+    if (req.url === '/api/info' && info) return send(200, JSON.stringify({ ...info, port }));
+    if (req.url.startsWith('/ping.js')) return send(200, 'window.BOARD_UP = 1;', 'application/javascript');
+    if (req.method === 'POST' && req.url === '/api/stop' && info) {
+      stops.push(req.headers);
+      req.resume();
+      return req.on('end', () => {
+        send(200, '{"ok": true}');
+        if (pidFile) rmSync(pidFile, { force: true });
+        srv.close();
+        srv.closeAllConnections?.();
+      });
+    }
+    send(404, '{}');
+  });
+  await new Promise((resolve) => srv.listen(port, '127.0.0.1', resolve));
+  return { port, stops, close: () => new Promise((resolve) => (srv.listening ? srv.close(() => resolve()) : resolve())) };
+}
+
+describe('am-board setup script without Python', () => {
+  test('install copies the app without __pycache__, stamps the plugin version and the set port, and a second install restores the app but keeps the settings beside it', async () => {
+    const s = makeSetup();
+    try {
+      const port = await freePort();
+      assert.equal((await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root }])])).code, 0);
+      assert.equal((await s.run(['config', 'set', 'port', String(port)])).code, 0);
+      const r = await s.run(['install']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /설치함/);
+      assert.ok(existsSync(path.join(s.app, 'server.py')));
+      assert.ok(!existsSync(path.join(s.app, '__pycache__')));
+      assert.equal(readJson(path.join(s.app, 'install.json')).version, PLUGIN_VERSION);
+      const html = readFileSync(path.join(s.app, 'board.html'), 'utf8');
+      assert.ok(html.includes(`const BOARD_URL = 'http://127.0.0.1:${port}/';`));
+      assert.ok(!html.includes("127.0.0.1:8770/'") || port === 8770);
+      // the source keeps its own line
+      assert.ok(readFileSync(path.join(s.src, 'board.html'), 'utf8').includes("const BOARD_URL = 'http://127.0.0.1:8770/';"));
+      writeFileSync(path.join(s.app, 'server.py'), 'broken');
+      mkdirSync(path.join(s.home, 'sessions'));
+      writeFileSync(path.join(s.home, 'sessions', 'a.json'), '{}');
+      mkdirSync(path.join(s.home, 'locks'));
+      writeFileSync(path.join(s.home, 'locks', 'b.lock'), '');
+      const cfgBefore = readFileSync(s.cfgFile, 'utf8');
+      const again = await s.run(['install']);
+      assert.equal(again.code, 0, again.err);
+      assert.equal(readFileSync(path.join(s.app, 'server.py'), 'utf8'), readFileSync(path.join(s.src, 'server.py'), 'utf8'));
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), cfgBefore);
+      assert.ok(existsSync(path.join(s.home, 'sessions', 'a.json')) && existsSync(path.join(s.home, 'locks', 'b.lock')));
+      assert.deepEqual(swapLeft(s.home), []);
+      const st = await s.run(['status']);
+      assert.match(st.out, new RegExp(`버전 ${PLUGIN_VERSION.replace(/\./g, '\\.')}`));
+      assert.match(st.out, /서버: 꺼짐/);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install without settings says to set roots, and a config folder that does not exist is not made', async () => {
+    const s = makeSetup();
+    try {
+      const r = await s.run(['install']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /roots/);
+      rmSync(s.cfgDir, { recursive: true, force: true });
+      const none = await s.run(['install']);
+      assert.equal(none.code, 1);
+      assert.ok(!existsSync(s.cfgDir));
+      const set = await s.run(['config', 'set', 'port', '9000']);
+      assert.equal(set.code, 1);
+      assert.ok(!existsSync(s.cfgDir));
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a failed swap leaves the old app as it was and no app.new- folder', async () => {
+    const s = makeSetup();
+    try {
+      assert.equal((await s.run(['install'])).code, 0);
+      writeFileSync(path.join(s.app, 'marker.txt'), 'old');
+      const rename = (from, to) => (path.basename(from).startsWith('app.new-') && to === s.app ? 'EPERM (test)' : renameWithRetry(from, to));
+      const r = await s.run(['install'], { rename });
+      assert.equal(r.code, 1);
+      assert.match(r.err, /그대로/);
+      assert.equal(readFileSync(path.join(s.app, 'marker.txt'), 'utf8'), 'old');
+      assert.deepEqual(swapLeft(s.home), []);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a running board server of this folder blocks install, shows in status and is stopped through /api/stop with same-origin headers', async () => {
+    const s = makeSetup();
+    let f;
+    try {
+      assert.equal((await s.run(['install'])).code, 0);
+      writeFileSync(path.join(s.app, 'marker.txt'), 'kept');
+      const pidFile = path.join(s.home, 'server.pid');
+      f = await fakeServer({ info: { app: s.app, version: PLUGIN_VERSION, pid: 4321 }, pidFile });
+      writeFileSync(pidFile, JSON.stringify({ pid: 4321, port: f.port, app: s.app }));
+      const blocked = await s.run(['install']);
+      assert.equal(blocked.code, 1);
+      assert.match(blocked.err, /stop/);
+      assert.equal(readFileSync(path.join(s.app, 'marker.txt'), 'utf8'), 'kept');
+      assert.deepEqual(swapLeft(s.home), []);
+      const st = await s.run(['status']);
+      assert.ok(st.out.includes(`켜짐 http://127.0.0.1:${f.port}`), st.out);
+      const stop = await s.run(['stop'], { pollMs: 50, stopWaitMs: 5000 });
+      assert.equal(stop.code, 0, stop.err);
+      assert.equal(f.stops.length, 1);
+      const h = f.stops[0];
+      assert.equal(h.origin, `http://127.0.0.1:${f.port}`);
+      assert.equal(h.host, `127.0.0.1:${f.port}`);
+      assert.match(h['content-type'], /^application\/json/);
+      assert.ok(!existsSync(pidFile));
+      // stopped already: a pid file left over is removed and nothing is sent
+      writeFileSync(pidFile, JSON.stringify({ pid: 4321, port: f.port }));
+      const again = await s.run(['stop']);
+      assert.equal(again.code, 0);
+      assert.match(again.out, /꺼져 있음/);
+      assert.ok(!existsSync(pidFile));
+    } finally {
+      await f?.close();
+      s.remove();
+    }
+  });
+
+  test('a port held by an old board server (only /ping.js answers) is reported by status and start, and start runs nothing', async () => {
+    const s = makeSetup();
+    let f;
+    try {
+      f = await fakeServer();
+      assert.equal((await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root }])])).code, 0);
+      assert.equal((await s.run(['config', 'set', 'port', String(f.port)])).code, 0);
+      assert.equal((await s.run(['install'])).code, 0);
+      const st = await s.run(['status']);
+      assert.match(st.out, new RegExp(`옛\\(또는 다른\\) 게시판 서버가 포트 ${f.port}`));
+      const r = await s.run(['start'], { findPython: () => process.execPath });
+      assert.equal(r.code, 1);
+      assert.match(r.err, /옛\(또는 다른\) 게시판 서버/);
+      assert.deepEqual(s.calls.spawn, []);
+    } finally {
+      await f?.close();
+      s.remove();
+    }
+  });
+
+  test('install names an old link registration and a startup item that start another board, and removes neither', async () => {
+    const s = makeSetup();
+    try {
+      const startup = path.join(s.base, 'Startup');
+      mkdirSync(startup);
+      const old = path.join(s.base, 'old', 'board_start.pyw');
+      writeFileSync(path.join(startup, 'board.cmd'), `@start "" pythonw "${old}"\r\n`);
+      writeFileSync(path.join(startup, 'other.cmd'), '@echo other\r\n');
+      const reg = `"pythonw.exe" "${old}" "%1"`;
+      const r = await s.run(['install'], { startupDir: startup, regQuery: () => reg });
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(reg), r.out);
+      assert.match(r.out, /board\.cmd/);
+      assert.ok(!r.out.includes('other.cmd'));
+      assert.deepEqual(readdirSync(startup).sort(), ['board.cmd', 'other.cmd']);
+      // an item that already points at the new app is not named
+      writeFileSync(path.join(startup, 'board.cmd'), `@start "" pythonw "${path.join(s.app, 'board_start.pyw')}"\r\n`);
+      const again = await s.run(['install'], { startupDir: startup, regQuery: () => `"pythonw.exe" "${path.join(s.app, 'board_start.pyw')}" "%1"` });
+      assert.equal(again.code, 0, again.err);
+      assert.ok(!again.out.includes('board.cmd') && !again.out.includes('옛 adboard'), again.out);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('config set and show store checked values and keep notes; bad values, unknown keys and a broken file are refused', async () => {
+    const s = makeSetup();
+    try {
+      mkdirSync(s.home, { recursive: true });
+      writeFileSync(s.cfgFile, `\uFEFF${JSON.stringify({ _note: '메모' })}`);
+      for (const [k, v] of [['roots', JSON.stringify([{ path: s.root, packages: 'AD_Codex_', common: 'Board' }])], ['port', '9123'], ['launchArgs', '["--permission-mode","acceptEdits"]'], ['python', process.execPath], ['labels', '{"시험":"시험탭"}'], ['order', '["시험탭"]'], ['ascii', '{"시험탭":"test-1"}']]) {
+        const r = await s.run(['config', 'set', k, v]);
+        assert.equal(r.code, 0, `${k}: ${r.err}`);
+      }
+      const port = await s.run(['config', 'set', 'port', '9124']);
+      assert.match(port.out, /install/);
+      const data = readJson(s.cfgFile);
+      assert.equal(readFileSync(s.cfgFile, 'utf8').charCodeAt(0), '{'.charCodeAt(0));
+      assert.equal(data._note, '메모');
+      assert.equal(data.port, 9124);
+      assert.deepEqual(data.launchArgs, ['--permission-mode', 'acceptEdits']);
+      assert.equal(data.python, process.execPath);
+      const show = await s.run(['config', 'show']);
+      assert.equal(show.code, 0);
+      assert.ok(show.out.includes('"port": 9124'));
+      const before = readFileSync(s.cfgFile, 'utf8');
+      const bad = [
+        ['port', '0'],
+        ['port', 'abc'],
+        ['port', '"9000"'],
+        ['nope', '1'],
+        ['launchArgs', '["a%b"]'],
+        ['launchArgs', '["claude","--x"]'],
+        ['launchArgs', '["C:/tools/Claude.EXE"]'],
+        ['launchArgs', '["ends\\\\"]'],
+        ['roots', JSON.stringify([{ path: path.join(s.base, 'nowhere') }])],
+        ['roots', JSON.stringify([{ path: 'relative/dir' }])],
+        ['roots', '[]'],
+        ['roots', JSON.stringify([{ path: s.root, packages: 'a/b' }])],
+        ['hc', 'relative.exe'],
+        ['hc', path.join(s.base, 'missing.exe')],
+        ['ascii', '{"x":"no space"}'],
+      ];
+      for (const [k, v] of bad) {
+        const r = await s.run(['config', 'set', k, v]);
+        assert.equal(r.code, 1, `${k} ${v}: ${r.out}`);
+        assert.ok(r.err.trim(), `${k} ${v}`);
+      }
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+      const unset = await s.run(['config', 'unset', 'order']);
+      assert.equal(unset.code, 0, unset.err);
+      assert.ok(!('order' in readJson(s.cfgFile)));
+      assert.equal((await s.run(['config', 'set'])).code, 2);
+      writeFileSync(s.cfgFile, '{ broken');
+      const broken = await s.run(['config', 'set', 'port', '9000']);
+      assert.equal(broken.code, 1);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), '{ broken');
+      writeFileSync(s.cfgFile, JSON.stringify({ port: 9000, extra: 1 }));
+      assert.equal((await s.run(['config', 'show'])).code, 1);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a lock held by another writer makes config set fail after a short wait', async () => {
+    const s = makeSetup();
+    try {
+      mkdirSync(s.home, { recursive: true });
+      writeFileSync(`${s.cfgFile}.lock`, 'someone');
+      const r = await s.run(['config', 'set', 'port', '9000'], { lock: { waitMs: 200 } });
+      assert.equal(r.code, 1);
+      assert.match(r.err, /잠금/);
+      assert.ok(!existsSync(s.cfgFile));
+      assert.equal(readFileSync(`${s.cfgFile}.lock`, 'utf8'), 'someone');
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('config import turns launch into launchArgs, names the keys it leaves, refuses to overwrite without --replace and keeps the other keys with it', async () => {
+    const s = makeSetup();
+    try {
+      const oldFile = path.join(s.base, 'old-board.json');
+      writeFileSync(oldFile, `\uFEFF${JSON.stringify({ port: 9200, roots: [{ path: s.root }], launch: ['claude', '--permission-mode', 'acceptEdits'], labels: { a: 'b' }, theme: 'dark' })}`);
+      const r = await s.run(['config', 'import', oldFile]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /옮기지 않은 키: theme/);
+      const data = readJson(s.cfgFile);
+      assert.deepEqual(data.launchArgs, ['--permission-mode', 'acceptEdits']);
+      assert.equal(data.port, 9200);
+      assert.ok(!('launch' in data) && !('theme' in data));
+      const refused = await s.run(['config', 'import', oldFile]);
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /--replace/);
+      await s.run(['config', 'set', 'ascii', '{"b":"bee"}']);
+      writeFileSync(oldFile, JSON.stringify({ port: 9300, roots: [{ path: s.root }] }));
+      const replaced = await s.run(['config', 'import', oldFile, '--replace']);
+      assert.equal(replaced.code, 0, replaced.err);
+      const after2 = readJson(s.cfgFile);
+      assert.equal(after2.port, 9300);
+      assert.deepEqual(after2.ascii, { b: 'bee' });
+      assert.deepEqual(after2.launchArgs, ['--permission-mode', 'acceptEdits']);
+      // a key that fails its check writes nothing
+      const before = readFileSync(s.cfgFile, 'utf8');
+      writeFileSync(oldFile, JSON.stringify({ port: 1, roots: [{ path: s.root }] }));
+      const bad = await s.run(['config', 'import', oldFile, '--replace']);
+      assert.equal(bad.code, 1);
+      assert.match(bad.err, /port/);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('the setup script copies PARENT_SESSION_VARS of auto/scripts/agent-stage.mjs in the same order', () => {
+    assert.deepEqual(SETUP_VARS, PARENT_SESSION_VARS);
+  });
+});
+
+describe('am-board setup script with a real server', { skip: noPython }, () => {
+  test('install, config, start, /api/info and /api/posts, stop: the port closes and server.pid is gone', async () => {
+    const s = makeSetup();
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: s.cfgDir, PYTHONDONTWRITEBYTECODE: '1' };
+    for (const k of Object.keys(env)) if (k.startsWith('HC_')) delete env[k];
+    const run = (args, extra = {}) => s.run(args, { env, findPython: undefined, spawnDetached: undefined, ...extra });
+    const pidFile = path.join(s.home, 'server.pid');
+    let port;
+    try {
+      port = await freePort();
+      assert.equal((await run(['config', 'set', 'roots', JSON.stringify([{ path: s.root }])])).code, 0);
+      assert.equal((await run(['config', 'set', 'port', String(port)])).code, 0);
+      const inst = await run(['install']);
+      assert.equal(inst.code, 0, inst.err);
+      const st = await run(['start']);
+      assert.equal(st.code, 0, `${st.out}\n${st.err}`);
+      assert.ok(st.out.includes(`http://127.0.0.1:${port}`), st.out);
+      assert.ok(st.out.includes(PLUGIN_VERSION), st.out);
+      const info = await request(port, { path: '/api/info' });
+      assert.equal(info.status, 200, info.text);
+      assert.equal(real(info.json.app), real(s.app));
+      assert.equal(info.json.version, PLUGIN_VERSION);
+      assert.equal(readJson(pidFile).pid, info.json.pid);
+      const posts = await request(port, { path: '/api/posts' });
+      assert.equal(posts.status, 200, posts.text);
+      const again = await run(['start']);
+      assert.equal(again.code, 0);
+      assert.match(again.out, /이미 켜짐/);
+      const stop = await run(['stop'], { pollMs: 100 });
+      assert.equal(stop.code, 0, stop.err);
+      assert.ok(!existsSync(pidFile));
+      await assert.rejects(request(port, { path: '/api/info' }));
+    } finally {
+      // a server the stop missed is ended here so no pythonw stays behind
+      if (existsSync(pidFile)) {
+        try {
+          process.kill(readJson(pidFile).pid);
+        } catch {}
+      }
+      s.remove();
     }
   });
 });

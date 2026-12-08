@@ -5,6 +5,8 @@ GET  /api/posts        모든 패키지의 글 + 답 상태 + 켜진 세션
 GET  /files/<n>/<경로>  저장소(roots[n]) 안 파일 읽기 전용
 POST /api/reveal       저장소 안 파일 위치를 탐색기로 열기 (파일 선택된 채로)
 POST /api/answer       답·첨부 저장 → 세션에 알림 (deliver.py: hc 터미널 → 글 쓴 Claude 세션 이어 띄우기 → 새 세션)
+GET  /api/info         앱 폴더·버전·pid·포트 (같은 출처만; 설치 스크립트가 켜진 서버를 알아봄)
+POST /api/stop         전달 중인 답을 기다린 뒤 서버를 끔 (같은 출처 JSON 만)
 """
 import base64
 import json
@@ -14,6 +16,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +29,11 @@ LOCK = threading.Lock()
 POST_LOCKS = {}                       # 글 키 → 그 글의 답 저장·전달을 하나씩 (사전은 LOCK 으로 보호)
 REQUEST = re.compile(r"[A-Za-z0-9-]{8,64}")
 LOG = B.HOME / "server.log"
+PID_FILE = B.HOME / "server.pid"
+STOP_WAIT_S = 90                      # 끄기 요청 뒤 전달 중인 답을 기다리는 최대 시간
+STOPPING = threading.Event()
+ACTIVE = 0                            # 전달 중인 답 수 (LOCK 으로 보호)
+SERVER = None
 
 
 def log(msg):
@@ -161,6 +169,44 @@ def answer(body):
         return res, 200
 
 
+def tracked_answer(body):
+    """answer() 를 전달 중 답 수에 넣어 부름. 꺼지는 중이면 받지 않는다 (확인과 셈은 한 잠금 안에서)."""
+    global ACTIVE
+    with LOCK:
+        if STOPPING.is_set():
+            return {"ok": False, "error": "서버가 꺼지는 중"}, 503
+        ACTIVE += 1
+    try:
+        return answer(body)
+    finally:
+        with LOCK:
+            ACTIVE -= 1
+
+
+def info():
+    """설치 스크립트가 이 서버를 알아보는 값: 앱 폴더, 설치 버전, pid, 포트."""
+    version = None
+    try:
+        version = json.loads((B.HERE / "install.json").read_text(encoding="utf-8")).get("version")
+    except Exception:
+        pass
+    return {"app": str(B.HERE), "version": version, "pid": os.getpid(), "port": SERVER.server_address[1] if SERVER else None}
+
+
+def stop_later(wait_s=STOP_WAIT_S):
+    """전달 중인 답이 끝나거나 wait_s 가 지나면 서버를 끈다. 처리기 스레드에서 shutdown 을 바로 부르면 멈추므로 새 스레드에서."""
+    def run():
+        end = time.monotonic() + wait_s
+        while time.monotonic() < end:
+            with LOCK:
+                if ACTIVE == 0:
+                    break
+            time.sleep(0.2)
+        log("서버 끄기 요청 처리")
+        SERVER.shutdown()
+    threading.Thread(target=run, daemon=True).start()
+
+
 # ───────── HTTP ─────────
 MAX_BODY = 100 * 1024 * 1024   # 첨부를 base64 로 한 번에 받으므로 넉넉히; 다른 출처는 아래 검사가 먼저 막음
 
@@ -234,6 +280,8 @@ class H(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(b)))
                 self.end_headers()
                 return self.wfile.write(b)
+            if path == "/api/info":
+                return self.send_json(info())
             if path == "/api/posts":
                 live = B.sessions()
                 return self.send_json({
@@ -269,7 +317,7 @@ class H(BaseHTTPRequestHandler):
             why = self.refused("POST", urllib.parse.urlparse(self.path).path)
             if why:
                 return self.send_json({"error": why}, 403)
-            if self.path not in ("/api/answer", "/api/reveal"):
+            if self.path not in ("/api/answer", "/api/reveal", "/api/stop"):
                 return self.send_json({"error": "없는 주소"}, 404)
             cl = (self.headers.get("Content-Length") or "").strip()
             if not re.fullmatch(r"[0-9]+", cl):
@@ -280,20 +328,41 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode("utf-8"))
             if self.path == "/api/reveal":
                 return self.reveal(body)
+            if self.path == "/api/stop":
+                first = not STOPPING.is_set()
+                STOPPING.set()
+                self.send_json({"ok": True})
+                if first:
+                    stop_later()
+                return
+
             rid = body.get("request")
             # 요청 id 는 머리말 한 줄에 들어가므로 정해진 글자만
             if rid is not None and not (isinstance(rid, str) and REQUEST.fullmatch(rid)):
                 return self.send_json({"ok": False, "error": "요청 id 형식이 아님"}, 400)
-            res, code = answer(body)
+            res, code = tracked_answer(body)
             self.send_json(res, code)
         except Exception as e:
             log("POST 오류 " + traceback.format_exc())
             self.send_json({"ok": False, "error": str(e)}, 500)
 
 
+def remove_pid_file():
+    """server.pid 가 이 프로세스의 것일 때만 지운다 (다른 서버가 새로 쓴 것은 둠)."""
+    try:
+        if json.loads(PID_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            PID_FILE.unlink()
+    except Exception:
+        pass
+
+
 def main():
+    global SERVER
     port = int(B.CFG.get("port", 8770))
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    SERVER = srv
+    B.write_atomic(PID_FILE, json.dumps({"pid": os.getpid(), "port": port, "app": str(B.HERE),
+                                         "started": B.now("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False))
     log(f"서버 시작 http://127.0.0.1:{port}")
     if sys.stdout:  # pythonw(창 없음)에는 stdout 이 없음
         print(f"게시판: http://127.0.0.1:{port}", flush=True)
@@ -301,6 +370,10 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        srv.server_close()
+        remove_pid_file()
+        log("서버 꺼짐")
 
 
 if __name__ == "__main__":

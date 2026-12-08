@@ -14,7 +14,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = HERE.parent                       # 설정·기록 폴더 (<board>, 앱 폴더의 부모)
-PORT = json.loads((HOME / "board.json").read_text(encoding="utf-8")).get("port", 8770)
+DEFAULT_PORT = 8770
+
+
+def port():
+    """설정의 포트 — 쓸 때 읽음 (--install 은 설정 전에도 돎). 설정이 없거나 깨지면 8770."""
+    try:
+        return int(json.loads((HOME / "board.json").read_text(encoding="utf-8")).get("port", DEFAULT_PORT))
+    except Exception:
+        return DEFAULT_PORT
+
 SCHEME = "adboard"
 
 
@@ -26,7 +35,7 @@ def pythonw():
 
 def is_up():
     try:
-        with socket.create_connection(("127.0.0.1", PORT), timeout=0.5):
+        with socket.create_connection(("127.0.0.1", port()), timeout=0.5):
             return True
     except OSError:
         return False
@@ -37,10 +46,13 @@ def start():
         return
     env = dict(os.environ)
     env.pop("HC_TERMINAL_ID", None)          # 서버 알림이 특정 세션 이름으로 가지 않게
-    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-    subprocess.Popen([pythonw(), str(HERE / "server.py")], cwd=str(HERE), env=env,
-                     creationflags=flags, close_fds=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        detach = {"creationflags": flags}
+    else:
+        detach = {"start_new_session": True}
+    subprocess.Popen([pythonw(), str(HERE / "server.py")], cwd=str(HERE), env=env, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detach)
 
 
 def install():
