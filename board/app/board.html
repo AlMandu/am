@@ -179,20 +179,80 @@ function normPost(p) {
   p.questions = (p.questions || []).map(q => ({ ...q, type:q.type || 'radio', images:(q.images || []).map(im => Array.isArray(im) ? im : [im.label || '', im.path || '']), opts:(q.opts || []).map(o => Array.isArray(o) ? o : [o.v, o.d || '', !!o.rec]) }));
   p.answers = p.answers || []; return p;
 }
+// 겹친 load() — 호출마다 순번, 더 새 호출의 결과가 이미 반영됐으면 늦은 응답·오류는 버림
+let LOAD_SEQ = 0, LOAD_DONE = 0;
+const sig = x => JSON.stringify(x.map(p => [p.id, p.answers.map(a => a.read + a.sent)]));                       // 목록·답 상태
+const body = p => JSON.stringify([p.title, p.summary, p.facts, p.images, p.questions, p.kind, p.time]);     // 글 내용
+let SHOWN = null, REDRAW = false;   // 화면에 그린 글의 판 · 입력 중이라 미룬 다시 그리기
 async function load() {
+  const my = ++LOAD_SEQ;
   try {
     const r = await fetch('/api/posts', { cache:'no-store' }); const d = await r.json();
-    const sig = x => JSON.stringify(x.map(p => [p.id, p.answers.map(a => a.read + a.sent)]));
+    if (my < LOAD_DONE) return; LOAD_DONE = my;
     const before = sig(POSTS); POSTS = d.posts.map(normPost); PKGS = d.packages; SESSIONS = d.sessions || [];
     $('#live').textContent = `세션 ${SESSIONS.filter(t => t.agent === 'claude-code').length}개 켜짐 · ${d.now.slice(11)}`;
     $('#live').classList.remove('err'); $('#live').onclick = null; $('#live').style.cursor = '';
     if (!LOADED) { LOADED = true; render(); const first = filtered()[0]; if (first) openPost(first.id); return; }
     renderNav(); renderRows();
-    if (cur.sel && before !== sig(POSTS)) { const p = POSTS.find(x => x.id === cur.sel); if (p) updateHead(p); }
+    if (cur.sel) refreshShown(before !== sig(POSTS));
   } catch (e) {
+    if (my < LOAD_DONE) return; LOAD_DONE = my;
     $('#live').textContent = '서버 꺼짐 — 눌러서 켜기'; $('#live').classList.add('err');
     $('#live').style.cursor = 'pointer'; $('#live').onclick = launchServer;
   }
+}
+// 열린 글 갱신 — 지워졌으면 안내, 내용이 바뀌었으면 다시 그림(입력 중이면 머리만 바꾸고 미룸), 답 상태만 바뀌었으면 머리만
+const typing = () => { const a = document.activeElement; return !!a && a.tagName === 'TEXTAREA' && $('#view').contains(a); };
+function refreshShown(headChanged) {
+  const p = POSTS.find(x => x.id === cur.sel);
+  if (!p) { showGone(); return; }
+  const gone = $('#gone');
+  if (gone) { gone.remove(); setSendBtn(p); }   // 같은 글이 다시 나타남
+  if (SHOWN && body(p) !== body(SHOWN)) {
+    if (typing()) { updateHead(p); REDRAW = true; } else redraw(p);
+  } else if (headChanged || gone) updateHead(p);
+}
+function redraw(p) {
+  const v = $('#view'), top = v.scrollTop, y = window.scrollY;
+  const open = [...v.querySelectorAll('details.facts')].map(d => d.open);
+  openPost(p.id);
+  v.scrollTop = top; window.scrollTo(window.scrollX, y);
+  v.querySelectorAll('details.facts').forEach((d, i) => { if (open[i]) d.open = true; });
+  REDRAW = false;
+}
+// 지워진 글 — 안내를 띄우고 보내기를 막음 (쓰던 답 ST 는 그대로)
+function showGone() {
+  const v = $('#view');
+  if (!$('#gone') && v.querySelector('#phead')) v.insertAdjacentHTML('afterbegin', '<div class="box" id="gone">지워진 글 — 목록에 더는 없습니다. 쓰던 답은 이 브라우저에 남아 있습니다.</div>');
+  const b = $('#send'); if (b) b.disabled = true;
+}
+// 질문이 바뀐 글의 쓰던 답 옮기기 — 질문 글이 정확히 같은 칸끼리(같은 글이 둘이면 앞에서부터 하나씩), 짝 없는 것은 지움
+function moveDrafts(old, p) {
+  const oq = old.questions.map(q => q.q), nq = p.questions.map(q => q.q);
+  if (JSON.stringify(oq) === JSON.stringify(nq)) return;
+  const S = st(p.id), map = {}, used = new Set(), lost = new Set();
+  oq.forEach((t, i) => { const j = nq.findIndex((u, k) => u === t && !used.has(k)); if (j >= 0) { used.add(j); map[`q${i + 1}`] = `q${j + 1}`; } });
+  const ans = {};
+  oq.forEach((t, i) => { const k = `q${i + 1}`, a = S.ans[k]; if (!a) return;
+    if (map[k]) { ans[map[k]] = a; return; }
+    const rec = old.questions[i].opts.filter(o => o[2]).map(o => o[0]);   // 손대지 않은 칸(추천 그대로·메모 없음)은 세지 않음
+    if (a.note || JSON.stringify(a.v || []) !== JSON.stringify(rec)) lost.add(k); });
+  S.ans = ans;
+  for (const a of [...(ATT[p.id] || [])]) {
+    if (a.slot === 'memo') {   // 질문 없던 글에 질문이 생기면 메모 칸 그림은 화면에서 사라지지만 함께 보내지므로 지움
+      if (!old.questions.length && p.questions.length) { attDel(p, a.key); lost.add('memo'); }
+      continue;
+    }
+    const to = map[a.slot];
+    if (!to) { attDel(p, a.key); lost.add(a.slot); continue; }
+    if (to === a.slot) continue;
+    const ext = (a.name.match(/\.([^.]+)$/) || [, 'png'])[1];
+    a.slot = to; a.name = `attachment_${p.id}_${to.toUpperCase()}_${String(a.n || 1).padStart(2, '0')}.${ext}`;
+    const rec = { key:a.key, post:a.post, slot:a.slot, n:a.n, name:a.name, type:a.type, blob:a.blob, time:a.time };
+    idb().then(db => db.transaction('att', 'readwrite').objectStore('att').put(rec)).catch(() => {});
+  }
+  persist();
+  if (lost.size) toast(`질문이 바뀌어 쓰던 답 ${lost.size}개를 지움`);
 }
 
 /* ───────── 서버 자동 켜기 ─────────
@@ -329,7 +389,13 @@ function render() { renderNav(); renderRows(); }
 
 /* ───────── 글 보기 ───────── */
 function openPost(id) {
-  const p = POSTS.find(x => x.id === id); cur.sel = id; const S = st(id); S.read = true; persist();
+  const p = POSTS.find(x => x.id === id); if (!p) return;   // 보낸 뒤 글이 지워진 경우
+  if (SHOWN && SHOWN.id !== id && REDRAW) {   // 입력 중이라 다시 그리기를 미룬 채 다른 글로 옮기면, 떠나는 글의 쓰던 답을 지금 옮김
+    const o = POSTS.find(x => x.id === SHOWN.id); if (o && o !== SHOWN) moveDrafts(SHOWN, o);
+  }
+  if (SHOWN && SHOWN.id === id && SHOWN !== p) moveDrafts(SHOWN, p);   // upd() 가 S.ans 를 덮기 전에
+  SHOWN = p; REDRAW = false;
+  cur.sel = id; const S = st(id); S.read = true; persist();
   let h = `<div id="phead">${headHtml(p)}</div>
     <p>${fmt(p.summary)}</p>`;
   if (p.facts.length) h += `<details class="box facts"><summary>근거·경로 <span class="hint">${p.facts.length}개 · 눌러서 펼치기</span></summary><ul>${p.facts.map(f => `<li>${fmt(f)}</li>`).join('')}</ul></details>`;
@@ -440,7 +506,7 @@ const SENT = {};   // 글번호 → { cls: busy|ok|warn|err, label: 버튼 글�
 function setSendBtn(p) {
   if (cur.sel !== p.id || !$('#send')) return;
   const st = SENT[p.id], b = $('#send');
-  b.className = 'b' + (st ? ' ' + st.cls : ''); b.disabled = !!st && st.cls === 'busy';
+  b.className = 'b' + (st ? ' ' + st.cls : ''); b.disabled = (!!st && st.cls === 'busy') || !!$('#gone');   // 지워진 글이면 막힌 채로
   b.innerHTML = st ? st.label : '답변 보내기 ▶';
   $('#sendnote').textContent = st ? st.note : (p.questions.length ? 'AD 추천이 미리 체크됨 · ' : '') + '자동 저장';
 }
@@ -460,7 +526,7 @@ async function sendAnswer(p) {
     SENT[p.id] = d.ok
       ? { cls:'ok', label:'보냈습니다 ✓', note:`→ ${d.to} (${d.how})${last ? ' · ' + last : ''}` }
       : { cls:'warn', label:'보냄 · 확인 필요', note:`답은 저장됨 → ${d.to || '세션 없음'} · ${last}` };
-    await load(); openPost(p.id);
+    await load(); openPost(p.id); setSendBtn(p);   // 보내는 동안 글이 지워졌으면 openPost 가 그리지 않으므로 단추만 고침
   } catch (e) { SENT[p.id] = { cls:'err', label:'보내기 실패 — 다시 보내기', note:'서버 연결 확인 · ' + e, rid }; setSendBtn(p); }
 }
 function attLine(p, slot) { const l = (ATT[p.id] || []).filter(a => a.slot === slot); return l.length ? ` / 첨부 ${l.length}장: ${l.map(a => a.name).join(', ')}` : ''; }
@@ -508,6 +574,20 @@ document.addEventListener('drop', async e => {
   try { const b = await (await fetch(url)).blob(); addFiles([b.type.startsWith('image/') && b.type !== 'image/svg+xml' ? b : await toPngBlob(url)], slot); }
   catch (er) { try { addFiles([await toPngBlob(url)], slot); } catch (er2) { toast('이 이미지는 끌어오기가 막힘 — 복사(Ctrl+C) 후 Ctrl+V'); } }
 });
+// 입력칸 밖 빈 곳을 누르면 미뤄 둔 다시 그리기 (단추·목록을 누른 때는 그 클릭이 사라지지 않게 다음 load 에 맡김)
+$('#view').addEventListener('focusout', e => {
+  if (e.relatedTarget) return;
+  setTimeout(() => { if (!REDRAW || typing() || $('#gone')) return; const p = POSTS.find(x => x.id === cur.sel); if (p) redraw(p); }, 0);
+});
+// 글 폴더가 바뀌면 서버가 "changed" 를 보냄 — 끊겨 닫히면 1초부터 두 배(최대 30초) 간격으로 다시 연결
+let ES_WAIT = 1000, ES_OPENED = false;
+function listen() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('changed', () => load());
+  es.onopen = () => { if (ES_OPENED) load(); ES_OPENED = true; ES_WAIT = 1000; };   // 다시 붙으면 끊긴 동안의 변경을 잡음
+  es.onerror = () => { if (es.readyState !== EventSource.CLOSED) return;   // 연결 중이면 브라우저가 스스로 다시 붙음
+    es.close(); setTimeout(listen, ES_WAIT); ES_WAIT = Math.min(ES_WAIT * 2, 30000); };
+}
 $('#zoom').onclick = () => $('#zoom').style.display = 'none';
 $('#q').oninput = e => { cur.q = e.target.value; renderRows(); };
 $('#fk').onchange = e => { cur.kind = e.target.value; render(); };
@@ -515,8 +595,12 @@ $('#fs').onchange = e => { cur.stat = e.target.value; render(); };
 if (location.protocol === 'file:') bootFromFile();
 else {
   load();
-  attLoadAll().then(() => { const p = POSTS.find(x => x.id === cur.sel); if (p) refreshAttach(p); });
-  setInterval(load, 10000);
+  // 그림을 다 읽은 뒤에 연결 — 먼저 다시 그리면 늦게 읽힌 그림이 옛 칸에 붙음
+  attLoadAll().finally(() => {
+    const p = POSTS.find(x => x.id === cur.sel); if (p) refreshAttach(p);
+    listen();
+    setInterval(() => { if (LOAD_DONE < LOAD_SEQ) return; load(); }, 10000);   // 진행 중인 호출이 있으면 이 바퀴는 건너뜀
+  });
 }
 </script>
 </body>

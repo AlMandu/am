@@ -49,7 +49,7 @@ Sets up and runs the AD board on this PC for one person. Modes: **상태** (defa
 `setup stop`.
 
 ## 설정
-`setup config show`. Change only the keys the user names, with `setup config set <key> <value>` or `setup config unset <key>`. When the port changes, ask whether to apply it now: `setup stop`, `setup install`, `setup start`.
+`setup config show`. Change only the keys the user names, with `setup config set <key> <value>` or `setup config unset <key>`. When the port changes, ask whether to apply it now: `setup stop`, `setup install`, `setup start`. When autoOpen changes, ask whether to apply it now: `setup stop`, `setup start` (no install needed).
 
 ## 링크 / 링크해제
 Windows only: `setup link` or `setup unlink`. Elsewhere, say it is for Windows only.

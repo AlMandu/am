@@ -13,6 +13,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { PARENT_SESSION_VARS } from '../auto/scripts/agent-stage.mjs';
 import { defaultFindHc, main as setup, NO_HERDR_NOTES, PARENT_SESSION_VARS as SETUP_VARS, renameWithRetry } from '../board/scripts/board-setup.mjs';
 
@@ -1015,6 +1016,20 @@ async function fakeServer({ info = null, pidFile = null } = {}) {
   await new Promise((resolve) => srv.listen(port, '127.0.0.1', resolve));
   return { port, stops, close: () => new Promise((resolve) => (srv.listening ? srv.close(() => resolve()) : resolve())) };
 }
+
+// The page's inline script compiles, and it listens to the event the server sends (server.py writes "event: changed").
+describe('am-board page', () => {
+  test('board.html has one inline script that compiles and listens to "changed" on /api/events', () => {
+    const html = readFileSync(path.join(APP, 'board.html'), 'utf8');
+    const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    assert.equal(blocks.length, 1);
+    const src = blocks[0];
+    assert.doesNotThrow(() => new vm.Script(src, { filename: 'board.html' }));
+    assert.ok(src.includes("new EventSource('/api/events')"));
+    assert.ok(src.includes("addEventListener('changed'"));
+    assert.ok(readFileSync(path.join(APP, 'server.py'), 'utf8').includes('event: changed\\n'));
+  });
+});
 
 describe('am-board setup script without Python', () => {
   test('install copies the app without __pycache__, stamps the plugin version and the set port, and a second install restores the app but keeps the settings beside it', async () => {
