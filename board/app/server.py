@@ -6,19 +6,24 @@ GET  /files/<n>/<경로>  저장소(roots[n]) 안 파일 읽기 전용
 POST /api/reveal       저장소 안 파일 위치를 탐색기로 열기 (파일 선택된 채로)
 POST /api/answer       답·첨부 저장 → 세션에 알림 (deliver.py: hc 터미널 → 글 쓴 Claude 세션 이어 띄우기 → 새 세션)
 GET  /api/info         앱 폴더·버전·pid·포트 (같은 출처만; 설치 스크립트가 켜진 서버를 알아봄)
+GET  /api/events       글 폴더가 바뀌면 "changed" 를 보내는 스트림 (열린 페이지가 없으면 서버가 기본 브라우저로 게시판을 엶)
 POST /api/stop         전달 중인 답을 기다린 뒤 서버를 끔 (같은 출처 JSON 만)
 """
 import base64
 import json
 import mimetypes
 import os
+import queue
 import re
+import select
+import socket
 import subprocess
 import sys
 import threading
 import time
 import traceback
 import urllib.parse
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +39,21 @@ STOP_WAIT_S = 90                      # 끄기 요청 뒤 전달 중인 답을 �
 STOPPING = threading.Event()
 ACTIVE = 0                            # 전달 중인 답 수 (LOCK 으로 보호)
 SERVER = None
+
+# 글 폴더 감지와 자동 열기 상태 — 모두 LOCK 으로 보호, 시각은 time.monotonic()
+STREAMS = set()                       # 열린 /api/events 스트림마다 대기열 하나
+BASE = None                           # 마지막으로 알린 글 폴더 모습 (scan_posts 결과)
+LAST_SCAN = None                      # 직전 훑기 결과 (두 번 같아야 쓰기가 끝난 것으로 봄)
+PENDING = False                       # 알리거나 열어야 할 바뀜이 남아 있음
+LAST_DROP = None                      # 마지막 스트림이 끊긴 시각
+LAST_NOTIFY = None                    # 스트림에 마지막으로 알린 시각
+LAST_OPEN = None                      # 마지막으로 브라우저를 연 시각
+ATTACHED_SINCE_OPEN = False           # 마지막으로 연 뒤 스트림이 붙은 적 있음
+PAUSED = False                        # 연 창이 붙지 않아 자동 열기를 멈춤 (스트림이 붙으면 풀림)
+AUTO_OPEN = True                      # board.json 의 autoOpen (시작 때 한 번 읽음)
+HEARTBEAT_S = 15                      # 스트림에 아무것도 안 보낸 채 이만큼 지나면 주석 줄
+GRACE_S = 5                           # 마지막 스트림이 끊긴 뒤 열기를 미루는 시간
+STREAM_TIMEOUT_S = 10                 # 스트림 쓰기가 막혔을 때 끝내는 시간
 
 
 def log(msg):
@@ -210,6 +230,105 @@ def stop_later(wait_s=STOP_WAIT_S):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ───────── 글 폴더 감지·자동 열기 ─────────
+def scan_posts(prev=None):
+    """글 폴더마다 *.json 의 (이름, 수정 시각, 크기) 집합. {폴더 경로: frozenset}.
+    prev 에 있던 폴더가 보이지 않게 되면(공유 폴더 끊김 등) 그 항목을 그대로 이어 쓴다. 루트를 못 읽으면 예외."""
+    out = {}
+    for pkg in B.packages():
+        for d in pkg.post_dirs:
+            if not d.is_dir():
+                continue
+            items = set()
+            for f in d.glob("*.json"):
+                try:
+                    st = f.stat()
+                except FileNotFoundError:   # 훑는 사이 지워진 글
+                    continue
+                items.add((f.name, st.st_mtime_ns, st.st_size))
+            out[str(d)] = frozenset(items)
+    for k, v in (prev or {}).items():
+        if k not in out and not Path(k).is_dir():
+            out[k] = v
+    return out
+
+
+def default_open(url):
+    """기본 브라우저로 url 을 연다. 브라우저가 앱 폴더를 작업 폴더로 물고 있으면 install 이 앱 폴더를 바꾸지 못하므로 홈 폴더에서 연다."""
+    if os.name == "nt":
+        try:
+            os.startfile(url, cwd=str(Path.home()))
+        except TypeError:   # 3.10 미만은 cwd 를 받지 못함
+            os.chdir(Path.home())
+            webbrowser.open(url)
+    else:
+        webbrowser.open(url)
+
+
+def decide(now, url, open_url, cooldown_s, grace_s, connect_s):
+    """바뀜이 남아 있으면 열린 스트림에 알리거나, 페이지가 없으면 브라우저를 연다. 훑기 스레드에서만 부른다."""
+    global PENDING, LAST_NOTIFY, LAST_OPEN, ATTACHED_SINCE_OPEN, PAUSED
+    paused = go = False
+    with LOCK:
+        if LAST_OPEN is not None and not ATTACHED_SINCE_OPEN and not PAUSED and now - LAST_OPEN >= connect_s:
+            PAUSED = paused = True
+        if PENDING:
+            if STREAMS:
+                for q in STREAMS:
+                    q.put(1)
+                LAST_NOTIFY = now
+                PENDING = False
+            elif not AUTO_OPEN or STOPPING.is_set() or PAUSED:
+                PENDING = False
+            elif LAST_DROP is not None and now - LAST_DROP < grace_s:
+                pass                     # 새로고침 중일 수 있으니 유예가 끝난 뒤 다시 판단
+            elif LAST_OPEN is not None and now - LAST_OPEN < cooldown_s and not ATTACHED_SINCE_OPEN:
+                PENDING = False          # 막 연 창이 아직 뜨는 중
+            else:
+                LAST_OPEN = now
+                ATTACHED_SINCE_OPEN = False
+                PENDING = False
+                go = True
+    if paused:
+        log(f"자동 열기 멈춤 — 연 창이 {connect_s}초 안에 붙지 않음")
+    if go:
+        try:
+            open_url(url)
+            log(f"자동 열기 {url}")
+        except Exception as e:
+            log(f"자동 열기 실패 {url} {e}")
+
+
+def watch(url, open_url, scan_s, cooldown_s, grace_s, connect_s):
+    """scan_s 마다 글 폴더를 훑고, 기준과 다르고 직전 훑기와 같으면 바뀜으로 본 뒤 열기 판단."""
+    global BASE, LAST_SCAN, PENDING
+    last_error = None
+    while True:
+        time.sleep(scan_s)
+        try:
+            with LOCK:
+                base = BASE
+            try:
+                cur = scan_posts(base)
+                last_error = None
+            except Exception as e:
+                cur = None
+                if str(e) != last_error:   # 같은 오류가 이어지면 한 번만 남김
+                    last_error = str(e)
+                    log(f"글 폴더 훑기 오류 {e}")
+            if cur is not None:
+                with LOCK:
+                    if BASE is None:
+                        BASE = cur
+                    elif cur != BASE and cur == LAST_SCAN:
+                        BASE = cur
+                        PENDING = True
+                    LAST_SCAN = cur
+            decide(time.monotonic(), url, open_url, cooldown_s, grace_s, connect_s)
+        except Exception:
+            log("훑기 스레드 오류 " + traceback.format_exc())
+
+
 # ───────── HTTP ─────────
 MAX_BODY = 100 * 1024 * 1024   # 첨부를 base64 로 한 번에 받으므로 넉넉히; 다른 출처는 아래 검사가 먼저 막음
 
@@ -273,6 +392,8 @@ class H(BaseHTTPRequestHandler):
             why = self.refused("GET", u.path)
             if why:
                 return self.send_json({"error": why}, 403)
+            if path == "/api/events":
+                return self.events()
             if path in ("/", "/index.html"):
                 return self.send_file(B.HERE / "board.html", "text/html; charset=utf-8")
             if path == "/ping.js":   # board.html 을 파일로 열었을 때 서버가 켜져 있는지 확인용
@@ -304,6 +425,58 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             log("GET 오류 " + traceback.format_exc())
             self.send_json({"error": str(e)}, 500)
+
+    def events(self):
+        """글 폴더가 바뀌면 "changed" 를 보내는 스트림. 헤더를 먼저 보내므로 오류 응답은 하지 않는다."""
+        global ATTACHED_SINCE_OPEN, PAUSED, LAST_DROP, PENDING
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if STOPPING.is_set():   # 오류 응답을 받은 EventSource 는 다시 붙지 않으므로 200 으로 답하고 바로 닫음
+            return
+        q = queue.SimpleQueue()
+        with LOCK:
+            STREAMS.add(q)
+            ATTACHED_SINCE_OPEN = True
+            PAUSED = False
+        try:
+            conn = self.connection
+            conn.settimeout(STREAM_TIMEOUT_S)   # 막힌 쓰기가 영원히 "페이지 있음"으로 남지 않게
+            last = time.monotonic()
+            while not STOPPING.is_set():
+                ready, _, _ = select.select([conn], [], [], 0.5)
+                if ready:   # 닫힌 탭은 읽을 수 있는데 빈 값으로 보임
+                    if conn.recv(1, socket.MSG_PEEK) == b"":
+                        break
+                    conn.recv(4096)   # 들어온 군더더기는 버려 select 가 계속 깨어나지 않게
+                sent = False
+                while True:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+                    # EventSource 는 data 줄이 없는 이벤트를 넘기지 않음
+                    self.wfile.write(b"event: changed\ndata: 1\n\n")
+                    sent = True
+                now = time.monotonic()
+                if sent:
+                    last = now
+                elif now - last >= HEARTBEAT_S:
+                    self.wfile.write(b": ping\n\n")
+                    last = now
+        except OSError:
+            pass   # 끊긴 연결·막힌 쓰기(timeout)는 조용히 끝냄
+        except Exception:
+            log("스트림 오류 " + traceback.format_exc())
+        finally:
+            with LOCK:
+                STREAMS.discard(q)
+                if not STREAMS:
+                    now = time.monotonic()
+                    LAST_DROP = now
+                    if LAST_NOTIFY is not None and now - LAST_NOTIFY < GRACE_S:
+                        PENDING = True   # 알린 페이지가 바로 닫혔으면 유예 끝에 다시 판단
 
     def reveal(self, body):
         """탐색기를 열고 그 파일을 선택해 둔다. 저장소(roots) 안 경로만 허용."""
@@ -359,14 +532,25 @@ def remove_pid_file():
         pass
 
 
-def main():
-    global SERVER
+def main(open_url=default_open, scan_s=1.0, heartbeat_s=15, cooldown_s=30, grace_s=5, connect_s=20):
+    """open_url 과 대기값은 시험이 바꿔 넣는다 (가짜 opener, 짧은 대기)."""
+    global SERVER, BASE, LAST_SCAN, AUTO_OPEN, HEARTBEAT_S, GRACE_S
     port = int(B.CFG.get("port", 8770))
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     SERVER = srv
+    AUTO_OPEN = B.CFG.get("autoOpen") is not False
+    HEARTBEAT_S = heartbeat_s
+    GRACE_S = grace_s
     B.write_atomic(PID_FILE, json.dumps({"pid": os.getpid(), "port": port, "app": str(B.HERE),
                                          "started": B.now("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False))
     log(f"서버 시작 http://127.0.0.1:{port}")
+    # 시작 때의 글 폴더 모습이 기준 — 시작만으로는 알리지도 열지도 않음
+    try:
+        BASE = LAST_SCAN = scan_posts()
+    except Exception as e:
+        log(f"글 폴더 훑기 오류 {e}")
+    url = f"http://127.0.0.1:{port}/"
+    threading.Thread(target=watch, args=(url, open_url, scan_s, cooldown_s, grace_s, connect_s), daemon=True).start()
     if sys.stdout:  # pythonw(창 없음)에는 stdout 이 없음
         print(f"게시판: http://127.0.0.1:{port}", flush=True)
     try:

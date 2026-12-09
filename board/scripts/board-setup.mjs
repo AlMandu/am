@@ -25,9 +25,9 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PORT = 8770;
-export const KEYS = ['roots', 'hc', 'port', 'launchArgs', 'python', 'labels', 'order', 'ascii'];
+export const KEYS = ['roots', 'hc', 'port', 'launchArgs', 'python', 'labels', 'order', 'ascii', 'autoOpen'];
 // Keys `config import` takes from an old board.json under the same name; `launch` becomes launchArgs.
-const IMPORT_KEYS = ['port', 'roots', 'hc', 'launchArgs', 'labels', 'order', 'ascii', 'python'];
+const IMPORT_KEYS = ['port', 'roots', 'hc', 'launchArgs', 'labels', 'order', 'ascii', 'python', 'autoOpen'];
 // The list of auto/scripts/agent-stage.mjs, in the same order (a test compares them). am-board is installed without
 // am-auto, so it is copied, not imported.
 export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
@@ -150,6 +150,8 @@ export function keyProblem(key, value, { exist = false } = {}) {
       return '';
     case 'order':
       return Array.isArray(value) && value.every((v) => typeof v === 'string') ? '' : 'order 는 글자 배열이어야 함';
+    case 'autoOpen':
+      return typeof value === 'boolean' ? '' : 'autoOpen 은 true 또는 false 여야 함';
     default:
       return `모르는 키 "${key}" (${KEYS.join(', ')})`;
   }
@@ -293,7 +295,7 @@ function writeLocked(file, change, o, skip = []) {
   }
 }
 
-const VALUE_HELP = 'hc·python 은 절대 경로 그대로, 나머지는 JSON — port 8770, roots [{"path":"<절대 폴더>","packages":"AD_Codex_","common":"Board"}], launchArgs ["--permission-mode","acceptEdits"], labels {"이름":"탭"}, order ["탭"], ascii {"탭":"tab"}';
+const VALUE_HELP = 'hc·python 은 절대 경로 그대로, 나머지는 JSON — port 8770, roots [{"path":"<절대 폴더>","packages":"AD_Codex_","common":"Board"}], launchArgs ["--permission-mode","acceptEdits"], labels {"이름":"탭"}, order ["탭"], ascii {"탭":"tab"}, autoOpen false';
 
 /** Parses a `config set` value: hc and python as given, the rest as JSON. { value } or { error }. */
 function parseValue(key, raw) {
@@ -306,6 +308,7 @@ function parseValue(key, raw) {
 }
 
 const PORT_NOTE = 'port 를 바꿨음 — 서버를 끄고(stop) install 을 다시 한 뒤 켜야(start) 반영됨';
+const AUTO_OPEN_NOTE = 'autoOpen 을 바꿨음 — 서버를 끄고(stop) 켜야(start) 반영됨';
 
 function config(args, o) {
   const file = path.join(o.home, 'board.json');
@@ -330,6 +333,7 @@ function config(args, o) {
     if (w.error) return o.err(`${w.error}\n`), 1;
     o.out(`${key} = ${JSON.stringify(v.value)}\n`);
     if (key === 'port') o.out(`${PORT_NOTE}\n`);
+    if (key === 'autoOpen') o.out(`${AUTO_OPEN_NOTE}\n`);
     return 0;
   }
   if (sub === 'unset' && key && raw === undefined) {
@@ -341,6 +345,7 @@ function config(args, o) {
     }, o, [key]);
     if (w.error) return o.err(`${w.error}\n`), 1;
     o.out(`${w.status ?? `${key} 지움`}\n`);
+    if (key === 'autoOpen' && w.status === undefined) o.out(`${AUTO_OPEN_NOTE}\n`);
     return 0;
   }
   if (sub === 'import' && key && (raw === undefined || (raw === '--replace' && !rest.length))) return importConfig(file, key, raw === '--replace', o);
@@ -380,6 +385,7 @@ function importConfig(file, oldFile, replace, o) {
   if (w.status === 'EXISTS') return o.err(`${file} 에 이미 설정이 있음 — 바꾸려면 --replace (옮기는 키만 바뀌고 나머지는 그대로)\n`), 1;
   o.out(`가져옴: ${Object.keys(moved).join(', ') || '(없음)'} → ${file}\n`);
   if ('port' in moved) o.out(`${PORT_NOTE}\n`);
+  if ('autoOpen' in moved) o.out(`${AUTO_OPEN_NOTE}\n`);
   return 0;
 }
 

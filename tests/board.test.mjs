@@ -7,7 +7,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -46,8 +46,20 @@ function freePort() {
   });
 }
 
+// The test runner: server.main with a fake opener that appends each URL to the file named first, and the main options
+// given as JSON second (short waits), so no test opens a real browser.
+const RUNNER = [
+  'import json, sys, server',
+  'def opened(url):',
+  "    with open(sys.argv[1], 'a', encoding='utf-8') as f:",
+  "        f.write(url + '\\n')",
+  'server.main(open_url=opened, **json.loads(sys.argv[2]))',
+].join('\n');
+const MAIN_DEFAULTS = { scan_s: 0.2, heartbeat_s: 1, cooldown_s: 2, grace_s: 0.5 };
+const openedFile = (home) => path.join(path.dirname(home), 'opened.txt');
+
 // One start: write board.json with the port (plus the extra config keys) and wait for the line the server prints once it is bound.
-function startOnce(home, port, waitMs, config = {}, extraEnv = {}) {
+function startOnce(home, port, waitMs, config = {}, extraEnv = {}, mainArgs = MAIN_DEFAULTS) {
   writeFileSync(
     path.join(home, 'board.json'),
     JSON.stringify({ port, roots: [{ path: path.join(path.dirname(home), 'root'), packages: 'AD_Codex_', common: 'Board' }], ...config }),
@@ -55,7 +67,7 @@ function startOnce(home, port, waitMs, config = {}, extraEnv = {}) {
   const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' };
   for (const k of Object.keys(env)) if (k.startsWith('HC_') || k === 'CLAUDE_CODE_SESSION_ID') delete env[k];
   Object.assign(env, withPath(env, extraEnv));
-  const proc = spawn(PY, [path.join(home, 'app', 'server.py')], { cwd: path.join(home, 'app'), env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(PY, ['-c', RUNNER, openedFile(home), JSON.stringify(mainArgs)], { cwd: path.join(home, 'app'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise((resolve) => proc.once('exit', (code) => resolve(code)));
   let out = '';
   let err = '';
@@ -101,17 +113,18 @@ function makeBoard() {
 
 // Copies board/app to <tmp>/board/app with a package holding one post, writes board.json (config: extra keys) and starts
 // the server (env: extra environment; its PATH goes in front). A start that fails (port taken, no answer within waitMs)
-// is retried once on a new port.
-async function startBoard({ config = {}, env = {}, waitMs = 15000 } = {}) {
+// is retried once on a new port. main: options of server.main over MAIN_DEFAULTS; opened() lists the URLs the fake opener got.
+async function startBoard({ config = {}, env = {}, waitMs = 15000, main = {} } = {}) {
   const { base, home, root, posts } = makeBoard();
+  const mainArgs = { ...MAIN_DEFAULTS, ...main };
   const stopProc = async (s) => {
     if (s.proc.exitCode === null) s.proc.kill();
     await s.exited;
   };
-  let s = await startOnce(home, await freePort(), waitMs, config, env);
+  let s = await startOnce(home, await freePort(), waitMs, config, env, mainArgs);
   if (!s.ok) {
     await stopProc(s);
-    s = await startOnce(home, await freePort(), waitMs, config, env);
+    s = await startOnce(home, await freePort(), waitMs, config, env, mainArgs);
   }
   const stop = async () => {
     await stopProc(s);
@@ -122,7 +135,8 @@ async function startBoard({ config = {}, env = {}, waitMs = 15000 } = {}) {
     await stop();
     throw new Error(`the board server did not start twice: ${why}`);
   }
-  return { base, home, root, posts, port: s.port, stop };
+  const opened = () => (existsSync(openedFile(home)) ? readFileSync(openedFile(home), 'utf8').split(/\r?\n/).filter(Boolean) : []);
+  return { base, home, root, posts, port: s.port, stop, opened };
 }
 
 // node:http lets the test set Host, Origin and the Sec-Fetch headers freely.
@@ -152,6 +166,54 @@ const json = (port, p, obj, headers = {}) => {
   const body = Buffer.from(JSON.stringify(obj));
   return request(port, { method: 'POST', path: p, body, headers: { 'Content-Type': 'application/json', 'Content-Length': String(body.length), ...headers } });
 };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Waits until fn() is true, checking every 50 ms; false when ms pass first.
+async function waitUntil(fn, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > end) return false;
+    await sleep(50);
+  }
+  return true;
+}
+
+// Opens /api/events and keeps it open: { status, headers, text(), waitFor(re, ms), ended, close() }.
+function events(port, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/events', headers: { Host: `127.0.0.1:${port}`, ...headers }, agent: false });
+    req.on('response', (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('error', () => {});
+      const ended = new Promise((done) => {
+        res.on('end', done);
+        res.on('close', done);
+      });
+      resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        text: () => text,
+        waitFor: (re, ms = 5000) => waitUntil(() => re.test(text), ms),
+        ended,
+        close: () => {
+          req.destroy();
+          return ended;
+        },
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// A post file the server sees as changed: its size differs with each n (the same mtime and size would not show).
+function writePost(b, id, n = 0) {
+  const post = { id, kind: '결과', time: '2026-12-09 09:00', author: 'AD', session: { hc: '', cwd: '' }, title: `글 ${id}`, summary: `요약${'+'.repeat(n)}`, facts: [], images: [], questions: [] };
+  writeFileSync(path.join(b.posts, `${id}.json`), JSON.stringify(post));
+}
 
 function listFiles(dir) {
   const out = [];
@@ -361,6 +423,164 @@ describe('am-board server', { skip: noPython }, () => {
     for (const f of made) {
       const rel = path.relative(b.base, f).split(PKG).join('');
       assert.match(rel, /^[\x20-\x7e]+$/, rel);
+    }
+  });
+});
+
+// ───────── post folder watch, /api/events and opening the board (each test runs its own server) ─────────
+describe('am-board auto open', { skip: noPython }, () => {
+  const NEW_ID = 'pkg-20261209-0900';
+  const URL_OF = (b) => `http://127.0.0.1:${b.port}/`;
+
+  test('starting opens nothing; a new, changed or deleted post opens the board once per cooldown when no page is open', async () => {
+    const b = await startBoard({ main: { cooldown_s: 3 } });
+    try {
+      await sleep(1000);
+      assert.deepEqual(b.opened(), []);
+      writePost(b, NEW_ID);
+      assert.ok(await waitUntil(() => b.opened().length >= 1), 'the new post opened nothing');
+      assert.deepEqual(b.opened(), [URL_OF(b)]);
+      writePost(b, NEW_ID, 1);
+      await sleep(1500);
+      assert.equal(b.opened().length, 1, 'a change within the cooldown opened again');
+      await sleep(2000);
+      writePost(b, NEW_ID, 2);
+      assert.ok(await waitUntil(() => b.opened().length >= 2), 'a change after the cooldown opened nothing');
+      await sleep(3200);
+      unlinkSync(path.join(b.posts, `${NEW_ID}.json`)); // rmSync of Node 24 crashes on a Hangul path on Windows
+      assert.ok(await waitUntil(() => b.opened().length >= 3), 'deleting the post opened nothing');
+      assert.deepEqual(b.opened(), [URL_OF(b), URL_OF(b), URL_OF(b)]);
+      assert.match(readFileSync(path.join(b.home, 'server.log'), 'utf8'), /자동 열기 http/);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test('an open stream gets "changed" with a data line and pings, and the board is not opened', async () => {
+    const b = await startBoard();
+    let s;
+    try {
+      s = await events(b.port, { 'Sec-Fetch-Site': 'same-origin' });
+      assert.equal(s.status, 200);
+      assert.match(s.headers['content-type'], /^text\/event-stream/);
+      assert.equal(s.headers['cache-control'], 'no-store');
+      await sleep(300);
+      writePost(b, POST_ID, 3);
+      assert.ok(await s.waitFor(/event: changed\ndata: /), s.text());
+      assert.ok(await s.waitFor(/^: ping$/m, 3000), s.text());
+      await sleep(500);
+      assert.deepEqual(b.opened(), []);
+    } finally {
+      await s?.close();
+      await b.stop();
+    }
+  });
+
+  test('/api/events refuses a cross-site request and another Host with a JSON reason', async () => {
+    const b = await startBoard();
+    try {
+      const cross = await request(b.port, { path: '/api/events', headers: { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors' } });
+      assert.equal(cross.status, 403);
+      assert.ok(cross.json?.error, cross.text);
+      const host = await request(b.port, { path: '/api/events', headers: { Host: `evil.example:${b.port}` } });
+      assert.equal(host.status, 403);
+      assert.ok(host.json?.error, host.text);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test('a change right after the last stream closes waits for the grace time, then opens once', async () => {
+    const b = await startBoard({ main: { grace_s: 3 } });
+    try {
+      const s = await events(b.port);
+      await sleep(300);
+      await s.close();
+      await sleep(200);
+      writePost(b, NEW_ID);
+      await sleep(1000);
+      assert.deepEqual(b.opened(), [], 'opened within the grace time');
+      assert.ok(await waitUntil(() => b.opened().length >= 1, 8000), 'nothing opened after the grace time');
+      await sleep(500);
+      assert.deepEqual(b.opened(), [URL_OF(b)]);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test('a file in the answer folder neither opens the board nor tells a stream', async () => {
+    const b = await startBoard();
+    let s;
+    try {
+      const answers = path.join(b.root, PKG, 'Board', 'answer');
+      mkdirSync(answers, { recursive: true });
+      writeFileSync(path.join(answers, `${POST_ID}_answer.md`), '답');
+      await sleep(1500);
+      assert.deepEqual(b.opened(), []);
+      s = await events(b.port);
+      await sleep(300);
+      writeFileSync(path.join(answers, `${POST_ID}_answer_2.md`), '답 둘');
+      await sleep(1500);
+      assert.ok(!s.text().includes('changed'), s.text());
+      assert.deepEqual(b.opened(), []);
+    } finally {
+      await s?.close();
+      await b.stop();
+    }
+  });
+
+  test('a window that never connects pauses opening until a stream attaches; stopping ends open streams and answers new ones with an ending 200 stream', async () => {
+    const b = await startBoard({ main: { connect_s: 1, cooldown_s: 0.5 } });
+    try {
+      writePost(b, NEW_ID);
+      assert.ok(await waitUntil(() => b.opened().length >= 1), 'the first change opened nothing');
+      await sleep(2000);
+      writePost(b, NEW_ID, 1);
+      await sleep(1500);
+      assert.equal(b.opened().length, 1, 'opened again while paused');
+      assert.match(readFileSync(path.join(b.home, 'server.log'), 'utf8'), /자동 열기 멈춤/);
+      const s = await events(b.port);
+      await sleep(300);
+      await s.close();
+      await sleep(900);
+      writePost(b, NEW_ID, 2);
+      assert.ok(await waitUntil(() => b.opened().length >= 2), 'a stream attached but opening stayed paused');
+      const open = await events(b.port);
+      await sleep(300);
+      const stop = await json(b.port, '/api/stop', {}, SAME(b.port));
+      assert.equal(stop.status, 200, stop.text);
+      const closed = await Promise.race([open.ended.then(() => true), sleep(3000).then(() => false)]);
+      assert.ok(closed, 'the open stream did not end after stop');
+      let late = null;
+      try {
+        late = await events(b.port);
+      } catch {}
+      if (late) {
+        assert.equal(late.status, 200);
+        assert.match(late.headers['content-type'], /^text\/event-stream/);
+        const ended = await Promise.race([late.ended.then(() => true), sleep(3000).then(() => false)]);
+        assert.ok(ended, 'a stream opened while stopping did not end');
+      }
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test('with autoOpen false nothing is opened, but an open stream still gets "changed"', async () => {
+    const b = await startBoard({ config: { autoOpen: false } });
+    let s;
+    try {
+      writePost(b, NEW_ID);
+      await sleep(1500);
+      assert.deepEqual(b.opened(), []);
+      s = await events(b.port);
+      await sleep(300);
+      writePost(b, NEW_ID, 1);
+      assert.ok(await s.waitFor(/event: changed/), s.text());
+      assert.deepEqual(b.opened(), []);
+    } finally {
+      await s?.close();
+      await b.stop();
     }
   });
 });
@@ -1114,6 +1334,38 @@ describe('am-board setup script without Python', () => {
     }
   });
 
+  test('autoOpen takes only true or false, and set, unset and import of it say the server must be stopped and started', async () => {
+    const s = makeSetup();
+    const NOTE = 'autoOpen 을 바꿨음 — 서버를 끄고(stop) 켜야(start) 반영됨';
+    try {
+      const set = await s.run(['config', 'set', 'autoOpen', 'false']);
+      assert.equal(set.code, 0, set.err);
+      assert.equal(readJson(s.cfgFile).autoOpen, false);
+      assert.ok(set.out.includes(NOTE), set.out);
+      for (const v of ['"yes"', '1']) {
+        const bad = await s.run(['config', 'set', 'autoOpen', v]);
+        assert.equal(bad.code, 1, v);
+        assert.match(bad.err, /true 또는 false/, v);
+      }
+      assert.equal(readJson(s.cfgFile).autoOpen, false);
+      const unset = await s.run(['config', 'unset', 'autoOpen']);
+      assert.equal(unset.code, 0, unset.err);
+      assert.ok(!('autoOpen' in readJson(s.cfgFile)));
+      assert.ok(unset.out.includes(NOTE), unset.out);
+      const none = await s.run(['config', 'unset', 'autoOpen']);
+      assert.equal(none.code, 0, none.err);
+      assert.ok(!none.out.includes(NOTE), none.out);
+      const oldFile = path.join(s.base, 'old-board.json');
+      writeFileSync(oldFile, JSON.stringify({ roots: [{ path: s.root }], autoOpen: false }));
+      const imported = await s.run(['config', 'import', oldFile, '--replace']);
+      assert.equal(imported.code, 0, imported.err);
+      assert.equal(readJson(s.cfgFile).autoOpen, false);
+      assert.ok(imported.out.includes(NOTE), imported.out);
+    } finally {
+      s.remove();
+    }
+  });
+
   test('config set roots takes a common folder name of ASCII letters, digits, . _ - only, with a letter or digit', async () => {
     const s = makeSetup();
     try {
@@ -1313,6 +1565,8 @@ describe('am-board setup script with a real server', { skip: noPython }, () => {
       port = await freePort();
       assert.equal((await run(['config', 'set', 'roots', JSON.stringify([{ path: s.root }])])).code, 0);
       assert.equal((await run(['config', 'set', 'port', String(port)])).code, 0);
+      // the real server would open the PC's browser on a post change; this test writes no post and turns it off anyway
+      assert.equal((await run(['config', 'set', 'autoOpen', 'false'])).code, 0);
       const inst = await run(['install']);
       assert.equal(inst.code, 0, inst.err);
       const st = await run(['start']);
@@ -1333,6 +1587,7 @@ describe('am-board setup script with a real server', { skip: noPython }, () => {
       assert.equal(stop.code, 0, stop.err);
       assert.ok(!existsSync(pidFile));
       await assert.rejects(request(port, { path: '/api/info' }));
+      assert.ok(!readFileSync(path.join(s.home, 'server.log'), 'utf8').includes('자동 열기'));
     } finally {
       // a server the stop missed is ended here so no pythonw stays behind
       if (existsSync(pidFile)) {
