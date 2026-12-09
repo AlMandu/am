@@ -2,7 +2,8 @@
 // am-board setup: copies the board program to a fixed folder per PC, checks and writes its settings, and starts, stops and
 // links the server. Node only, no dependencies; the board itself runs on Python.
 // Folder: <board> = <CLAUDE_CONFIG_DIR or ~/.claude>/am/board, holding app/ (the copy), board.json (the settings),
-// server.pid, server.log, sessions/ and locks/. Only app/ is replaced on install.
+// server.pid, server.log, sessions/ and locks/. Only app/ is replaced on install. When board.json has no roots, install
+// then makes <home>/am-board (the `defaultRoot` option) and writes it as roots; roots already set are never changed.
 // board.json keys (keys starting with `_` are notes, kept as they are; a leading BOM is allowed, it is written without one):
 //   roots      [{ path: <absolute folder>, packages?: <prefix>, common?: <folder name> }, ...] (at least one)
 //   hc         <absolute file>            python  <absolute file>
@@ -52,6 +53,9 @@ const newToken = () => `${process.pid}-${Math.random().toString(36).slice(2)}`;
 
 /** <board> for this environment. */
 export const boardHome = (env) => path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'am', 'board');
+
+/** The board folder install writes as roots when there are none: <home>/am-board. */
+export const defaultRootOf = () => path.join(os.homedir(), 'am-board');
 
 /** A copy of env without PARENT_SESSION_VARS and HC_TERMINAL_ID. */
 export function serverEnv(env) {
@@ -558,10 +562,31 @@ async function install(o) {
     removeSwapFolders(o.home, o);
     o.out(`설치함: ${app} (버전 ${version ?? '모름'}, 포트 ${port})\n`);
     o.out('앱 폴더 안의 파일은 install 때마다 새로 바뀜 (설정·기록·sessions·locks 는 그 옆이라 그대로)\n');
-    if (!cfg.exists || !cfg.data.roots) o.out('설정에 roots 가 없음 — config set roots \'[{"path":"<저장소 폴더>"}]\' 로 정한 뒤 start\n');
+    const root = writeDefaultRoot(cfgFile, o);
     for (const line of oldRegistrations(o.home, o)) o.out(`${line}\n`);
-    return 0;
+    return root;
   });
+}
+
+/** End of install: only when board.json has no roots, makes the default folder and writes it as roots; other keys and roots already set stay. The exit code. */
+function writeDefaultRoot(file, o) {
+  const dir = o.defaultRoot;
+  const p = keyProblem('roots', [{ path: dir }]);
+  if (p) return o.err(`기본 게시판 폴더를 적지 못함 (${p}) — config set roots 로 정한 뒤 start\n`), 1;
+  const w = writeLocked(file, (data) => {
+    if (data.roots) return 'KEPT';
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return `MKDIR ${oneLine(e && e.message)}`;
+    }
+    return { ...data, roots: [{ path: dir }] };
+  }, o);
+  if (w.status === 'KEPT') return 0;
+  const why = w.error ?? (w.status ? `${dir} 를 만들지 못함 (${w.status.slice('MKDIR '.length)})` : '');
+  if (why) return o.err(`기본 게시판 폴더를 적지 못함, 앱은 설치됨: ${why} — config set roots 로 정한 뒤 start\n`), 1;
+  o.out(`기본 게시판 폴더: ${dir} (바꾸려면 config set roots)\n`);
+  return 0;
 }
 
 /** The python to run: the settings' or PATH's real one. Windows takes pythonw.exe beside it when `windowed`. */
@@ -662,8 +687,8 @@ async function status(o) {
   const file = path.join(o.home, 'board.json');
   const cfg = readConfig(file);
   if (cfg.error) o.out(`설정: 오류 ${cfg.error}\n`);
-  else if (!cfg.exists) o.out(`설정: 없음 (${file}) — config set roots\n`);
-  else o.out(`설정: ${file}${cfg.data.roots ? '' : ' (roots 없음)'}\n`);
+  else if (!cfg.exists) o.out(`설정: 없음 (${file}) — install 하면 기본 폴더 ${o.defaultRoot} 를 씀\n`);
+  else o.out(`설정: ${file}${cfg.data.roots ? '' : ` (roots 없음 — install 하면 기본 폴더 ${o.defaultRoot} 를 씀)`}\n`);
   for (const s of await probeAll(o.home, cfg.data ?? {}, o)) o.out(`서버: ${describe(s)}\n`);
   return 0;
 }
@@ -685,7 +710,7 @@ function link(o, on) {
 }
 
 const USAGE = `사용법: node board-setup.mjs <명령>
-  install                                   앱을 <board>/app 에 복사 (서버가 꺼져 있을 때)
+  install                                   앱을 <board>/app 에 복사 (서버가 꺼져 있을 때), roots 가 없으면 기본 폴더를 만들어 적음
   config show | set <키> <값> | unset <키> | import <옛 board.json> [--replace]
   start | stop | status | link | unlink     (link/unlink 는 Windows 전용)
 config 키: ${KEYS.join(', ')}
@@ -708,7 +733,7 @@ const defaultRunPython = (exe, args, { env }) => {
 
 /**
  * CLI entry: resolves to the exit code. Every wait, path and command is an option so tests need no environment variable:
- * env, out, err, appSource, pluginJson, startupDir, regQuery, findPython, rename, spawnDetached, runPython, platform,
+ * env, defaultRoot, out, err, appSource, pluginJson, startupDir, regQuery, findPython, rename, spawnDetached, runPython, platform,
  * lock ({ waitMs, staleMs }), probeMs, startWaitMs, stopWaitMs, pollMs.
  */
 export async function main(args, opts = {}) {
@@ -718,6 +743,7 @@ export async function main(args, opts = {}) {
     env,
     platform,
     home: boardHome(env),
+    defaultRoot: opts.defaultRoot ?? defaultRootOf(),
     out: opts.out ?? ((s) => process.stdout.write(s)),
     err: opts.err ?? ((s) => process.stderr.write(s)),
     appSource: opts.appSource ?? path.join(HERE, '..', 'app'),

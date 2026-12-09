@@ -7,7 +7,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -663,11 +663,14 @@ function makeSetup() {
   const home = path.join(cfgDir, 'am', 'board');
   const env = { CLAUDE_CONFIG_DIR: cfgDir };
   const calls = { spawn: [] };
+  // install writes this folder as roots when there are none, so no test makes am-board in the real home
+  const defaultRoot = path.join(base, 'default-root');
   const run = async (args, extra = {}) => {
     let out = '';
     let err = '';
     const code = await setup(args, {
       env,
+      defaultRoot,
       out: (s) => (out += s),
       err: (s) => (err += s),
       appSource: src,
@@ -682,7 +685,7 @@ function makeSetup() {
     return { code, out, err };
   };
   const remove = () => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  return { base, cfgDir, root, src, home, app: path.join(home, 'app'), env, run, calls, remove, cfgFile: path.join(home, 'board.json') };
+  return { base, cfgDir, root, src, home, app: path.join(home, 'app'), env, run, calls, remove, defaultRoot, cfgFile: path.join(home, 'board.json') };
 }
 
 const swapLeft = (home) => readdirSync(home).filter((n) => /^app\.(old|new)-/.test(n));
@@ -754,16 +757,72 @@ describe('am-board setup script without Python', () => {
     }
   });
 
-  test('install without settings says to set roots, and a config folder that does not exist is not made', async () => {
+  test('install without settings makes the default folder and writes it as roots, a second install keeps it, and status names the default first', async () => {
     const s = makeSetup();
     try {
+      const st = await s.run(['status']);
+      assert.ok(st.out.includes(`install 하면 기본 폴더 ${s.defaultRoot}`), st.out);
       const r = await s.run(['install']);
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /roots/);
+      assert.ok(r.out.includes(`기본 게시판 폴더: ${s.defaultRoot}`), r.out);
+      assert.ok(statSync(s.defaultRoot).isDirectory());
+      assert.deepEqual(readJson(s.cfgFile), { roots: [{ path: s.defaultRoot }] });
+      const before = readFileSync(s.cfgFile, 'utf8');
+      const again = await s.run(['install']);
+      assert.equal(again.code, 0, again.err);
+      assert.ok(!again.out.includes('기본 게시판 폴더'), again.out);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+      // settings without roots get the default, and their other keys stay
+      writeFileSync(s.cfgFile, JSON.stringify({ _note: '메모', port: 9123 }));
+      const st2 = await s.run(['status']);
+      assert.match(st2.out, /roots 없음 — install 하면 기본 폴더/);
+      assert.equal((await s.run(['install'])).code, 0);
+      assert.deepEqual(readJson(s.cfgFile), { _note: '메모', port: 9123, roots: [{ path: s.defaultRoot }] });
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install keeps roots already set with the other keys and makes no default folder', async () => {
+    const s = makeSetup();
+    try {
+      assert.equal((await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root, packages: 'AD_Codex_' }])])).code, 0);
+      assert.equal((await s.run(['config', 'set', 'labels', '{"시험":"시험탭"}'])).code, 0);
+      const before = readFileSync(s.cfgFile, 'utf8');
+      const r = await s.run(['install']);
+      assert.equal(r.code, 0, r.err);
+      assert.ok(!r.out.includes('기본 게시판 폴더'), r.out);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+      assert.ok(!existsSync(s.defaultRoot));
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a default folder that cannot be made leaves the app installed, writes no roots and exits 1', async () => {
+    const s = makeSetup();
+    try {
+      // a file where the default folder's parent should be
+      const blocker = path.join(s.base, 'blocker');
+      writeFileSync(blocker, 'x');
+      const r = await s.run(['install'], { defaultRoot: path.join(blocker, 'am-board') });
+      assert.equal(r.code, 1);
+      assert.match(r.err, /앱은 설치됨/);
+      assert.ok(existsSync(path.join(s.app, 'server.py')));
+      assert.ok(!existsSync(s.cfgFile));
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a config folder that does not exist is not made by install or config set', async () => {
+    const s = makeSetup();
+    try {
       rmSync(s.cfgDir, { recursive: true, force: true });
       const none = await s.run(['install']);
       assert.equal(none.code, 1);
       assert.ok(!existsSync(s.cfgDir));
+      assert.ok(!existsSync(s.defaultRoot));
       const set = await s.run(['config', 'set', 'port', '9000']);
       assert.equal(set.code, 1);
       assert.ok(!existsSync(s.cfgDir));
