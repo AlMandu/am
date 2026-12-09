@@ -168,7 +168,7 @@ def request_line(pkg, post, ans_file):
     pid = post["id"]
     tool = (B.HERE / "board_post.py").as_posix()
     ans = Path(ans_file).resolve().as_posix()
-    pf = (pkg.posts / f"{pid}.json").resolve().as_posix()
+    pf = B.post_file(pkg, pid).resolve().as_posix()
     return (f"Board answer for post {pid}: read the answer file {ans} and the post file {pf} and continue the work, "
             f"run python {tool} read {pid} after reading, and before you end your turn run python {tool} list "
             f"and handle any unread answer.")
@@ -273,7 +273,7 @@ def stop_idle(claude, row, stop_s, poll_s, steps):
 
 def deliver(pkg, post, ans_file, *, confirm_s=15, poll_s=1.5, watch_s=8, stop_s=10):
     steps = []
-    post_file = pkg.posts / f"{post['id']}.json"
+    post_file = B.post_file(pkg, post["id"])   # 옛 폴더의 글이면 그 자리 (기록 키가 글 자리를 따름)
     hc_on = bool(B.CFG.get("hc")) and Path(B.CFG["hc"]).is_file()
 
     # 1) hc 터미널
@@ -333,7 +333,7 @@ def deliver(pkg, post, ans_file, *, confirm_s=15, poll_s=1.5, watch_s=8, stop_s=
 
 def hc_message(pkg, post, ans_file):
     rel_ans = B.rel(pkg.root, ans_file)
-    rel_post = B.rel(pkg.root, pkg.posts / (post["id"] + ".json"))
+    rel_post = B.rel(pkg.root, B.post_file(pkg, post["id"]))
     return clean(f"[게시판 답] {post.get('title', '')} — 오너 답이 왔습니다. "
                  f"답 파일 {pkg.root.as_posix()}/{rel_ans} 과 글 파일 {rel_post} 을 읽고 이어서 진행하세요. "
                  f"읽은 뒤 python {B.HERE.as_posix()}/board_post.py read {post['id']}")

@@ -91,7 +91,7 @@ function makeBoard() {
   const base = mkdtempSync(path.join(os.tmpdir(), 'am-board-'));
   const home = path.join(base, 'board');
   cpSync(APP, path.join(home, 'app'), { recursive: true, filter: (src) => path.basename(src) !== '__pycache__' });
-  const posts = path.join(base, 'root', PKG, '피드백', 'Board', '글');
+  const posts = path.join(base, 'root', PKG, 'Board', 'post');
   mkdirSync(posts, { recursive: true });
   mkdirSync(path.join(base, 'root', 'Board'), { recursive: true });
   const post = { id: POST_ID, kind: '질문', time: '2026-12-08 12:00', author: 'AD', session: { hc: '', cwd: '' }, title: '시험 글', summary: '요약', facts: [], images: [], questions: [] };
@@ -285,15 +285,15 @@ describe('am-board server', { skip: noPython }, () => {
     const md = readFileSync(path.join(b.root, r.json.saved), 'utf8');
     const saved = [...md.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
     assert.equal(saved.length, names.length, md);
-    const answers = path.join(b.root, PKG, '피드백', 'Board', '답');
-    const attDir = path.join(answers, `${POST_ID}_첨부`);
+    const answers = path.join(b.root, PKG, 'Board', 'answer');
+    const attDir = path.join(answers, `${POST_ID}_attachments`);
     for (const rel of saved) {
       const f = path.resolve(b.root, rel);
       assert.equal(path.dirname(f), attDir, rel);
       assert.ok(existsSync(f), rel);
     }
-    assert.deepEqual(saved.map((rel) => path.basename(rel)), ['첨부.png', 'b.png', '_CON.png', 'same.png', 'SAME_2.png', 'e.png']);
-    assert.deepEqual(readdirSync(attDir).sort(), ['_CON.png', 'b.png', 'e.png', 'same.png', 'SAME_2.png', '첨부.png'].sort());
+    assert.deepEqual(saved.map((rel) => path.basename(rel)), ['attachment.png', 'b.png', '_CON.png', 'same.png', 'SAME_2.png', 'e.png']);
+    assert.deepEqual(readdirSync(attDir).sort(), ['_CON.png', 'b.png', 'e.png', 'same.png', 'SAME_2.png', 'attachment.png'].sort());
   });
 
   test('files outside a root, a reveal outside it and a post id that is a path are refused and write nothing', async () => {
@@ -303,17 +303,65 @@ describe('am-board server', { skip: noPython }, () => {
       assert.ok([403, 404].includes(r.status), `${p}: ${r.status}`);
       assert.ok(!r.text.includes('"port"'), p);
     }
-    const inside = await request(b.port, { path: `/files/0/${encodeURI(`${PKG}/피드백/Board/글/${POST_ID}.json`)}` });
+    const inside = await request(b.port, { path: `/files/0/${encodeURI(`${PKG}/Board/post/${POST_ID}.json`)}` });
     assert.equal(inside.status, 200);
     const reveal = await json(b.port, '/api/reveal', { root: 0, path: '../board/board.json' }, { Origin: `http://127.0.0.1:${b.port}` });
     assert.ok([403, 404].includes(reveal.status), String(reveal.status));
-    for (const id of ['../x', '..\\x', `../${PKG}/피드백/Board/글/${POST_ID}`]) {
+    for (const id of ['../x', '..\\x', `../${PKG}/Board/post/${POST_ID}`]) {
       const r = await json(b.port, '/api/answer', { id, text: 'x', attachments: [{ name: 'a.png', data: 'eA==' }] });
       assert.ok(r.status >= 400, `${id}: ${r.status}`);
       assert.ok(r.json.error, id);
     }
     const afterFiles = listFiles(b.base).filter((f) => path.basename(f) !== 'server.log').sort();
     assert.deepEqual(afterFiles, before);
+  });
+
+  test('a post in the old Korean folders shows with its old answer, and a new answer goes to the new folder naming the old post file', async () => {
+    const oldId = 'old-20261101-0900';
+    const oldDir = path.join(b.root, PKG, '피드백', 'Board');
+    mkdirSync(path.join(oldDir, '글'), { recursive: true });
+    mkdirSync(path.join(oldDir, '답'), { recursive: true });
+    writeFileSync(path.join(oldDir, '글', `${oldId}.json`), JSON.stringify({ id: oldId, kind: '질문', time: '2026-11-01 09:00', author: 'AD', session: { hc: '', cwd: '' }, title: '옛 글', summary: '요약', facts: [], images: [], questions: [] }));
+    const oldAnswer = path.join(oldDir, '답', `${oldId}_답.md`);
+    const oldText = `# 게시판 답 — 옛 글\n\n- 글번호: ${oldId}\n- 답한 시각: 2026-11-01 10:00 오너\n- 보낸 곳: 완료 · t1 (글 쓴 세션)\n- 읽음:\n\n## 답\n\n옛 답\n`;
+    writeFileSync(oldAnswer, oldText);
+    const shown = await request(b.port, { path: '/api/posts', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(shown.status, 200, shown.text);
+    const before = shown.json.posts.find((p) => p.id === oldId);
+    assert.ok(before, shown.text);
+    assert.equal(before.answers.length, 1);
+    const r = await json(b.port, '/api/answer', { id: oldId, text: '새 답' }, SAME(b.port));
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.saved, `${PKG}/Board/answer/${oldId}_answer_2.md`);
+    assert.equal(header(b, r, '글'), `${PKG}/피드백/Board/글/${oldId}.json`);
+    assert.equal(readFileSync(oldAnswer, 'utf8'), oldText);
+    const later = await request(b.port, { path: '/api/posts', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(later.json.posts.find((p) => p.id === oldId).answers.length, 2);
+  });
+
+  test('Korean attachment names are saved under ASCII names, and every new file path past the package name is ASCII', async () => {
+    const id = 'pkg-20261208-1300';
+    addPost(b, id);
+    const before = new Set(listFiles(b.base));
+    const data = Buffer.from('x').toString('base64');
+    const r = await json(
+      b.port,
+      '/api/answer',
+      { id, text: '답', attachments: ['스샷.png', '첨부_공통_x_메모_01.png'].map((name) => ({ slot: 'memo', name, data })) },
+      SAME(b.port),
+    );
+    assert.equal(r.status, 200, r.text);
+    const md = readFileSync(path.join(b.root, r.json.saved), 'utf8');
+    const saved = [...md.matchAll(/`([^`]+)`/g)].map((m) => path.basename(m[1]));
+    assert.equal(saved.length, 2, md);
+    assert.equal(saved[0], 'attachment.png');
+    assert.match(saved[1], /^[0-9A-Za-z._-]+$/);
+    const made = listFiles(b.base).filter((f) => !before.has(f));
+    assert.ok(made.length >= 3, made.join('\n'));
+    for (const f of made) {
+      const rel = path.relative(b.base, f).split(PKG).join('');
+      assert.match(rel, /^[\x20-\x7e]+$/, rel);
+    }
   });
 });
 
@@ -409,8 +457,8 @@ const rid = () => `req-${Date.now().toString(36)}-${++ridN}`;
 const send = (b, id, request = rid()) => json(b.port, '/api/answer', { id, text: '답', request }, SAME(b.port));
 const header = (b, r, key) => (readFileSync(path.join(b.root, r.json.saved), 'utf8').match(new RegExp(`^- ${key}: ?(.*)$`, 'm')) ?? [])[1];
 const answersOf = (b, id) => {
-  const d = path.join(b.root, PKG, '피드백', 'Board', '답');
-  return existsSync(d) ? readdirSync(d).filter((f) => f.startsWith(`${id}_답`)) : [];
+  const d = path.join(b.root, PKG, 'Board', 'answer');
+  return existsSync(d) ? readdirSync(d).filter((f) => f.startsWith(`${id}_answer`)) : [];
 };
 const real = (p) => {
   const r = realpathSync.native(p);
@@ -612,19 +660,46 @@ describe('am-board writing tool', { skip: noPython }, () => {
       const post = JSON.parse(readFileSync(path.join(bd.posts, file), 'utf8'));
       assert.equal(post.session.claude, UUID_A);
       const id = post.id;
-      const answers = path.join(bd.root, PKG, '피드백', 'Board', '답');
+      const answers = path.join(bd.root, PKG, 'Board', 'answer');
       mkdirSync(answers, { recursive: true });
-      writeFileSync(path.join(answers, `${id}_답.md`), `# 게시판 답\n\n- 글번호: ${id}\n- 보낸 곳: (보내는 중)\n- 읽음:\n\n## 답\n\n- 읽음: 본문의 같은 글자\n`);
+      writeFileSync(path.join(answers, `${id}_answer.md`), `# 게시판 답\n\n- 글번호: ${id}\n- 보낸 곳: (보내는 중)\n- 읽음:\n\n## 답\n\n- 읽음: 본문의 같은 글자\n`);
       const before = listFiles(bd.base).sort();
       const read = spawnSync(PY, [tool, 'read', id], { cwd: bd.base, env, encoding: 'utf8' });
       assert.equal(read.status, 0, read.stderr);
-      const md = readFileSync(path.join(answers, `${id}_답.md`), 'utf8');
+      const md = readFileSync(path.join(answers, `${id}_answer.md`), 'utf8');
       assert.match(md, /^- 읽음: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/m);
       assert.match(md, /^- 읽음: 본문의 같은 글자$/m);
       const locks = path.join(bd.home, 'locks');
       const left = listFiles(bd.base).filter((f) => path.dirname(f) !== locks).sort();
       assert.deepEqual(left, before);
       assert.ok(existsSync(locks));
+    } finally {
+      rmSync(bd.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
+  test('list shows an unread answer in the old Korean folders, and read marks it in place without making the new folder', () => {
+    const bd = makeBoard();
+    try {
+      writeFileSync(path.join(bd.home, 'board.json'), JSON.stringify({ port: 8770, roots: [{ path: bd.root, packages: 'AD_Codex_', common: 'Board' }], ascii: { 시험: 'test' } }));
+      const id = 'old-20261101-0900';
+      const oldDir = path.join(bd.root, PKG, '피드백', 'Board');
+      mkdirSync(path.join(oldDir, '글'), { recursive: true });
+      mkdirSync(path.join(oldDir, '답'), { recursive: true });
+      writeFileSync(path.join(oldDir, '글', `${id}.json`), JSON.stringify({ id, kind: '질문', time: '2026-11-01 09:00', author: 'AD', session: { hc: '', cwd: '' }, title: '옛 글', summary: '요약', facts: [], images: [], questions: [] }));
+      const oldAnswer = path.join(oldDir, '답', `${id}_답.md`);
+      writeFileSync(oldAnswer, `# 게시판 답\n\n- 글번호: ${id}\n- 보낸 곳: 완료\n- 읽음:\n\n## 답\n\n옛 답\n`);
+      const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' };
+      delete env.HC_TERMINAL_ID;
+      const tool = path.join(bd.home, 'app', 'board_post.py');
+      const list = spawnSync(PY, [tool, 'list', '--pkg', '시험'], { cwd: bd.base, env, encoding: 'utf8' });
+      assert.equal(list.status, 0, list.stderr);
+      assert.match(list.stdout, /\[안 읽은 답\] .*old-20261101-0900/);
+      assert.ok(list.stdout.includes(`${id}_답.md`), list.stdout);
+      const read = spawnSync(PY, [tool, 'read', id], { cwd: bd.base, env, encoding: 'utf8' });
+      assert.equal(read.status, 0, read.stderr);
+      assert.match(readFileSync(oldAnswer, 'utf8'), /^- 읽음: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/m);
+      assert.ok(!existsSync(path.join(bd.root, PKG, 'Board', 'answer')));
     } finally {
       rmSync(bd.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }

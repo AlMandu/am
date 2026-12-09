@@ -171,7 +171,7 @@
 <div id="zoom"><img alt=""><div></div></div>
 
 <script>
-/* ───────── 글 (서버 /api/posts — 각 패키지 피드백/Board/글/*.json) ───────── */
+/* ───────── 글 (서버 /api/posts — 각 패키지 Board/post/*.json, 옛 피드백/Board/글 도 읽음) ───────── */
 let POSTS = [], PKGS = [], SESSIONS = [], LOADED = false;
 const fileUrl = (p, path) => `/files/${p._root || 0}/${String(path).split('/').map(encodeURIComponent).join('/')}`;
 function normPost(p) {
@@ -232,7 +232,7 @@ const st = id => (ST[id] = ST[id] || { done:false, read:false, ans:{} });
 const status = p => !p.questions.length ? '참고' : (p.answers.length ? '완료' : '대기');
 const stLabel = (p, s) => s === '대기' ? '답변 대기' : s === '참고' ? '참고' : (p.answers.at(-1).read ? '답변 읽음' : '답변 보냄');
 
-/* ───────── 첨부 이미지 — 글쓰기 칸마다 (지금은 이 브라우저 IndexedDB, 서버 연결 후에는 피드백 폴더로) ───────── */
+/* ───────── 첨부 이미지 — 글쓰기 칸마다 (지금은 이 브라우저 IndexedDB, 서버로 보내면 Board/answer 폴더로) ───────── */
 const ATT = {};               // post id → [{key, slot, name, type, blob, url}]
 let DB = null, lastSlot = null;
 function idb() { return DB ? Promise.resolve(DB) : new Promise((ok, no) => {
@@ -250,7 +250,7 @@ async function attAdd(p, slot, blob) {
   const list = ATT[p.id] = ATT[p.id] || [];
   const n = String(list.filter(a => a.slot === slot).reduce((m, a) => Math.max(m, a.n || 0), 0) + 1).padStart(2, '0');
   const ext = ({ 'image/jpeg':'jpg', 'image/gif':'gif', 'image/webp':'webp' })[blob.type] || 'png';
-  const rec = { key:`${p.id}|${slot}|${n}|${Date.now()}`, post:p.id, slot, n:+n, name:`첨부_${p.pkg}_${p.id}_${slotLabel(slot)}_${n}.${ext}`, type:blob.type || 'image/png', blob, time:Date.now() };
+  const rec = { key:`${p.id}|${slot}|${n}|${Date.now()}`, post:p.id, slot, n:+n, name:`attachment_${p.id}_${slot === 'memo' ? 'memo' : slot.toUpperCase()}_${n}.${ext}`, type:blob.type || 'image/png', blob, time:Date.now() };
   list.push({ ...rec, url:URL.createObjectURL(blob) });   // 화면에는 바로 보이고, 저장은 뒤에서
   idb().then(db => { const t = db.transaction('att', 'readwrite'); t.objectStore('att').put(rec); t.onerror = () => toast('브라우저 저장 실패 — 새로고침하면 사라짐'); })
        .catch(() => toast('브라우저 저장 실패 — 새로고침하면 사라짐'));
@@ -279,6 +279,12 @@ async function copyImage(src, blob) {
     const png = blob && blob.type === 'image/png' ? blob : await toPngBlob(src);
     await navigator.clipboard.write([new ClipboardItem({ 'image/png':png })]); toast('이미지 복사됨 — Ctrl+V 로 붙여넣기');
   } catch (e) { toast('복사 막힘 — 오른쪽 클릭 → 이미지 복사, 또는 끌어다 놓기'); }
+}
+// 내려받는 첨부 이름 — 서버와 같은 규칙 (이 브라우저에 남은 옛 한글 이름 대비)
+function asciiName(raw) {
+  const name = String(raw || '').split(/[\\/]/).pop().replace(/[^0-9A-Za-z._-]+/g, '_').replace(/[. ]+$/, '');
+  const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+  return /[0-9A-Za-z]/.test(stem) ? name : 'attachment' + (ext || '.png');
 }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
 
@@ -362,8 +368,8 @@ function openPost(id) {
   v.querySelectorAll('input:not([type=file]),textarea[name]').forEach(x => x.addEventListener('input', () => {
     if (SENT[p.id] && SENT[p.id].cls !== 'busy') { delete SENT[p.id]; setSendBtn(p); } }));
   $('#tgl').onclick = () => { showOut = !showOut; $('#out').hidden = !showOut; $('#tgl').textContent = showOut ? '답변 숨기기' : '답변 보기'; };
-  $('#sv').onclick = () => { download(new Blob([$('#out').value], { type:'text/plain;charset=utf-8' }), `답_${p.pkg}_${p.id}.txt`); toast('다운로드 폴더에 저장'); };
-  $('#sva').onclick = () => { const l = ATT[p.id] || []; if (!l.length) { toast('첨부 이미지 없음'); return; } l.forEach(a => download(a.blob, a.name)); toast(`${l.length}장 다운로드 폴더에 저장`); };
+  $('#sv').onclick = () => { download(new Blob([$('#out').value], { type:'text/plain;charset=utf-8' }), `answer_${p.id}.txt`); toast('다운로드 폴더에 저장'); };
+  $('#sva').onclick = () => { const l = ATT[p.id] || []; if (!l.length) { toast('첨부 이미지 없음'); return; } l.forEach(a => download(a.blob, asciiName(a.name))); toast(`${l.length}장 다운로드 폴더에 저장`); };
   lastSlot = null;
   v.querySelectorAll('.compose').forEach(c => {
     const slot = c.dataset.slot, ta = c.querySelector('textarea'), fi = c.querySelector('input[type=file]');

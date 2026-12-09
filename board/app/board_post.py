@@ -94,7 +94,8 @@ def cmd_new(args, check_only=False):
     base = f"{pkg.ascii}-{B.now('%Y%m%d-%H%M')}"
     pkg.posts.mkdir(parents=True, exist_ok=True)
     pid, n = base, 2
-    while (pkg.posts / f"{pid}.json").exists():
+    # 새 글은 새 폴더에만 쓰되, 글번호는 옛 글 폴더와도 겹치지 않게
+    while any((d / f"{pid}.json").exists() for d in pkg.post_dirs):
         pid, n = f"{base}-{n}", n + 1
     post = {"id": pid, "kind": d["kind"], "time": B.now(), "author": d.get("author", "AD"),
             "session": {"hc": args.session or os.environ.get("HC_TERMINAL_ID", ""),
@@ -112,9 +113,7 @@ def cmd_list(args):
     pkgs = B.packages() if args.all else [which_pkg(args)]
     found = 0
     for p in pkgs:
-        if not p.posts.is_dir():
-            continue
-        for f in sorted(p.posts.glob("*.json")):
+        for f in B.post_files(p):
             d = json.loads(f.read_text(encoding="utf-8"))
             for a in B.answer_infos(p, d["id"]):
                 if not a["read"]:

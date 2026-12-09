@@ -1,7 +1,9 @@
 """게시판 공용 — 설정, 패키지 찾기, 글·답 파일 읽기, hc(Herdr) 호출.
 
-글  : <패키지>/피드백/Board/글/<글번호>.json   (공통 글: <루트>/Board/글/)
-답  : <패키지>/피드백/Board/답/<글번호>_답.md  (+ <글번호>_첨부/)
+글  : <패키지>/Board/post/<글번호>.json        (공통 글: <루트>/<common>/post/)
+답  : <패키지>/Board/answer/<글번호>_answer.md (+ <글번호>_attachments/; 둘째부터 _answer_<n>.md, <글번호>_<n>_attachments/)
+옛 폴더 <패키지>/피드백/Board/글, 답 (공통은 <루트>/<common>/글, 답) 은 읽기만 한다 — 그 글·답도 보이고 답할 수 있지만
+새 글·답은 늘 새 폴더에 쓴다.
 """
 import contextlib
 import datetime
@@ -23,6 +25,9 @@ HERE = Path(__file__).resolve().parent
 HOME = HERE.parent                       # 설정·기록 폴더 (<board>, 앱 폴더의 부모)
 CFG = json.loads((HOME / "board.json").read_text(encoding="utf-8"))
 COMMON = "공통"
+# 옛 글·답 폴더 이름 — 읽기만 하고 새로 만들거나 쓰지 않는다
+OLD_POSTS = "글"
+OLD_ANSWERS = "답"
 
 
 def now(fmt="%Y-%m-%d %H:%M"):
@@ -87,7 +92,7 @@ def header_lock(path, wait_s=10, step_s=0.1):
 def write_atomic(path, text, tries=10, step_s=0.1):
     """같은 폴더의 임시 파일에 쓰고 바꿔 넣는다. Windows 에서 누가 잠깐 읽고 있으면 PermissionError 라 몇 번 다시."""
     path = Path(path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    fd, tmp = tempfile.mkstemp(prefix=".board-", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:   # 줄 끝은 Path.write_text 와 같게
             f.write(text)
@@ -106,20 +111,31 @@ def write_atomic(path, text, tries=10, step_s=0.1):
 
 # ───────── 패키지 ─────────
 class Pkg:
-    def __init__(self, label, root_idx, root, base, data):
+    def __init__(self, label, root_idx, root, base, data, old):
         self.label = label          # 탭 이름 (무기, 배경 …)
         self.root_idx = root_idx    # board.json roots 의 번호
         self.root = Path(root)      # 저장소 루트 (이미지 경로 기준)
         self.base = Path(base)      # 세션이 도는 폴더 (패키지 폴더 / 공통은 루트)
-        self.data = Path(data)      # 글·답 폴더의 부모 (…/피드백/Board 또는 …/Board)
+        self.data = Path(data)      # 새 글·답 폴더의 부모 (<패키지>/Board 또는 <루트>/<common>)
+        self.old = Path(old)        # 옛 글·답 폴더의 부모 (<패키지>/피드백/Board, 공통은 data 와 같음)
 
     @property
     def posts(self):
-        return self.data / "글"
+        return self.data / "post"
 
     @property
     def answers(self):
-        return self.data / "답"
+        return self.data / "answer"
+
+    @property
+    def post_dirs(self):
+        """글을 찾는 폴더 — 새 폴더 먼저, 옛 폴더는 읽기만."""
+        return [self.posts, self.old / OLD_POSTS]
+
+    @property
+    def answer_dirs(self):
+        """답을 찾는 폴더 — 새 폴더 먼저, 옛 폴더는 읽기만."""
+        return [self.answers, self.old / OLD_ANSWERS]
 
     @property
     def ascii(self):
@@ -130,13 +146,14 @@ def packages():
     out = []
     for i, r in enumerate(CFG["roots"]):
         root = Path(r["path"])
-        out.append(Pkg(COMMON, i, root, root, root / r.get("common", "Board")))
+        common = root / r.get("common", "Board")
+        out.append(Pkg(COMMON, i, root, root, common, common))
         pre = r.get("packages", "AD_Codex_")
         for d in sorted(root.iterdir()):
             if d.is_dir() and d.name.startswith(pre):
                 name = d.name[len(pre):]
                 label = CFG.get("labels", {}).get(name, name)
-                out.append(Pkg(label, i, root, d, d / "피드백" / "Board"))
+                out.append(Pkg(label, i, root, d, d / "Board", d / "피드백" / "Board"))
     order = CFG.get("order", [])
     out.sort(key=lambda p: (order.index(p.label) if p.label in order else len(order), p.label))
     return out
@@ -162,12 +179,21 @@ def pkg_for_cwd(cwd):
 
 
 # ───────── 글·답 ─────────
+def post_files(pkg):
+    """두 글 폴더의 글 파일 — 같은 글번호는 새 폴더 것 하나만, 글번호 순."""
+    seen = {}
+    for d in pkg.post_dirs:
+        if not d.is_dir():
+            continue
+        for f in d.glob("*.json"):
+            seen.setdefault(f.stem, f)
+    return [seen[k] for k in sorted(seen)]
+
+
 def load_posts():
     res = []
     for p in packages():
-        if not p.posts.is_dir():
-            continue
-        for f in sorted(p.posts.glob("*.json")):
+        for f in post_files(p):
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
             except Exception as e:  # 깨진 글은 목록에 오류로 표시
@@ -180,30 +206,63 @@ def load_posts():
     return res
 
 
+def _valid_pid(pid):
+    # 글번호는 글 폴더 안의 파일 이름일 뿐 경로로 잇지 않는다
+    return bool(pid) and pid not in (".", "..") and not re.search(r"[\\/:\x00-\x1f]", pid)
+
+
+def _existing_post(pkg, pid):
+    """pkg 의 글 폴더(새 폴더 먼저)에서 글번호 pid 의 글 파일, 없으면 None. find_post 와 post_file 이 같이 쓴다."""
+    if not _valid_pid(pid):
+        return None
+    for d in pkg.post_dirs:
+        f = d / f"{pid}.json"
+        if f.resolve().parent == d.resolve() and f.is_file():
+            return f
+    return None
+
+
 def find_post(pid):
     pid = str(pid or "")
-    # 글번호는 글 폴더 안의 파일 이름일 뿐 경로로 잇지 않는다
-    if not pid or pid in (".", "..") or re.search(r"[\\/:\x00-\x1f]", pid):
+    if not _valid_pid(pid):
         return None, None, None
     for p in packages():
-        f = p.posts / f"{pid}.json"
-        if f.resolve().parent == p.posts.resolve() and f.is_file():
+        f = _existing_post(p, pid)
+        if f:
             return p, f, json.loads(f.read_text(encoding="utf-8"))
     return None, None, None
 
 
-ANS_RE = re.compile(r"^(?P<id>.+?)_답(?:_(?P<n>\d+))?\.md$")
+def post_file(pkg, pid):
+    """글 파일 경로 — 있는 곳(새 폴더 먼저, 옛 폴더), 없으면 새 폴더 자리. 기록·잠금 키와 답 머리말이 이 경로를 쓴다."""
+    pid = str(pid or "")
+    return _existing_post(pkg, pid) or pkg.posts / f"{pid}.json"
+
+
+ANS_RE = re.compile(r"^(?P<id>.+?)_(?:답|answer)(?:_(?P<n>\d+))?\.md$")
+
+
+def _answers_numbered(pkg, pid):
+    fs = []
+    for d in pkg.answer_dirs:
+        if not d.is_dir():
+            continue
+        for f in d.glob(f"{pid}_*.md"):
+            m = ANS_RE.match(f.name)
+            if m and m.group("id") == pid:
+                fs.append((int(m.group("n") or 1), f))
+    return sorted(fs)
 
 
 def answer_files(pkg, pid):
-    if not pkg.answers.is_dir():
-        return []
-    fs = []
-    for f in pkg.answers.glob(f"{pid}_답*.md"):
-        m = ANS_RE.match(f.name)
-        if m and m.group("id") == pid:
-            fs.append((int(m.group("n") or 1), f))
-    return [f for _, f in sorted(fs)]
+    """두 답 폴더(새·옛)의 답 파일 — (번호, 경로) 순."""
+    return [f for _, f in _answers_numbered(pkg, pid)]
+
+
+def next_answer_n(pkg, pid):
+    """다음 답 번호 — 두 답 폴더의 가장 큰 번호 + 1 (없으면 1)."""
+    fs = _answers_numbered(pkg, pid)
+    return max(n for n, _ in fs) + 1 if fs else 1
 
 
 def header_value(text, key):

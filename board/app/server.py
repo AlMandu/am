@@ -42,22 +42,25 @@ def log(msg):
 
 
 # ───────── 답 저장 ─────────
-SAFE = re.compile(r"[^0-9A-Za-z가-힣._-]+")
+SAFE = re.compile(r"[^0-9A-Za-z._-]+")
 DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 NAME_MAX = 120
 
 
-def safe_name(raw, default="첨부.png"):
-    """첨부 이름 정리: 마지막 부분만, 허용 문자만, 끝의 점·공백 없음, 120자, 장치 이름 피함."""
+def safe_name(raw, default="attachment.png"):
+    """첨부 이름 정리: 마지막 부분만, 영문·숫자·._- 만, 끝의 점·공백 없음, 120자, 장치 이름 피함."""
     name = re.split(r"[\\/]", str(raw or ""))[-1]
     name = SAFE.sub("_", name).rstrip(". ")
     if not name:                          # 빈 이름, ".", ".." 는 여기서 비게 됨
         name = default
     stem, ext = os.path.splitext(name)
+    if not re.search(r"[0-9A-Za-z]", stem):   # 한글뿐인 이름처럼 줄기에 영문·숫자가 없으면
+        name = "attachment" + ext if ext else default
+        stem, ext = os.path.splitext(name)
     if len(ext) > 20:                     # 확장자가 지나치게 길면 이름의 일부로 본다
         stem, ext = name, ""
     if len(name) > NAME_MAX:
-        name = (stem[:NAME_MAX - len(ext)].rstrip(". ") or "첨부") + ext
+        name = (stem[:NAME_MAX - len(ext)].rstrip(". ") or "attachment") + ext
     if name.split(".")[0].upper() in DEVICES:
         name = "_" + name
     return name
@@ -92,9 +95,9 @@ def write_new(folder, name, data):
 def save_answer(pkg, post, body, rid=None):
     pid = post["id"]
     pkg.answers.mkdir(parents=True, exist_ok=True)
-    n = len(B.answer_files(pkg, pid)) + 1
-    stem = f"{pid}_답" if n == 1 else f"{pid}_답_{n}"
-    att_dir = pkg.answers / (f"{pid}_첨부" if n == 1 else f"{pid}_{n}_첨부")
+    n = B.next_answer_n(pkg, pid)          # 옛 답 폴더의 답까지 세어 번호가 겹치지 않게
+    stem = f"{pid}_answer" if n == 1 else f"{pid}_answer_{n}"
+    att_dir = pkg.answers / (f"{pid}_attachments" if n == 1 else f"{pid}_{n}_attachments")
     if not inside(pkg.answers, pkg.answers / f"{stem}.md") or not inside(pkg.answers, att_dir):
         raise ValueError(f"글번호가 답 폴더 밖을 가리킴: {pid}")
     saved = []
@@ -104,7 +107,7 @@ def save_answer(pkg, post, body, rid=None):
         saved.append((a.get("slot", ""), B.rel(pkg.root, f)))
     lines = [f"# 게시판 답 — {post.get('title', '')}", "",
              f"- 글번호: {pid}",
-             f"- 글: {B.rel(pkg.root, pkg.posts / (pid + '.json'))}",
+             f"- 글: {B.rel(pkg.root, B.post_file(pkg, pid))}",
              f"- 답한 시각: {B.now()} 오너",
              *([f"- 요청: {rid}"] if rid else []),
              "- 보낸 곳: (보내는 중)",
