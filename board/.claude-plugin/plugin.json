@@ -1,6 +1,6 @@
 {
   "name": "am-board",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "AD 통합 게시판: 세션이 올린 글을 브라우저에서 보고 답하면 그 세션에 전달(Claude Code 전용, 파이썬 필요)",
   "author": { "name": "Seonghun" },
   "homepage": "https://github.com/AlMandu/am",

@@ -3,7 +3,9 @@
 // links the server. Node only, no dependencies; the board itself runs on Python.
 // Folder: <board> = <CLAUDE_CONFIG_DIR or ~/.claude>/am/board, holding app/ (the copy), board.json (the settings),
 // server.pid, server.log, sessions/ and locks/. Only app/ is replaced on install. When board.json has no roots, install
-// then makes <home>/am-board (the `defaultRoot` option) and writes it as roots; roots already set are never changed.
+// then makes <home>/am-board (the `defaultRoot` option) and writes it as roots; roots already set are never changed. When
+// board.json has no hc, install then looks for hc on PATH and writes it only when `hc ls` answers like Herdr; otherwise it
+// prints why and what works differently without Herdr. An hc already set is never changed.
 // board.json keys (keys starting with `_` are notes, kept as they are; a leading BOM is allowed, it is written without one):
 //   roots      [{ path: <absolute folder>, packages?: <prefix>, common?: <folder name> }, ...] (at least one)
 //   hc         <absolute file>            python  <absolute file>
@@ -563,8 +565,9 @@ async function install(o) {
     o.out(`설치함: ${app} (버전 ${version ?? '모름'}, 포트 ${port})\n`);
     o.out('앱 폴더 안의 파일은 install 때마다 새로 바뀜 (설정·기록·sessions·locks 는 그 옆이라 그대로)\n');
     const root = writeDefaultRoot(cfgFile, o);
+    const hc = await writeHc(cfgFile, o);
     for (const line of oldRegistrations(o.home, o)) o.out(`${line}\n`);
-    return root;
+    return root === 1 || hc === 1 ? 1 : 0;
   });
 }
 
@@ -586,6 +589,101 @@ function writeDefaultRoot(file, o) {
   const why = w.error ?? (w.status ? `${dir} 를 만들지 못함 (${w.status.slice('MKDIR '.length)})` : '');
   if (why) return o.err(`기본 게시판 폴더를 적지 못함, 앱은 설치됨: ${why} — config set roots 로 정한 뒤 start\n`), 1;
   o.out(`기본 게시판 폴더: ${dir} (바꾸려면 config set roots)\n`);
+  return 0;
+}
+
+// What the board cannot do without Herdr; install prints these when it writes no hc.
+export const NO_HERDR_NOTES = [
+  'Herdr 없이 쓸 때: 답이 글을 쓴 열린 터미널에 바로 들어가지 않고 그 대화를 백그라운드 세션으로 이어 띄우거나 새 세션을 띄움',
+  'Herdr 없이 쓸 때: 글 쓴 세션이 아직 열려 있으면 이어 띄운 세션이 사본이 되어 대화가 둘로 갈릴 수 있음',
+  'Herdr 없이 쓸 때: 글에 Claude 세션 id 가 없으면 앞 대화 없이 새 세션에서 시작함',
+  'Herdr 없이 쓸 때: 띄운 세션이 권한 확인에서 멈추면 claude agents 에서 그 세션을 열어 직접 허용해야 함',
+];
+export const HC_PROBE_MS = 10_000;
+
+/** The value of an environment name; Windows ignores the name's case. */
+const envValue = (env, name, platform) => (platform === 'win32' ? Object.entries(env).find(([k]) => k.toUpperCase() === name)?.[1] : env[name]);
+
+const isExecutable = (f) => {
+  try {
+    const st = statSync(f);
+    return st.isFile() && (st.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The first hc on PATH as an absolute file, or null. Relative PATH entries are skipped so the current folder cannot stand
+ * in. Windows tries hc plus each PATHEXT extension (lower case); elsewhere the file must have an execute bit.
+ */
+export function defaultFindHc(env = process.env, platform = process.platform) {
+  const win = platform === 'win32';
+  const raw = envValue(env, 'PATH', platform);
+  if (typeof raw !== 'string' || !raw) return null;
+  const p = win ? path.win32 : path.posix;
+  const exts = win ? (envValue(env, 'PATHEXT', platform) || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.trim().toLowerCase()).filter(Boolean) : [''];
+  for (const entry of raw.split(win ? ';' : ':')) {
+    const dir = win ? entry.trim().replace(/^"(.*)"$/, '$1') : entry;
+    if (!dir || (win ? !/^([a-zA-Z]:[\\/]|\\\\)/.test(dir) : !p.isAbsolute(dir))) continue;
+    for (const ext of exts) {
+      const f = p.join(dir, `hc${ext}`);
+      if (win ? isKind(f, false) : isExecutable(f)) return f;
+    }
+  }
+  return null;
+}
+
+/**
+ * Runs `hc ls` to tell Herdr's hc from another program of that name: { ok: true } only when it exits 0 and prints a JSON
+ * object holding a `terminals` array, otherwise { why } (one line). A Windows .cmd/.bat runs through cmd.exe, so a path
+ * holding % or " is refused before any call.
+ */
+export function defaultProbeHc(file, { env = process.env, platform = process.platform, timeoutMs = HC_PROBE_MS } = {}) {
+  const opts = { env: serverEnv(env), encoding: 'utf8', windowsHide: true, timeout: timeoutMs };
+  let r;
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+    if (/[%"]/.test(file)) return { why: '경로에 cmd.exe 로 넘길 수 없는 글자(% ")가 있음' };
+    const shell = envValue(env, 'COMSPEC', platform) || 'cmd.exe';
+    r = spawnSync(shell, ['/d', '/s', '/c', `""${file}" ls"`], { ...opts, windowsVerbatimArguments: true });
+  } else r = spawnSync(file, ['ls'], opts);
+  if (r.error) return { why: r.error.code === 'ETIMEDOUT' ? `hc ls 가 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않음` : `hc ls 를 실행하지 못함 (${oneLine(r.error.message)})` };
+  if (r.status !== 0) return { why: `hc ls 가 종료 코드 ${r.status ?? r.signal} 로 끝남` };
+  let data;
+  try {
+    data = JSON.parse(r.stdout);
+  } catch {
+    return { why: 'hc ls 의 출력이 JSON 이 아님' };
+  }
+  if (!isObject(data) || !Array.isArray(data.terminals)) return { why: 'hc ls 의 출력에 terminals 배열이 없음' };
+  return { ok: true };
+}
+
+const noHerdr = (line, o) => {
+  o.out(`${line}\n`);
+  for (const note of NO_HERDR_NOTES) o.out(`${note}\n`);
+  return 0;
+};
+
+/**
+ * End of install: only when board.json has no hc, looks for Herdr's hc on PATH, checks it with `hc ls` (outside the
+ * board.json lock, it can take a while) and writes it; otherwise says why and what works differently without Herdr. An hc
+ * already set, or set meanwhile, stays. The exit code.
+ */
+async function writeHc(file, o) {
+  const read = readConfig(file);
+  if (read.error) return o.err(`Herdr(hc) 를 찾지 않음, 앱은 설치됨: ${read.error}\n`), 1;
+  if ('hc' in read.data) return 0;
+  const found = o.findHc(o.env, o.platform);
+  if (!found) return noHerdr('Herdr(hc) 를 찾지 못해 hc 없이 씀 — Herdr 를 설치한 뒤 install 을 다시 하면 찾아 적음 (PATH 밖이면 config set hc)', o);
+  const checked = await o.probeHc(found, { env: o.env, platform: o.platform, timeoutMs: o.hcProbeMs });
+  if (!checked?.ok) return noHerdr(`hc 를 찾았지만(${found}) Herdr 로 확인하지 못해 적지 않음: ${oneLine(checked?.why ?? '알 수 없음')} — Herdr 를 켠 뒤 install 을 다시 하거나 config set hc`, o);
+  const p = keyProblem('hc', found, { exist: true });
+  if (p) return o.err(`Herdr(hc) 를 적지 못함, 앱은 설치됨: ${p} — config set hc 로 직접\n`), 1;
+  const w = writeLocked(file, (data) => ('hc' in data ? 'KEPT' : { ...data, hc: found }), o);
+  if (w.status === 'KEPT') return 0;
+  if (w.error) return o.err(`Herdr(hc) 를 적지 못함, 앱은 설치됨: ${w.error} — config set hc 로 직접\n`), 1;
+  o.out(`Herdr(hc) 를 찾아 hc 로 적음: ${found} — 답이 글 쓴 Herdr 터미널로 바로 감\n`);
   return 0;
 }
 
@@ -710,7 +808,8 @@ function link(o, on) {
 }
 
 const USAGE = `사용법: node board-setup.mjs <명령>
-  install                                   앱을 <board>/app 에 복사 (서버가 꺼져 있을 때), roots 가 없으면 기본 폴더를 만들어 적음
+  install                                   앱을 <board>/app 에 복사 (서버가 꺼져 있을 때), roots 가 없으면 기본 폴더를 만들어 적음,
+                                            hc 가 없으면 PATH 의 Herdr(hc) 를 hc ls 로 확인해 적음
   config show | set <키> <값> | unset <키> | import <옛 board.json> [--replace]
   start | stop | status | link | unlink     (link/unlink 는 Windows 전용)
 config 키: ${KEYS.join(', ')}
@@ -733,8 +832,8 @@ const defaultRunPython = (exe, args, { env }) => {
 
 /**
  * CLI entry: resolves to the exit code. Every wait, path and command is an option so tests need no environment variable:
- * env, defaultRoot, out, err, appSource, pluginJson, startupDir, regQuery, findPython, rename, spawnDetached, runPython, platform,
- * lock ({ waitMs, staleMs }), probeMs, startWaitMs, stopWaitMs, pollMs.
+ * env, defaultRoot, out, err, appSource, pluginJson, startupDir, regQuery, findPython, findHc, probeHc, rename, spawnDetached,
+ * runPython, platform, lock ({ waitMs, staleMs }), probeMs, hcProbeMs, startWaitMs, stopWaitMs, pollMs.
  */
 export async function main(args, opts = {}) {
   const env = opts.env ?? process.env;
@@ -751,6 +850,9 @@ export async function main(args, opts = {}) {
     startupDir: 'startupDir' in opts ? opts.startupDir : platform === 'win32' && env.APPDATA ? path.join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup') : null,
     regQuery: opts.regQuery ?? defaultRegQuery,
     findPython: opts.findPython ?? defaultFindPython,
+    findHc: opts.findHc ?? defaultFindHc,
+    probeHc: opts.probeHc ?? defaultProbeHc,
+    hcProbeMs: opts.hcProbeMs ?? HC_PROBE_MS,
     rename: opts.rename ?? renameWithRetry,
     spawnDetached: opts.spawnDetached ?? defaultSpawnDetached,
     runPython: opts.runPython ?? defaultRunPython,

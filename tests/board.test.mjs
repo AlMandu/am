@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PARENT_SESSION_VARS } from '../auto/scripts/agent-stage.mjs';
-import { main as setup, PARENT_SESSION_VARS as SETUP_VARS, renameWithRetry } from '../board/scripts/board-setup.mjs';
+import { defaultFindHc, main as setup, NO_HERDR_NOTES, PARENT_SESSION_VARS as SETUP_VARS, renameWithRetry } from '../board/scripts/board-setup.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP = path.join(REPO, 'board', 'app');
@@ -678,6 +678,8 @@ function makeSetup() {
       startupDir: null,
       regQuery: () => null,
       findPython: () => null,
+      // install looks for Herdr's hc when the settings have none; no test looks at this PC's PATH unless it says so
+      findHc: () => null,
       spawnDetached: (...a) => calls.spawn.push(a),
       probeMs: 1000,
       ...extra,
@@ -1034,6 +1036,114 @@ describe('am-board setup script without Python', () => {
       assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
     } finally {
       s.remove();
+    }
+  });
+
+  const herdrNotes = (out) => out.split('\n').filter((l) => l.startsWith('Herdr 없이 쓸 때: '));
+
+  test('install writes the hc it finds and Herdr confirms, says so, and a second install leaves it', async () => {
+    const s = makeSetup();
+    try {
+      const hc = path.join(s.base, WIN ? 'hc.cmd' : 'hc');
+      writeFileSync(hc, 'x');
+      const probes = [];
+      const opts = { findHc: () => hc, probeHc: (file, o) => (probes.push({ file, o }), { ok: true }), hcProbeMs: 1234 };
+      const r = await s.run(['install'], opts);
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(`Herdr(hc) 를 찾아 hc 로 적음: ${hc}`), r.out);
+      assert.deepEqual(herdrNotes(r.out), []);
+      assert.equal(readJson(s.cfgFile).hc, hc);
+      assert.equal(probes.length, 1);
+      assert.equal(probes[0].file, hc);
+      assert.equal(probes[0].o.timeoutMs, 1234);
+      const before = readFileSync(s.cfgFile, 'utf8');
+      const again = await s.run(['install'], opts);
+      assert.equal(again.code, 0, again.err);
+      assert.ok(!again.out.includes('Herdr(hc)'), again.out);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+      assert.equal(probes.length, 1);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install without an hc on PATH writes none and prints what works differently without Herdr', async () => {
+    const s = makeSetup();
+    try {
+      const r = await s.run(['install']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Herdr\(hc\) 를 찾지 못해 hc 없이 씀/);
+      assert.deepEqual(herdrNotes(r.out), NO_HERDR_NOTES);
+      assert.equal(NO_HERDR_NOTES.length, 4);
+      assert.ok(!('hc' in readJson(s.cfgFile)));
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install writes no hc that Herdr does not confirm and says it apart from a missing one', async () => {
+    const s = makeSetup();
+    try {
+      const hc = path.join(s.base, 'hc');
+      writeFileSync(hc, 'x');
+      const r = await s.run(['install'], { findHc: () => hc, probeHc: () => ({ why: '시험 이유' }) });
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(`hc 를 찾았지만(${hc}) Herdr 로 확인하지 못해 적지 않음: 시험 이유`), r.out);
+      assert.ok(!r.out.includes('찾지 못해'), r.out);
+      assert.equal(herdrNotes(r.out).length, 4);
+      assert.ok(!('hc' in readJson(s.cfgFile)));
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install does not look for Herdr when hc is already set', async () => {
+    const s = makeSetup();
+    try {
+      const hc = path.join(s.base, 'hc');
+      writeFileSync(hc, 'x');
+      assert.equal((await s.run(['config', 'set', 'hc', hc])).code, 0);
+      let finds = 0;
+      const r = await s.run(['install'], { findHc: () => (finds++, null) });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(finds, 0);
+      assert.ok(!r.out.includes('Herdr'), r.out);
+      assert.equal(readJson(s.cfgFile).hc, hc);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('install finds a fake Herdr hc on PATH with the default lookup and check, skips one whose ls is not Herdr, and a relative PATH entry is skipped', async () => {
+    const s = makeSetup();
+    const fake = makeFakes();
+    const other = mkdtempSync(path.join(os.tmpdir(), 'am-board-hc-'));
+    try {
+      // the real environment (cmd.exe on Windows needs it) with PATH holding only the fake folder
+      const pathEnv = (dir) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH')), CLAUDE_CONFIG_DIR: s.cfgDir, PATH: dir });
+      const defaults = { findHc: undefined, probeHc: undefined };
+      // an hc whose ls prints no JSON
+      writeFileSync(path.join(other, 'not-herdr.mjs'), "process.stdout.write('hello');\n");
+      const bad = path.join(other, WIN ? 'hc.cmd' : 'hc');
+      writeFileSync(bad, WIN ? `@"${process.execPath}" "${path.join(other, 'not-herdr.mjs')}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${path.join(other, 'not-herdr.mjs')}" "$@"\n`, { mode: 0o755 });
+      const no = await s.run(['install'], { ...defaults, env: pathEnv(other) });
+      assert.equal(no.code, 0, no.err);
+      assert.ok(no.out.includes(`hc 를 찾았지만(${bad}) Herdr 로 확인하지 못해 적지 않음`), no.out);
+      assert.ok(!('hc' in readJson(s.cfgFile)));
+      const yes = await s.run(['install'], { ...defaults, env: pathEnv(fake.dir) });
+      assert.equal(yes.code, 0, yes.err);
+      assert.ok(yes.out.includes(`Herdr(hc) 를 찾아 hc 로 적음: ${fake.hc}`), yes.out);
+      assert.equal(readJson(s.cfgFile).hc, fake.hc);
+      assert.deepEqual(fake.hcCalls().map((c) => c.argv), [['ls']]);
+      // a relative entry that names the fake folder from here is not taken
+      const rel = path.relative(process.cwd(), fake.dir);
+      assert.ok(rel && !path.isAbsolute(rel));
+      assert.equal(defaultFindHc({ PATH: rel }), null);
+      assert.equal(defaultFindHc({ PATH: [rel, fake.dir].join(path.delimiter) }), fake.hc);
+    } finally {
+      s.remove();
+      fake.remove();
+      rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
 

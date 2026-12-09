@@ -28,15 +28,15 @@ Sets up and runs the AD board on this PC for one person. Modes: **상태** (defa
 ## 설치
 1. `setup status`, then `setup config show`.
 2. When there are no settings yet:
-   1. Ask whether an old board.json exists. If so, ask its absolute path and run `setup config import "<path>"`. When it refuses because settings already exist, ask whether to replace them, then add `--replace`. When the imported settings hold launchArgs, show them and ask whether to keep them (step 4 otherwise).
+   1. Ask whether an old board.json exists. If so, ask its absolute path and run `setup config import "<path>"`. When it refuses because settings already exist, ask whether to replace them, then add `--replace`. When the imported settings hold launchArgs, show them and ask whether to keep them (step 2.3 otherwise).
    2. Without an old file, ask where the board's folder is, options: "기본 폴더 <the default folder status named> (추천)" (install makes it and writes it, nothing to run now) / "직접 지정". For 직접 지정, ask for the absolute folder that holds the AD packages and run `setup config set roots '[{"path":"<folder>"}]'`, writing every `\` of the folder as `/`: a `\` breaks the JSON. A folder that does not exist is refused: ask the user to make it first, then ask again; never install before this succeeds. The package prefix defaults to `AD_Codex_` and the shared folder to `Board`; ask about them only when the user says theirs differ, then add `"packages"` or `"common"` to that entry.
-   3. hc: options "안 씀" / a path. With a path, `setup config set hc "<path>"`; with "안 씀", `setup config unset hc` (an imported hc would stay otherwise).
-   4. Permission mode of the sessions an answer wakes up, options in this order:
+   3. Permission mode of the sessions an answer wakes up, options in this order:
       - `auto` (추천): safe actions go ahead, only risky ones stop. If this account cannot use it, delivery fails; then pick another here.
       - `acceptEdits`: only file edits go ahead; nearly every command stops for approval.
       - `bypassPermissions`: asks nothing; risky, since anyone who can write a board post can make the session run it.
       - 지정 안 함.
       Run `setup config set launchArgs '["--permission-mode","auto"]'` with the chosen mode in place of `auto`, or `setup config unset launchArgs` for 지정 안 함.
+   Never ask about hc (Herdr): install finds and checks it itself when the settings have none.
 3. When status said our server is on, ask whether to stop it and install again; on no, stop here.
 4. `setup stop` (only when it was on), `setup install`, `setup start`.
 5. On Windows, ask whether to register the adboard:// link (it changes the user registry); on yes, `setup link`.
@@ -61,5 +61,6 @@ Windows only: `setup link` or `setup unlink`. Elsewhere, say it is for Windows o
 - One-line conclusion and the address `http://127.0.0.1:<port>`.
 - The commands AD sessions use to write, with the absolute app folder from `setup status` in place of `<app>`: `python "<app>/board_post.py" new <draft.json>`, `python "<app>/board_post.py" list`, `python "<app>/board_post.py" read <post number>`.
 - Every old registration line that install or link reported.
+- When install said it wrote no hc, its reason and each of its `Herdr 없이 쓸 때` lines in plain words, and that installing Herdr and running 설치 again picks it up.
 - One line: if company rule documents name the old board path, replace it with the new one.
 - One line: after updating the am-board plugin, run 설치 again.
