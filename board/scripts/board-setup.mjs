@@ -7,7 +7,8 @@
 // board.json has no hc, install then looks for hc on PATH and writes it only when `hc ls` answers like Herdr; otherwise it
 // prints why and what works differently without Herdr. An hc already set is never changed.
 // board.json keys (keys starting with `_` are notes, kept as they are; a leading BOM is allowed, it is written without one):
-//   roots      [{ path: <absolute folder>, packages?: <prefix>, common?: <folder name> }, ...] (at least one)
+//   roots      [{ path: <absolute folder>, packages?: <prefix>, common?: <folder name> }, ...] (at least one; common is
+//              ASCII only: [A-Za-z0-9._-] with at least one letter or digit)
 //   hc         <absolute file>            python  <absolute file>
 //   port       <1024-65535>               launchArgs  [<argument>, ...] (no leading claude; nothing cmd.exe cannot pass)
 //   labels     { <name>: <tab> }          order   [<tab>, ...]          ascii  { <tab>: [A-Za-z0-9-]{1,32} }
@@ -124,6 +125,7 @@ export function keyProblem(key, value, { exist = false } = {}) {
         if (p) return `roots[${i}].path: ${p}`;
         if (exist && !isKind(r.path, true)) return `roots[${i}].path 가 이 PC 에 있는 폴더가 아님: ${r.path}`;
         for (const k of ['packages', 'common']) if (r[k] !== undefined && nameProblem(r[k])) return `roots[${i}].${k} 는 경로 구분자 없는 비어 있지 않은 글자여야 함`;
+        if (r.common !== undefined && (!/^[A-Za-z0-9._-]+$/.test(r.common) || !/[A-Za-z0-9]/.test(r.common))) return `roots[${i}].common 은 영문·숫자·. _ - 만(영문이나 숫자 하나 이상): ${r.common} — config set roots 로 고치기`;
       }
       return '';
     }
@@ -153,18 +155,19 @@ export function keyProblem(key, value, { exist = false } = {}) {
   }
 }
 
-function shapeProblem(data) {
+/** The first problem of a board.json, or ''. Keys in `skip` are not checked (the keys a config command replaces). */
+function shapeProblem(data, skip = []) {
   if (!isObject(data)) return '맨 위가 JSON 객체여야 함';
   for (const [k, v] of Object.entries(data)) {
-    if (isNote(k)) continue;
+    if (isNote(k) || skip.includes(k)) continue;
     const p = keyProblem(k, v);
     if (p) return p;
   }
   return '';
 }
 
-/** Reads a JSON file: { data, exists } ({} when missing) or { error }. `check` runs the board.json shape check. */
-export function readConfig(file, { check = true } = {}) {
+/** Reads a JSON file: { data, exists } ({} when missing) or { error }. `check` runs the board.json shape check, without the keys in `skip`. */
+export function readConfig(file, { check = true, skip = [] } = {}) {
   let text;
   try {
     text = readFileSync(file, 'utf8');
@@ -179,7 +182,7 @@ export function readConfig(file, { check = true } = {}) {
     return { error: `${file}: JSON 이 아님 (${oneLine(e && e.message)})` };
   }
   if (!isObject(data)) return { error: `${file}: 맨 위가 JSON 객체여야 함` };
-  const p = check ? shapeProblem(data) : '';
+  const p = check ? shapeProblem(data, skip) : '';
   return p ? { error: `${file}: ${p}` } : { data, exists: true };
 }
 
@@ -256,9 +259,10 @@ function makeHome(home) {
 
 /**
  * Rewrites board.json under its lock: re-reads it inside the lock and calls `change(data)`, which returns the data to write
- * or a string to leave the file unchanged. Returns { error }, { status } or {}.
+ * or a string to leave the file unchanged. Returns { error }, { status } or {}. Keys in `skip` are left out of the check of
+ * the file read (the keys `change` replaces or removes), so a stored value that fails the check can be fixed.
  */
-function writeLocked(file, change, o) {
+function writeLocked(file, change, o, skip = []) {
   const made = makeHome(path.dirname(file));
   if (made) return { error: made };
   const lock = `${file}.lock`;
@@ -266,7 +270,7 @@ function writeLocked(file, change, o) {
   if (held.error) return { error: held.error };
   const temp = `${file}.tmp-${held.token}`;
   try {
-    const read = readConfig(file);
+    const read = readConfig(file, { skip });
     if (read.error) return { error: `${read.error} — 먼저 고치거나 지우세요` };
     const data = change(read.data);
     if (typeof data === 'string') return { status: data };
@@ -307,10 +311,13 @@ function config(args, o) {
   const file = path.join(o.home, 'board.json');
   const [sub, key, raw, ...rest] = args;
   if (sub === 'show' && args.length === 1) {
-    const r = readConfig(file);
+    // A file that fails the check is still shown, so the key it names can be set again from what is stored.
+    const r = readConfig(file, { check: false });
     if (r.error) return o.err(`${r.error}\n`), 1;
     if (!r.exists) return o.out(`설정 없음: ${file}\n`), 0;
     o.out(`${file}\n${JSON.stringify(r.data, null, 2)}\n`);
+    const p = shapeProblem(r.data);
+    if (p) return o.err(`${file}: ${p}\n`), 1;
     return 0;
   }
   if (sub === 'set' && key && raw !== undefined && !rest.length) {
@@ -319,7 +326,7 @@ function config(args, o) {
     if (v.error) return o.err(`${v.error}\n`), 1;
     const p = keyProblem(key, v.value, { exist: true });
     if (p) return o.err(`${p}\n`), 1;
-    const w = writeLocked(file, (data) => ({ ...data, [key]: v.value }), o);
+    const w = writeLocked(file, (data) => ({ ...data, [key]: v.value }), o, [key]);
     if (w.error) return o.err(`${w.error}\n`), 1;
     o.out(`${key} = ${JSON.stringify(v.value)}\n`);
     if (key === 'port') o.out(`${PORT_NOTE}\n`);
@@ -331,7 +338,7 @@ function config(args, o) {
       if (!(key in data)) return `${key} 는 이미 없음`;
       const { [key]: _gone, ...left } = data;
       return left;
-    }, o);
+    }, o, [key]);
     if (w.error) return o.err(`${w.error}\n`), 1;
     o.out(`${w.status ?? `${key} 지움`}\n`);
     return 0;
@@ -368,7 +375,7 @@ function importConfig(file, oldFile, replace, o) {
   const w = writeLocked(file, (data) => {
     if (!replace && Object.keys(data).some((k) => !isNote(k))) return 'EXISTS';
     return { ...data, ...moved };
-  }, o);
+  }, o, Object.keys(moved));
   if (w.error) return o.err(`${w.error}\n`), 1;
   if (w.status === 'EXISTS') return o.err(`${file} 에 이미 설정이 있음 — 바꾸려면 --replace (옮기는 키만 바뀌고 나머지는 그대로)\n`), 1;
   o.out(`가져옴: ${Object.keys(moved).join(', ') || '(없음)'} → ${file}\n`);

@@ -729,7 +729,7 @@ function makeSetup() {
   const cfgDir = path.join(base, 'cfg');
   mkdirSync(cfgDir);
   const root = path.join(base, 'root');
-  mkdirSync(path.join(root, PKG, '피드백', 'Board', '글'), { recursive: true });
+  mkdirSync(path.join(root, PKG, 'Board', 'post'), { recursive: true });
   // the source app with a __pycache__ that install must leave out
   const src = path.join(base, 'src', 'app');
   cpSync(APP, src, { recursive: true, filter: (s) => path.basename(s) !== '__pycache__' });
@@ -1108,6 +1108,80 @@ describe('am-board setup script without Python', () => {
       const bad = await s.run(['config', 'import', oldFile, '--replace']);
       assert.equal(bad.code, 1);
       assert.match(bad.err, /port/);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('config set roots takes a common folder name of ASCII letters, digits, . _ - only, with a letter or digit', async () => {
+    const s = makeSetup();
+    try {
+      assert.equal((await s.run(['config', 'set', 'port', '9000'])).code, 0);
+      const before = readFileSync(s.cfgFile, 'utf8');
+      for (const common of ['공통', '..', 'a b']) {
+        const r = await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root, common }])]);
+        assert.equal(r.code, 1, `${common}: ${r.out}`);
+        assert.match(r.err, /config set roots/, common);
+        assert.equal(readFileSync(s.cfgFile, 'utf8'), before, common);
+      }
+      const ok = await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root, common: 'Board_2.x-y' }])]);
+      assert.equal(ok.code, 0, ok.err);
+      assert.equal(readJson(s.cfgFile).roots[0].common, 'Board_2.x-y');
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a stored Hangul common is shown by config show (exit 1), blocks install, start and other writes, and config set roots fixes it keeping the other keys', async () => {
+    const s = makeSetup();
+    try {
+      mkdirSync(s.home, { recursive: true });
+      writeFileSync(s.cfgFile, JSON.stringify({ _note: '메모', port: 9000, roots: [{ path: s.root, common: '공통' }] }));
+      const show = await s.run(['config', 'show']);
+      assert.equal(show.code, 1);
+      assert.ok(show.out.includes('"공통"') && show.out.includes('"port": 9000'), show.out);
+      assert.match(show.err, /common/);
+      const install = await s.run(['install']);
+      assert.equal(install.code, 1);
+      assert.ok(!existsSync(s.app));
+      const start = await s.run(['start'], { findPython: () => process.execPath });
+      assert.equal(start.code, 1);
+      assert.ok(!existsSync(s.app));
+      assert.deepEqual(s.calls.spawn, []);
+      const before = readFileSync(s.cfgFile, 'utf8');
+      const port = await s.run(['config', 'set', 'port', '9001']);
+      assert.equal(port.code, 1);
+      assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
+      const fixed = await s.run(['config', 'set', 'roots', JSON.stringify([{ path: s.root, common: 'Board' }])]);
+      assert.equal(fixed.code, 0, fixed.err);
+      assert.deepEqual(readJson(s.cfgFile), { _note: '메모', port: 9000, roots: [{ path: s.root, common: 'Board' }] });
+      assert.equal((await s.run(['config', 'show'])).code, 0);
+    } finally {
+      s.remove();
+    }
+  });
+
+  test('a stored Hangul common can be unset or replaced by config import, and an import holding one is refused', async () => {
+    const s = makeSetup();
+    try {
+      mkdirSync(s.home, { recursive: true });
+      const bad = JSON.stringify({ port: 9000, roots: [{ path: s.root, common: '공통' }] });
+      writeFileSync(s.cfgFile, bad);
+      const unset = await s.run(['config', 'unset', 'roots']);
+      assert.equal(unset.code, 0, unset.err);
+      assert.deepEqual(readJson(s.cfgFile), { port: 9000 });
+      writeFileSync(s.cfgFile, bad);
+      const oldFile = path.join(s.base, 'old-board.json');
+      writeFileSync(oldFile, JSON.stringify({ roots: [{ path: s.root, common: 'Board' }] }));
+      const imported = await s.run(['config', 'import', oldFile, '--replace']);
+      assert.equal(imported.code, 0, imported.err);
+      assert.deepEqual(readJson(s.cfgFile), { port: 9000, roots: [{ path: s.root, common: 'Board' }] });
+      const before = readFileSync(s.cfgFile, 'utf8');
+      writeFileSync(oldFile, JSON.stringify({ roots: [{ path: s.root, common: '공통' }] }));
+      const refused = await s.run(['config', 'import', oldFile, '--replace']);
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /common/);
       assert.equal(readFileSync(s.cfgFile, 'utf8'), before);
     } finally {
       s.remove();
