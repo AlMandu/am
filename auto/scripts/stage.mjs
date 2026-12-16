@@ -454,15 +454,44 @@ export function agentSwaps(stage, slug, { part = false, owner = '', runId = '' }
 export const submoduleRule = (slug) => `- Changes inside a git submodule of this repository (a \`path\` of \`.gitmodules\`): only for those, run git as \`git -C <path> <subcommand> …\` with \`<path>\` exactly as \`.gitmodules\` writes it; the am stage hook allows \`-C\` with that path and no other option before the subcommand. Commit there with \`git -C <path> commit -F <the message file named from the submodule folder>\` (for the path \`game\`, \`git -C game commit -F ../.am/${slug}/commit-message.txt\`). Commit the submodule's changes before the repository's own, and record each commit in .am/${slug}/commits.md naming the submodule. Stage the submodule's new commit in this repository (its path in \`git add\`) only when the plan says so; otherwise leave it out and name it in .am/${slug}/reply-commit.md.\n`;
 
 /**
- * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
- * match exactly once), then, for plan, the Claude reviewer line, and last the status line with this run's runId.
+ * The extra rules of an am-auto:relay stage started with --worktree (agent-stage.mjs): do implements in the worktree `dir`;
+ * do --fix, check and commit work in the repository folder `root`, where the branch is merged and not committed (`merge`:
+ * still open); commit with push only pushes what the earlier stages committed. The stage guard enforces what it can.
  */
-export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT } = {}) {
+export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false } = {}) {
+  if (stage === 'do' && !fix) return `- Worktree: implement in the git worktree ${dir}, not in the repository folder ${root}. Every path the plan gives for a file of the project means that file under ${dir}: read and edit it there, by its absolute path. Paths that start with .am/ always mean ${root}/.am/; the worktree has no .am/ folder. Every other place is refused by the am stage hook.
+- Start every shell command with exactly \`cd "${dir}" && \` and then the one command; the am stage hook refuses any other form, because a check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's Codex second-opinion command: run it as the skill gives it, without the cd, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.
+- The worktree holds the committed files only, without ignored ones (installed dependencies, build caches); do not install or copy them. A Check that cannot run for that reason has not failed and is no reason to end with BLOCKED: mark the step done when the rest of it holds, and write the command in .am/${slug}/do-result.md as left to the check stage.
+- In .am/${slug}/do-result.md name each changed file by its full path from the worktree's root, new files one by one and never only their folder: the merge stops at a new file that list does not name.
+- Before you end with DONE, write .am/${slug}/branch-message.txt with the Write tool: the commit message for this stage's changes, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. A script commits the worktree with it after this stage; do not commit yourself.
+`;
+  if (stage === 'commit' && push) return `- This stage only pushes: earlier stages committed everything this task made. Commit nothing and stage nothing; leave uncommitted changes as they are.
+- Before you push, read check.md and reply-commit.md in .am/${slug}/ and in each part folder .am/${slug}-p<k>/ that exists. If one of them says that the gate could not run (status \`error\`, or \`node\` missing), do not push, and say why.
+- .am/${slug}/reply-commit.md may already hold the report of this task's commit: keep its text when you write the file, and add what was pushed and where, or why not.
+`;
+  if (!merge) return stage === 'commit'
+    ? '- This task\'s merge is already committed, or its implementation changed nothing: commit only what a later stage of this task changed, if anything.\n'
+    : '- This task\'s merge is already committed, or its implementation changed nothing, so there may be no uncommitted change of it here.\n';
+  const open = `- This task was implemented on a branch, and that branch is merged into this repository folder without a commit yet: its files are staged, the merge is open, and \`git diff HEAD\` shows them. That is the expected state. Work in this folder, not in the worktree ${dir}. Keep the merge open: git merge, restore, rebase and clean are refused.\n`;
+  if (stage === 'do') return open;
+  if (stage === 'check') return `${open}- .am/${slug}/do-result.md may name checks left to this stage because the worktree had no installed dependencies or build caches: run them here.\n`;
+  return `- This repository folder holds this task's open merge, with the files of its branch already staged. Conclude it with exactly one commit, also when the skill would split the changes: first \`git add\` the files of this task that a later stage changed and that are not staged yet (a script has just unstaged every file the merge did not bring, so also a file an earlier try had staged), then commit. That commit is the merge commit, so its message describes this task's whole change.
+- Do not unstage anything, whatever the rules above say: taking a merged file out of this commit would record it as undone. \`git restore\` is refused while the merge is open.
+`;
+}
+
+/**
+ * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
+ * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge}) the worktreeRule, and
+ * last the status line with this run's runId.
+ */
+export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT, worktree = null } = {}) {
   const { swaps, status } = agentSwaps(stage, slug, { part, owner, runId });
   const text = applySwaps(agentBase(stage, slug, { push, fix, part, owner }), swaps);
   const submodule = stage === 'commit' ? submoduleRule(slug) : '';
   const opinion = stage === 'plan' ? `- Claude reviewer: this stage has no Agent tool, so instead of the am:second-opinion subagent run \`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\` from the repository root with a 10-minute timeout; it prints the answer under \`Claude's answer:\`. When the Codex command ends with exit code 2 (Codex is not installed), run it twice instead, with \`--as 1\` as Claude 1 and with \`--as 2\` as Claude 2. Exit code 2 of this command means no Claude reviewer can run.\n` : '';
-  return `${text}${opinion}${submodule}${status}\n`;
+  const tree = worktree ? worktreeRule(stage, slug, { ...worktree, fix, push }) : '';
+  return `${text}${opinion}${submodule}${tree}${status}\n`;
 }
 
 /**
@@ -645,7 +674,7 @@ export function taskState(events, { now = Date.now, alive = pidAlive, graceMs = 
 }
 
 // The record an am-auto:agent subagent stage holds under .am/<slug>/ (agent-stage.mjs): {pid, runId, stage, slug, push, fix,
-// part, t}, plus status and ended once it ends. Its modification time is its heartbeat.
+// part, t}, with --worktree also worktree and merge (stageWorktree of worktree.mjs), plus status and ended once it ends. Its modification time is its heartbeat.
 export const AGENT_RECORD = 'stage.json';
 // A stage.json untouched this long no longer holds anything: longer than one tool call (10 minutes) plus a reviewer.
 export const AGENT_STALE_MS = 20 * 60000;
@@ -681,6 +710,15 @@ export const DISPATCH_STATES = ['open', 'claimed', 'ended', 'closed'];
 export function readDispatch(dir) {
   const d = readJson(path.join(dir, DISPATCH_FILE));
   return d && typeof d === 'object' && !Array.isArray(d) ? d : null;
+}
+
+// am-auto:relay 의 워크트리 기록(worktree.mjs 가 부모 slug 폴더에 쓴다). 형식은 worktree.mjs 의 머리말에 있다.
+export const WORKTREE_FILE = 'worktree.json';
+
+/** A task's worktree.json, or null when it cannot be read or is not an object. */
+export function readWorktree(dir) {
+  const w = readJson(path.join(dir, WORKTREE_FILE));
+  return w && typeof w === 'object' && !Array.isArray(w) ? w : null;
 }
 
 /** The latest modification time (ms) of a task's dispatch.json, stage.json and progress.jsonl; 0 when none exists. */

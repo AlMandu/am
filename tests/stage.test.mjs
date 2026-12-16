@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
+import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
 import { DEFAULTS, formatEvent, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
 import { handedStartBranch, readPlan } from '../auto/hooks/handover.mjs';
 import { CODEX_EFFORTS, OPINION_MODELS, USER_EFFORTS, USER_MODEL_KEYS, readUserModels, resolveOwn, resolveUser, userModelsFile } from '../plugin/scripts/user-models.mjs';
@@ -440,6 +440,21 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     if (stage !== 'plan') assert.equal(base, instructions(stage, slug, { push, fix }).system, name);
     else assert.equal(base.replace(/\n- (If the Scale line says 2 or more|This is a part plan)[^\n]*/, '').replace(', .am/demo/solo-context.md (below)', ''), instructions('plan', slug, { push }).system, name);
   }
+  // An am-auto:relay stage started with --worktree: the same text with worktreeRule before the status line, nothing else.
+  const worktree = { dir: 'C:/r/.claude/worktrees/demo', root: 'C:/r', merge: true };
+  for (const o of [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }]) {
+    const { stage, ...flags } = o;
+    const rule = worktreeRule(stage, 'demo', { ...worktree, ...flags });
+    const name = JSON.stringify(o);
+    assert.equal(agentRules(stage, 'demo', { ...flags, runId, worktree }).replace(rule, () => ''), agentRules(stage, 'demo', { ...flags, runId }), name);
+    assert.ok(rule.endsWith('\n') && rule.split('\n').slice(0, -1).every((l) => l.startsWith('- ')), name);
+    assert.doesNotMatch(rule, /session|AM_STAGE/i, name);
+  }
+  const doRule = worktreeRule('do', 'demo', worktree);
+  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'left to the check stage', 'C:/r/.am/']) assert.ok(doRule.includes(s), s);
+  assert.ok(worktreeRule('do', 'demo', { ...worktree, fix: true }).includes('Work in this folder, not in the worktree'));
+  for (const s of ['exactly one commit', 'Do not unstage anything']) assert.ok(worktreeRule('commit', 'demo', worktree).includes(s), s);
+  assert.ok(worktreeRule('commit', 'demo', { push: true }).includes('the gate could not run'));
   assert.throws(() => agentRules('handover', 'demo', { runId }), /unknown stage/);
   assert.throws(() => agentRules('compact', 'demo', { runId }), /unknown stage/);
   // A swap that does not match exactly once stops the rules: a changed sentence, or one that is there twice.

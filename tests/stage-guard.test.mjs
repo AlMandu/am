@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { decide, findRecord, CLAIM_FILE } from '../auto/hooks/stage-guard.mjs';
+import { decide, findRecord, recordRoot, CLAIM_FILE } from '../auto/hooks/stage-guard.mjs';
 
 const PID = 4242;
 const NOW = 1_800_000_000_000;
@@ -271,7 +271,7 @@ test('file writes by stage', () => {
   assert.equal(plan.write('.am/task/plan.md'), 'allow');
   assert.equal(plan.write('.am/task/scratch/a.mjs'), 'allow');
   assert.equal(plan.write('.am/.active'), 'deny');
-  for (const f of ['stage.json', 'STAGE.JSON', CLAIM_FILE, 'progress.jsonl', 'rules-plan.md', 'skill-plan.md', 'dispatch.json', 'DISPATCH.JSON', 'driver-mode.json', 'DRIVER-MODE.JSON']) assert.equal(plan.write(`.am/task/${f}`), 'deny', f);
+  for (const f of ['stage.json', 'STAGE.JSON', CLAIM_FILE, 'progress.jsonl', 'rules-plan.md', 'skill-plan.md', 'dispatch.json', 'DISPATCH.JSON', 'driver-mode.json', 'DRIVER-MODE.JSON', 'worktree.json']) assert.equal(plan.write(`.am/task/${f}`), 'deny', f);
   assert.equal(plan.write('.am/other/plan.md'), 'deny');
   assert.equal(plan.write('src/x.js'), 'deny');
   assert.equal(plan.write('.am/task/plan.md', 'Edit'), 'allow');
@@ -304,6 +304,79 @@ test('file writes by stage', () => {
 });
 
 // ------------------------------------------------------------- agents and records
+
+/** A repository whose task has a relay worktree, with an open record of the stage; `fields` go into the record. */
+function relaySetup(stage, fields = {}, { push = false } = {}) {
+  const s = setup(stage, { push });
+  const wt = path.join(s.root, '.claude', 'worktrees', 'task');
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(path.join(wt, '.git'), 'gitdir: x\n');
+  const worktree = slashed(wt);
+  writeFileSync(path.join(s.root, '.am', 'task', 'worktree.json'), JSON.stringify({ worktree }));
+  writeRecord(s.root, 'task', { stage, push, worktree, merge: false, ...fields });
+  return { ...s, wt, worktree };
+}
+
+test('relay do stage in a worktree: writes only there and in its .am folder, commands only from there', () => {
+  const s = relaySetup('do');
+  for (const f of ['src/a.js', 'new/deep/b.js']) assert.equal(s.write(path.join(s.wt, f)), 'allow', f);
+  for (const f of ['.am/task/do-result.md', '.am/task/branch-message.txt', '.am/task/scratch/x.mjs']) assert.equal(s.write(f), 'allow', f);
+  for (const f of ['src/a.js', '.am/other/plan.md', '.am/task/worktree.json', '.am/task/Worktree.JSON', '.am/task/stage.json', '.claude/settings.json', '.claude/worktrees/other/a.js', '.claude/worktrees/task2/a.js']) assert.equal(s.write(f), 'deny', f);
+  for (const f of ['.git', '.claude/settings.json', '.am/task/plan.md', '../../../src/a.js']) assert.equal(s.write(path.join(s.wt, f)), 'deny', `worktree ${f}`);
+  const cd = `cd "${s.worktree}" && `;
+  for (const c of ['npm test', 'git status', 'node --test tests/a.test.mjs', 'git restore a.txt']) {
+    assert.equal(s.bash(cd + c), 'allow', c);
+    assert.equal(s.bash(c), 'deny', `${c} elsewhere`);
+  }
+  for (const c of [`cd ${s.worktree} && npm test`, `cd "${s.worktree}"; npm test`, `cd "${s.worktree}/.." && npm test`, `cd "${slashed(s.root)}" && npm test`]) assert.equal(s.bash(c), 'deny', c);
+  for (const c of ['git commit -m x', 'git push', 'git reset --hard', 'git switch main', 'git stash', 'claude -p x']) assert.equal(s.bash(cd + c), 'deny', c);
+  // The second-opinion script finds its brief from the repository root only.
+  assert.equal(s.bash(`node "${PLUGIN}/scripts/codex-opinion.mjs" .am/task/opinion-1.md`), 'allow');
+  for (const c of [`node "${PLUGIN}/scripts/codex-opinion.mjs" .am/other/opinion-1.md`, 'node scripts/codex-opinion.mjs .am/task/opinion-1.md', `node "${PLUGIN}/scripts/codex-opinion.mjs" .am/task/opinion-1.md && npm test`]) assert.equal(s.bash(c), 'deny', c);
+  s.done();
+});
+
+test('relay do --fix, check and commit: the repository folder, with the open merge kept', () => {
+  for (const [stage, fields] of [['do', { fix: true, merge: true }], ['check', { merge: true }]]) {
+    const s = relaySetup(stage, fields);
+    assert.equal(s.write('src/a.js'), 'allow', stage);
+    assert.equal(s.write(path.join(s.wt, 'src/a.js')), 'deny', `${stage}: not the worktree`);
+    assert.equal(s.write('.am/task/worktree.json'), 'deny');
+    assert.equal(s.bash('npm test'), 'allow');
+    assert.equal(s.bash('git diff HEAD'), 'allow');
+    for (const c of ['git merge --abort', 'git restore --staged a', 'git rebase main', 'git clean -fd', 'git -C . merge --quit', 'npm test && git merge --abort']) assert.equal(s.bash(c), 'deny', `${stage}: ${c}`);
+    s.done();
+  }
+  const commit = relaySetup('commit', { merge: true });
+  assert.equal(commit.bash('git restore --staged -- a.txt'), 'deny');
+  assert.equal(commit.bash('git add a.txt'), 'allow');
+  assert.equal(commit.bash('git commit -F .am/task/commit-message.txt'), 'allow');
+  commit.done();
+  const concluded = relaySetup('commit', { merge: false });
+  assert.equal(concluded.bash('git restore --staged -- a.txt'), 'allow');
+  concluded.done();
+  // Without the fields (am-auto:agent) nothing changes.
+  const plain = setup('check');
+  for (const c of ['git merge --abort', 'git restore a', 'git clean -n']) assert.equal(plain.bash(c), 'allow', c);
+  plain.done();
+});
+
+test('a hook input from inside the relay worktree finds the record of the folder it belongs to', () => {
+  const s = relaySetup('do');
+  mkdirSync(path.join(s.wt, 'src'));
+  assert.equal(recordRoot(s.wt), s.root);
+  assert.equal(s.bash(`cd "${s.worktree}" && npm test`, { cwd: path.join(s.wt, 'src') }), 'allow');
+  assert.equal(verdict(s.run({ cwd: s.wt, tool_name: 'Write', tool_input: { file_path: path.join(s.wt, 'a.js') } })), 'allow');
+  assert.equal(s.run({ hook_event_name: 'SubagentStop', cwd: s.wt, last_assistant_message: `AM_STAGE: DONE ${RUN}` }).stdout, '');
+  // A worktree no record names is a repository of its own.
+  writeFileSync(path.join(s.root, '.am', 'task', 'worktree.json'), JSON.stringify({ worktree: `${s.worktree}2` }));
+  assert.equal(recordRoot(s.wt), s.wt);
+  assert.equal(s.bash(`cd "${s.worktree}" && npm test`, { cwd: s.wt }), 'deny');
+  s.done();
+  const commit = relaySetup('commit');
+  assert.equal(commit.bash('git status', { cwd: commit.wt }), 'deny');
+  commit.done();
+});
 
 test('an unknown am-auto:stage- agent is refused', () => {
   const s = setup('plan');

@@ -1,7 +1,7 @@
 // am-auto:agent stage starter and ender (Claude Code only).
 // The am-auto:agent driver runs each stage as a subagent of the user's session and calls this script around it, so that it
 // starts, ends and relays nothing by its own judgment:
-//   start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--dispatch <id>]
+//   start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
 //     Under the start lock .am/.admission.lock, waits while another unattended run of this working tree goes on
 //     (otherRuns of stage.mjs) or an open stage of this task does (any pid: the subagents share CLAUDE_PID), up to
 //     WAIT_MS; then writes .am/<slug>/stage.json (this stage's record; its pid is CLAUDE_PID), skill-<stage>.md (the
@@ -9,7 +9,9 @@
 //     JSON line {agent, rules, skill, runId, model, effort, wait, note, error}: the Agent call to make, or why to wait or
 //     what failed (the other keys null). --part: the slug is <owner>-p<k>, a part of <owner> (as in am-auto:one).
 //     A task another session claimed and still runs (liveClaim of stage.mjs) is refused at once; with --dispatch <id> the
-//     task's dispatch.json must be that dispatch, claimed by CLAUDE_PID.
+//     task's dispatch.json must be that dispatch, claimed by CLAUDE_PID. --worktree (am-auto:relay, not for plan): the task
+//     is implemented in the worktree its worktree.json names, so stage.json also holds that path (`worktree`) and whether
+//     its merge is open in this folder (`merge`), and the rules get worktreeRule; a record in another state is an error.
 //   end <slug> <runId> <status>
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
@@ -63,7 +65,7 @@ import { findCore, installedPaths, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--dispatch <id>]
+const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
        node agent-stage.mjs mode <part>
@@ -92,7 +94,7 @@ const WAIT_KEYS = ['state', 'status', 'stage', 'reason'];
 // Commit-stage ends after which a part is done.
 const COMMIT_DONE = ['COMMITTED', 'NOTHING'];
 // A tracker that stops nothing: listing sessions leaves nothing to clean up.
-const NO_TRACK = () => ({ start() {}, finish: async () => ({ count: 0, workingSetMB: 0 }) });
+export const NO_TRACK = () => ({ start() {}, finish: async () => ({ count: 0, workingSetMB: 0 }) });
 // How long `end` tries to take the start lock before it gives up and writes nothing.
 export const LOCK_WAIT_MS = 30000;
 const LOCK_POLL_MS = 200;
@@ -140,8 +142,9 @@ export function startArgs(argv) {
     else if (dispatch !== null || !ID.test(rest[i + 1] || '')) return null;
     else dispatch = rest[++i];
   }
-  if (flags.some((f) => !['--push', '--fix', '--part'].includes(f)) || new Set(flags).size !== flags.length) return null;
-  return { stage, slug, push: flags.includes('--push'), fix: flags.includes('--fix'), part: flags.includes('--part'), dispatch };
+  if (flags.some((f) => !['--push', '--fix', '--part', '--worktree'].includes(f)) || new Set(flags).size !== flags.length) return null;
+  if (stage === 'plan' && flags.includes('--worktree')) return null;
+  return { stage, slug, push: flags.includes('--push'), fix: flags.includes('--fix'), part: flags.includes('--part'), worktree: flags.includes('--worktree'), dispatch };
 }
 
 /** The Claude Code session that runs this script, from CLAUDE_PID: {pid}, or {error}. */
@@ -396,6 +399,20 @@ async function start(argv, o) {
     if (p.error) return fail(p.error);
     owner = p.owner;
   }
+  let tree = null;
+  // 커밋 단계에서는 스테이징을 건드리므로, 다른 실행이 없는 것을 확인한 뒤 시작 잠금 안에서 부른다. 오류 글 또는 null.
+  const findTree = async () => {
+    if (!args.worktree) return null;
+    try {
+      // worktree.mjs 가 이 파일을 가져다 쓰므로 여기서는 쓸 때만 읽는다.
+      const { stageWorktree } = await import('./worktree.mjs');
+      tree = await stageWorktree(cwd, slug, { stage, fix, push, env });
+    } catch (err) {
+      return `--worktree: ${err?.message || err}`;
+    }
+    if (tree.note) note = note ? `${note}; ${tree.note}` : tree.note;
+    return tree.error ?? null;
+  };
   try {
     ensureIgnored(cwd);
   } catch {
@@ -427,12 +444,12 @@ async function start(argv, o) {
   const write = (runId) => {
     const rel = (name) => `.am/${slug}/${name}`;
     const record = path.join(dir, AGENT_RECORD);
-    const recErr = writeAtomic(record, `${JSON.stringify({ pid, runId, stage, slug, push, fix, part, core: coreRoot, t: now() })}\n`);
+    const recErr = writeAtomic(record, `${JSON.stringify({ pid, runId, stage, slug, push, fix, part, ...(tree ? { worktree: tree.worktree, merge: tree.merge } : {}), core: coreRoot, t: now() })}\n`);
     if (recErr) return { error: `could not write ${rel(AGENT_RECORD)}: ${recErr}` };
     try {
       const sc = skillCall(stage, slug, { push });
       writeFileSync(path.join(dir, `skill-${stage}.md`), inlineSkill(readFileSync(path.join(coreRoot, 'skills', sc.skill, 'SKILL.md'), 'utf8'), sc.args, coreRoot));
-      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot }));
+      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && { dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/') } }));
       if (!event({ ev: 'start', text: `stage ${stage} started`, pid, stage })) throw new Error(`could not write ${rel('progress.jsonl')}`);
     } catch (err) {
       rmSync(record, { force: true });
@@ -463,7 +480,8 @@ async function start(argv, o) {
       const own = lock ? ownOpen(trust) : null;
       const other = lock && !own ? otherRuns(cwd, slug, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: trust, owner }) : { runs: [] };
       if (!own && !other.runs.length) {
-        const done = write(o.newRunId());
+        const treeError = await findTree();
+        const done = treeError ? { error: treeError } : write(o.newRunId());
         lock?.release();
         return result(o.out, startLine(done));
       }

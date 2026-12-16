@@ -4,6 +4,7 @@
 // launches a background session through fake claude commands; claim, outcome, wait, close).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, RELAY_SETTINGS, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
 import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill } from '../auto/scripts/stage.mjs';
+import { main as worktreeMain } from '../auto/scripts/worktree.mjs';
 import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,8 +63,9 @@ function taskEvents(dir, slug, lines) {
 const fm = (name) => frontmatterModels(path.join(OWN, 'agents', `${name}.md`));
 
 test('startArgs and newRunId: the stage, slug and flags, each flag once', () => {
-  assert.deepEqual(startArgs(['do', 'demo', '--fix', '--push']), { stage: 'do', slug: 'demo', push: true, fix: true, part: false, dispatch: null });
-  for (const bad of [['handover', 'demo'], ['plan', 'Demo'], ['plan'], ['plan', 'demo', '--push', '--push'], ['plan', 'demo', '--solo'], ['plan', 'demo', 'x']]) assert.equal(startArgs(bad), null, bad.join(' '));
+  assert.deepEqual(startArgs(['do', 'demo', '--fix', '--push']), { stage: 'do', slug: 'demo', push: true, fix: true, part: false, worktree: false, dispatch: null });
+  assert.equal(startArgs(['do', 'demo', '--worktree']).worktree, true);
+  for (const bad of [['handover', 'demo'], ['plan', 'Demo'], ['plan'], ['plan', 'demo', '--push', '--push'], ['plan', 'demo', '--solo'], ['plan', 'demo', 'x'], ['plan', 'demo', '--worktree']]) assert.equal(startArgs(bad), null, bad.join(' '));
   assert.match(newRunId(), /^[a-z0-9]+-[a-f0-9]{6}$/);
 });
 
@@ -155,6 +158,72 @@ test('start: push, fix and part', async (t) => {
   writeFileSync(path.join(orphan.dir, '.am', 'x-p1', 'request.md'), 'Part 1 of 2 of .am/x/plan.md: steps');
   assert.match((await run(orphan, ['start', 'plan', 'x-p1', '--part'])).json.error, /no \.am\/x\/plan\.md/);
   assert.ok(!existsSync(path.join(orphan.dir, '.am', 'x-p1', AGENT_RECORD)));
+});
+
+test('start --worktree: the record names the worktree and the open merge, and the rules say where to work; a wrong state starts nothing', async (t) => {
+  const repo = makeRepo(t, { plan: SMALL });
+  const { dir } = repo;
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(dir, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  writeFileSync(path.join(dir, '.gitignore'), '.am/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'start');
+  const tree = async (command) => {
+    let out = '';
+    await worktreeMain([command, 'demo'], { cwd: dir, out: { write: (s) => (out += s) } });
+    return JSON.parse(out);
+  };
+  const rec = () => JSON.parse(read(dir, `.am/demo/${AGENT_RECORD}`));
+  const root = path.resolve(dir).split(path.sep).join('/');
+  const none = await run(repo, ['start', 'do', 'demo', '--worktree']);
+  assert.match(none.json.error, /no \.am\/demo\/worktree\.json/);
+  assert.ok(!existsSync(path.join(dir, '.am', 'demo', AGENT_RECORD)));
+  const { worktree } = await tree('open');
+  const go = async (...args) => {
+    const r = await run(repo, ['start', ...args]);
+    assert.equal(r.json.error, null);
+    const rules = read(dir, r.json.rules);
+    const seen = rec();
+    await run(repo, ['end', 'demo', r.json.runId, 'BLOCKED']);
+    return { rules, rec: seen, runId: r.json.runId };
+  };
+  const impl = await go('do', 'demo', '--worktree');
+  assert.deepEqual([impl.rec.worktree, impl.rec.merge], [worktree, false]);
+  assert.equal(impl.rules, agentRules('do', 'demo', { runId: impl.runId, ownRoot: OWN, worktree: { dir: worktree, root, merge: false } }));
+  assert.ok(impl.rules.includes(`cd "${worktree}" && `) && impl.rules.includes(`${root}/.am/`));
+  assert.match((await run(repo, ['start', 'check', 'demo', '--worktree'])).json.error, /not merged into the original folder/);
+  writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+  git(worktree, 'commit', '-q', '-am', 'feat: x');
+  assert.equal((await tree('merge')).state, 'merged');
+  for (const args of [['do', 'demo', '--fix', '--worktree'], ['check', 'demo', '--worktree'], ['commit', 'demo', '--worktree']]) {
+    const s = await go(...args);
+    assert.deepEqual([s.rec.worktree, s.rec.merge], [worktree, true], args.join(' '));
+    assert.ok(s.rules.includes('merge is open') || s.rules.includes('open merge'), args.join(' '));
+  }
+  assert.match((await run(repo, ['start', 'do', 'demo', '--worktree'])).json.error, /already merged/);
+  // While another run holds the folder the index is left alone; once it starts, the note names what it unstaged.
+  writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
+  git(dir, 'add', 'user.txt');
+  taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  assert.match((await run(repo, ['start', 'commit', 'demo', '--worktree'])).json.wait, /another run/);
+  assert.match(git(dir, 'diff', '--cached', '--name-only'), /user\.txt/);
+  rmSync(path.join(dir, '.am', 'a'), { recursive: true });
+  const unstaged = await run(repo, ['start', 'commit', 'demo', '--worktree']);
+  assert.match(unstaged.json.note, /unstaged .*user\.txt/);
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt');
+  await run(repo, ['end', 'demo', unstaged.json.runId, 'BLOCKED']);
+  const push = await go('commit', 'demo', '--push', '--worktree');
+  assert.deepEqual([push.rec.worktree, push.rec.merge], [null, false]);
+  assert.ok(push.rules.includes('This stage only pushes'));
+  // Without the flag nothing of it is in the record or the rules, whatever worktree.json says.
+  const plain = await go('check', 'demo');
+  assert.ok(!('worktree' in plain.rec) && !('merge' in plain.rec));
+  assert.equal(plain.rules, agentRules('check', 'demo', { runId: plain.runId, ownRoot: OWN }));
 });
 
 test('start: an open stage of this task holds a new one, even with the same pid, until stage.json goes stale', async (t) => {
@@ -821,7 +890,7 @@ test('claim and outcome: only the open dispatch, by the claiming session, once',
 });
 
 test('start: a part another session claimed refuses other starts at once; --dispatch only for its claimer', async (t) => {
-  assert.deepEqual(startArgs(['do', 'demo-p1', '--part', '--dispatch', 'x1-abcdef', '--push']), { stage: 'do', slug: 'demo-p1', push: true, fix: false, part: true, dispatch: 'x1-abcdef' });
+  assert.deepEqual(startArgs(['do', 'demo-p1', '--part', '--dispatch', 'x1-abcdef', '--push']), { stage: 'do', slug: 'demo-p1', push: true, fix: false, part: true, worktree: false, dispatch: 'x1-abcdef' });
   for (const bad of [['do', 'demo', '--dispatch'], ['do', 'demo', '--dispatch', 'bad'], ['do', 'demo', '--dispatch', 'x1-abcdef', '--dispatch', 'x1-abcdef']]) assert.equal(startArgs(bad), null, bad.join(' '));
   const repo = makeParts(t);
   const id = 'x1-abcdef';

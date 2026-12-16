@@ -7,13 +7,17 @@
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
 // as a heartbeat. The plan stage may run codex-opinion.mjs of this plugin, of the record's `core` am (outside the repository)
 // or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
+// A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage writes only in that worktree and in
+// .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
+// folder and not committed) the do, check and commit stages may not merge, restore, rebase or clean. A hook input whose folder
+// is the worktree finds the record in the folder the worktree belongs to.
 // Node only, no dependencies.
 
 import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { denyOutput, findRepoRoot, gitSubcommand, programName, shellCommands } from './gate.mjs';
-import { AGENT_RECORD, AGENT_STALE_MS, MARKS } from '../scripts/stage.mjs';
+import { AGENT_RECORD, AGENT_STALE_MS, MARKS, readWorktree } from '../scripts/stage.mjs';
 import { isCore } from './handover.mjs';
 import { pidAlive } from '../scripts/progress.mjs';
 
@@ -44,10 +48,14 @@ const BAD_LONG = ['--output', '--ext-diff', '--textconv', '--exec-path', '--git-
 const BAD_SHORT = /^-[ocC]/;
 // do and check: git subcommands that change history or the checked-out branch.
 const HISTORY = new Set(['commit', 'push', 'reset', 'switch', 'checkout']);
+// do and check while this task's merge is open: git subcommands that would undo it or the files it brought.
+const OPEN_MERGE = new Set(['merge', 'restore', 'rebase', 'clean']);
 const SESSION_BINS = new Set(['claude', 'codex']);
 // Files of .am/<slug>/ the plan stage may not write: the stage record, its claim, the event file, the files agent-stage writes,
-// the dispatch record of a part handed to another session and the permission mode the relay driver recorded for its launch.
-const RECORD_FILES = [/^stage\.json$/i, /^stage-claim\.json$/i, /^progress\.jsonl$/i, /^rules-.*\.md$/i, /^skill-.*\.md$/i, /^dispatch\.json$/i, /^driver-mode\.json$/i];
+// the dispatch record of a part handed to another session, the permission mode the relay driver recorded for its launch and
+// the worktree record of worktree.mjs.
+const RECORD_FILES = [/^stage\.json$/i, /^stage-claim\.json$/i, /^progress\.jsonl$/i, /^rules-.*\.md$/i, /^skill-.*\.md$/i, /^dispatch\.json$/i, /^driver-mode\.json$/i, /^worktree\.json$/i];
+const WORKTREE_RECORD = /^\.am\/[^/]+\/worktree\.json$/i;
 const COMMIT_FILES = ['commits.md', 'reply-commit.md', COMMIT_MESSAGE];
 
 const slash = (p) => p.split(path.sep).join('/');
@@ -102,6 +110,23 @@ export function findRecord(root, stage, push, { now = Date.now, alive = pidAlive
   const recent = open.filter((o) => now() - o.mtime <= staleMs);
   if (recent.length > 1) return { error: `${recent.length} open ${stage} stage records are active (${recent.map((o) => o.slug).join(', ')}); this hook cannot tell which one this agent runs` };
   return open.reduce((a, b) => (Number(b.rec.t) > Number(a.rec.t) ? b : a));
+}
+
+/**
+ * The folder whose .am/ holds the stage records for a repository root: the root itself, or, for a relay worktree
+ * <original>/.claude/worktrees/<slug> that <original>/.am/<slug>/worktree.json names, <original>.
+ */
+export function recordRoot(root) {
+  const slug = path.basename(root);
+  const original = path.resolve(root, '..', '..', '..');
+  if (path.relative(original, root) !== path.join('.claude', 'worktrees', slug)) return root;
+  const given = readWorktree(path.join(original, '.am', slug))?.worktree;
+  if (typeof given !== 'string') return root;
+  try {
+    return path.relative(realpathSync(given), realpathSync(root)) === '' ? original : root;
+  } catch {
+    return root;
+  }
 }
 
 /** Touches the record as the stage's heartbeat; a failure is swallowed. */
@@ -184,7 +209,7 @@ function badOption(words) {
 const PLAIN_HINT = 'Run one plain command with no shell characters.';
 
 /** The plan and commit stages: one plain command from the stage's list. */
-function strictShell(command, { stage, push, slug, root, pluginRoots, coreRoots: cores }) {
+function strictShell(command, { stage, push, slug, root, merge, pluginRoots, coreRoots: cores }) {
   if (SPECIAL.test(command)) {
     const hint = stage === 'commit' ? ` For a commit message, write it to .am/${slug}/${COMMIT_MESSAGE} with the Write tool and run git commit -F .am/${slug}/${COMMIT_MESSAGE}.` : '';
     return deny(`am stage hook: the ${stage} stage runs only plain commands, and this one holds a shell character ($ \` < > | ; & ( ) { } \\ or a line break).${hint || ` ${PLAIN_HINT}`}`);
@@ -192,7 +217,7 @@ function strictShell(command, { stage, push, slug, root, pluginRoots, coreRoots:
   const parsed = plainWords(command);
   if (parsed.error) return deny(`am stage hook: the ${stage} stage refused this command (${parsed.error}). Quote the word or ${PLAIN_HINT.toLowerCase()}`);
   const words = parsed.words;
-  if (words[0] === 'git') return stageGit(words.slice(1), { stage, push, slug, root, submodule: null });
+  if (words[0] === 'git') return stageGit(words.slice(1), { stage, push, slug, root, merge, submodule: null });
   if (words[0] === 'node' && stage === 'plan') return opinionScript(words.slice(1), { slug, pluginRoots, coreRoots: cores });
   return deny(`am stage hook: the ${stage} stage may not run ${JSON.stringify(words[0] ?? '')}. ${stage === 'plan' ? 'It runs read-only git commands and the second-opinion scripts of the skill only.' : 'It runs git status, diff, log, ls-files, check-ignore, rev-parse, add, commit and restore --staged only.'}`);
 }
@@ -231,13 +256,13 @@ export function submoduleDir(root, given) {
   return dir;
 }
 
-function stageGit(args, { stage, push, slug, root, submodule }) {
+function stageGit(args, { stage, push, slug, root, merge, submodule }) {
   const [sub, ...rest] = args;
   // The commit stage may run git in a checked-out submodule of this repository with -C, once, before the subcommand.
   if (sub === '-C' && stage === 'commit' && submodule === null) {
     const dir = submoduleDir(root, rest[0]);
     if (!dir) return deny('am stage hook: git -C is allowed in the commit stage only with the path of a checked-out submodule of this repository, exactly as .gitmodules writes it.');
-    return stageGit(rest.slice(1), { stage, push, slug, root, submodule: dir });
+    return stageGit(rest.slice(1), { stage, push, slug, root, merge, submodule: dir });
   }
   if (sub === undefined || sub.startsWith('-')) return deny('am stage hook: run git in its plain form `git <subcommand> …`, with no option before the subcommand (no -C, -c, --no-pager).');
   const bad = badOption(rest);
@@ -247,6 +272,7 @@ function stageGit(args, { stage, push, slug, root, submodule }) {
     if (sub === 'add') return allow('am stage hook: git add is allowed in the commit stage');
     if (sub === 'commit') return commitArgs(rest, { slug, root, submodule });
     if (sub === 'restore') {
+      if (merge) return deny('am stage hook: git restore is refused while this task\'s merge is open: a file taken out of the merge commit would be recorded as undone.');
       if (rest[0] === '--staged' && rest[1] === '--' && rest.length > 2) return allow('am stage hook: git restore --staged is allowed in the commit stage');
       return deny('am stage hook: the only restore form allowed is git restore --staged -- <paths>.');
     }
@@ -293,7 +319,7 @@ function opinionScript(args, { slug, pluginRoots, coreRoots = [] }) {
   const which = is([...pluginRoots, ...coreRoots], 'codex-opinion.mjs') ? 'codex-opinion.mjs' : is(pluginRoots, 'claude-opinion.mjs') ? 'claude-opinion.mjs' : null;
   const briefOk = typeof brief === 'string' && new RegExp(`^\\.am/${slug}/[\\w.-]+\\.md$`).test(brief) && !brief.includes('..');
   const moreOk = more.length === 0 || (which === 'claude-opinion.mjs' && more.length === 2 && more[0] === '--as' && ['1', '2'].includes(more[1]));
-  if (which && briefOk && moreOk) return allow(`am stage hook: the ${which} second opinion is allowed in the plan stage`);
+  if (which && briefOk && moreOk) return allow(`am stage hook: the ${which} second opinion is allowed`);
   return deny(`am stage hook: the plan stage runs node only for this plugin's or the am plugin's scripts/codex-opinion.mjs, or this plugin's scripts/claude-opinion.mjs (path with /), with a brief .am/${slug}/<name>.md (and --as 1 or 2 for claude-opinion.mjs).`);
 }
 
@@ -325,8 +351,12 @@ export function coreRoots(rec, root, pluginRoot) {
   return [...new Set(roots.map(slash))];
 }
 
-/** The do and check stages: any command but a session, a history change or a shell nested too deep. */
-function looseShell(command, { stage }) {
+/**
+ * The do and check stages: any command but a session, a history change or a shell nested too deep. In a worktree the command
+ * starts by going there; while the task's merge is open nothing may undo it.
+ */
+function looseShell(command, { stage, worktree, merge }) {
+  if (worktree && !command.startsWith(`cd "${worktree}" && `)) return deny(`am stage hook: this do stage works in a worktree, so every command starts with exactly cd "${worktree}" && and then the command; run elsewhere it would test the unchanged code.`);
   for (const shell of [undefined, 'bash']) {
     const { commands, tooDeep } = shellCommands(command, shell);
     if (tooDeep) return deny('am stage hook: this command nests shells too deep to be checked; run it without the extra shells.');
@@ -336,6 +366,7 @@ function looseShell(command, { stage }) {
       if (bin !== 'git') continue;
       const { sub, rest, dynamic } = gitSubcommand(words.slice(1));
       if (dynamic) return deny('am stage hook: a git subcommand that is a variable or expansion cannot be checked; write it out.');
+      if (merge && OPEN_MERGE.has(sub)) return deny(`am stage hook: this task's merge is open in this folder, and git ${sub} could undo it; leave it open.`);
       if (HISTORY.has(sub) || (sub === 'stash' && !['list', 'show'].includes(rest[0]))) {
         return deny(`am stage hook: the ${stage} stage does not commit, push, stash, reset or switch branches (git ${sub}).`);
       }
@@ -376,7 +407,7 @@ export function repoPath(root, file, cwd = root) {
   return { outside: false, rel: slash(rel) };
 }
 
-function fileDecision(input, { stage, slug, root, cwd }) {
+function fileDecision(input, { stage, slug, root, cwd, worktree }) {
   const file = input?.file_path ?? input?.notebook_path;
   if (typeof file !== 'string' || file === '') return deny('am stage hook: the file to write is not named.');
   const where = repoPath(root, file, cwd);
@@ -390,6 +421,15 @@ function fileDecision(input, { stage, slug, root, cwd }) {
   if (stage === 'commit') {
     if (parts.length === 3 && parts[0] === '.am' && parts[1] === slug && COMMIT_FILES.includes(parts[2])) return allow(`am stage hook: ${where.rel} is writable in the commit stage`);
     return deny(`am stage hook: the commit stage writes only ${COMMIT_FILES.map((f) => `.am/${slug}/${f}`).join(', ')}.`);
+  }
+  if (WORKTREE_RECORD.test(where.rel)) return deny('am stage hook: worktree.json is written only by worktree.mjs.');
+  if (worktree) {
+    if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the do stage`);
+    // 기록된 워크트리 안이면 그 앞의 .claude 는 보지 않고, 워크트리 안쪽 경로만 아래 규칙으로 본다.
+    const inside = repoPath(worktree, file, cwd);
+    if (!inside || inside.outside) return deny(`am stage hook: this do stage writes only in its worktree ${worktree} and under .am/${slug}/ of the repository; edit the same file there.`);
+    parts.splice(0, parts.length, ...inside.rel.split('/'));
+    if (parts[0].toLowerCase() === '.am') return deny(`am stage hook: the worktree has no .am/ folder; write ${slash(path.resolve(root))}/.am/${slug}/ instead.`);
   }
   if (parts.some((p) => p.toLowerCase() === '.git' || p.toLowerCase() === '.claude')) return deny(`am stage hook: the ${stage} stage does not write under .git or .claude.`);
   return allow(`am stage hook: inside the repository, writable in the ${stage} stage`);
@@ -445,7 +485,8 @@ export function decide(payload, { pluginRoot = PLUGIN_ROOT, now = Date.now, aliv
   const event = payload?.hook_event_name;
   const agent = STAGE_AGENTS[payload?.agent_type];
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  const root = findRepoRoot(cwd);
+  const here = findRepoRoot(cwd);
+  const root = recordRoot(here);
   const pidText = String(env.CLAUDE_PID ?? '');
   const pid = /^[1-9]\d*$/.test(pidText) ? Number(pidText) : null;
   if (event === 'SubagentStop') {
@@ -464,14 +505,24 @@ export function decide(payload, { pluginRoot = PLUGIN_ROOT, now = Date.now, aliv
   const bound = claim(found.dir, found.rec.runId, payload.agent_id, now);
   if (bound) return out(deny(`am stage hook: ${bound}.`));
   heartbeat(found.file, now);
-  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd };
+  const tree = typeof found.rec.worktree === 'string' && found.rec.worktree ? found.rec.worktree : null;
+  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd, worktree: agent.stage === 'do' && !found.rec.fix ? tree : null, merge: found.rec.merge === true };
   const tool = payload.tool_name;
   const input = payload.tool_input || {};
   if (tool === 'Bash') {
     if (typeof input.command !== 'string') return out(deny('am stage hook: the command is not text.'));
+    const ownRoots = () => [...new Set([pluginRoot, (() => { try { return realpathSync(pluginRoot); } catch { return pluginRoot; } })()].map(slash))];
     if (agent.stage === 'plan' || agent.stage === 'commit') {
-      const roots = [...new Set([pluginRoot, (() => { try { return realpathSync(pluginRoot); } catch { return pluginRoot; } })()].map(slash))];
-      return out(strictShell(input.command, { ...ctx, pluginRoots: roots, coreRoots: coreRoots(found.rec, root, pluginRoot) }));
+      if (here !== root) return out(deny(`am stage hook: the ${agent.stage} stage runs in the repository folder ${root}, not in the worktree.`));
+      return out(strictShell(input.command, { ...ctx, pluginRoots: ownRoots(), coreRoots: coreRoots(found.rec, root, pluginRoot) }));
+    }
+    // 2차 의견 스크립트는 저장소 루트의 .am/ 에서 요약을 찾으므로 워크트리로 옮기지 않고 부른다.
+    if (ctx.worktree && here === root && !SPECIAL.test(input.command)) {
+      const { words } = plainWords(input.command);
+      if (words?.[0] === 'node') {
+        const opinion = opinionScript(words.slice(1), { slug: found.slug, pluginRoots: ownRoots(), coreRoots: coreRoots(found.rec, root, pluginRoot) });
+        if (opinion.allow) return out(opinion);
+      }
     }
     return out(looseShell(input.command, ctx));
   }
