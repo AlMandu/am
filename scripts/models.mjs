@@ -127,6 +127,12 @@ export function targets() {
       },
     },
     {
+      file: 'plugin/scripts/antigravity-opinion.mjs',
+      what: 'ANTIGRAVITY_MODEL',
+      pattern: /\nexport const ANTIGRAVITY_MODEL = '[^'\n]*';/g,
+      text: (m) => `\nexport const ANTIGRAVITY_MODEL = '${m.am['antigravity-opinion'].model}';`,
+    },
+    {
       file: 'auto/scripts/stage.mjs',
       what: 'COMPACT_MODEL',
       pattern: /\nexport const COMPACT_MODEL = \{ model: '[^'\n]*', effort: '[^'\n]*' \};/g,

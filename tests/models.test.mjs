@@ -101,6 +101,7 @@ test('apply writes a changed value into every place that carries it, and check i
   assert.ok(script.includes(`\n  split: { model: '${split.model}', effort: '${split.effort}' },`));
   assert.ok(script.includes(`\n  commit: { model: '${commit.model}', effort: '${commit.effort}' },`), 'the commit stage follows am:commit');
   assert.ok(read(base, 'plugin/scripts/codex-opinion.mjs').includes(`\n  '-c', 'model=${codex.model}',\n  '-c', 'model_reasoning_effort=${codex.effort}',\n`));
+  assert.ok(changed.includes('plugin/scripts/antigravity-opinion.mjs') && read(base, 'plugin/scripts/antigravity-opinion.mjs').includes(`\nexport const ANTIGRAVITY_MODEL = '${antigravity.model}';\n`), 'antigravity script');
   const row = (label, v) => `| ${label} | \`${v.model}\` | \`${v.effort}\` |\n`;
   assert.ok(read(base, 'README.md').includes(row('`am:commit`', commit)) && read(base, 'README.md').includes(row('Codex 2차 의견', codex)));
   assert.ok(read(base, 'README.md').includes(`| Antigravity 2차 의견 | \`${antigravity.model}\` | 모델 이름에 포함 |\n`), 'antigravity README row');
@@ -151,6 +152,7 @@ test('sync-shared writes missing or changed copies, stops on a lost replacement 
   assert.deepEqual(syncApply(base), { problems: [], changed: [] });
   assert.ok(read(base, 'util/scripts/codex-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   assert.ok(read(base, 'util/scripts/claude-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
+  assert.ok(read(base, 'util/scripts/antigravity-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   // One character changed in a source: both of its copies differ, and apply puts them back in line.
   const gate = path.join(base, 'plugin', 'hooks', 'gate.mjs');
   const gateText = read(base, 'plugin/hooks/gate.mjs');
