@@ -492,7 +492,7 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   assert.ok(shared.includes('\n## Stage agents (Claude Code)\n'), 'reads the stage agents flow');
   for (const s of ['skills/multi/SKILL.md', 'skills/one/SKILL.md', 'skills/agent/SKILL.md', 'stage-sessions.md', 'scripts/stage.mjs', 'progress.mjs', '--solo', '`HANDED`']) assert.ok(!relay.includes(s), s);
   const parts = relay.split('\n## Parts\n')[1];
-  assert.ok(parts.includes('`subagent_type` `am-auto:relay-part` and exactly this prompt: `part <slug>-p<k>; push <yes|no>; script ${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs`'), 'the relay agent call');
+  assert.ok(parts.includes('`subagent_type` `am-auto:relay-part` and exactly this prompt: `part <slug>-p<k>; push no; script ${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs`'), 'the relay agent call');
   // The prompt and the result line are the relay agent's (auto/agents/relay-part.md).
   const agent = readFileSync(path.join(AGENTS_DIR, 'relay-part.md'), 'utf8');
   for (const s of ['`part <slug>; push <yes|no>; script <path>`', '`AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->`']) assert.ok(agent.includes(s), s);
@@ -537,7 +537,7 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
   assert.ok(path.relative(path.join(AUTO, 'skills'), FLOW).startsWith('..'), 'auto/flow is outside auto/skills');
   // Plain files only: no SKILL.md and no folder that could be read as a skill.
   const names = readdirSync(FLOW);
-  assert.deepEqual(names.sort(), ['parts.md', 'relay-part.md', 'run.md', 'stage-agents.md']);
+  assert.deepEqual(names.sort(), ['parts.md', 'relay-part.md', 'relay-worktree.md', 'run.md', 'stage-agents.md']);
   for (const name of names) {
     const text = flowFile(name);
     assert.ok(!text.startsWith('---'), `${name}: no frontmatter`);
@@ -545,7 +545,7 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
     assert.doesNotMatch(text, SLASH_NAME, name);
     assert.match(text.split('\n')[0], /^This file is not a skill: /, name);
   }
-  const named = { agent: ['run.md', 'parts.md', 'stage-agents.md'], relay: ['run.md', 'parts.md', 'stage-agents.md'] };
+  const named = { agent: ['run.md', 'parts.md', 'stage-agents.md'], relay: ['run.md', 'parts.md', 'stage-agents.md', 'relay-worktree.md'] };
   for (const [skill, want] of Object.entries(named)) {
     assert.deepEqual(flowNames(read(skill)), want, skill);
     readFlow(skill);
@@ -573,6 +573,32 @@ test('a receiving session claims the dispatch, runs one part with stage agents a
   for (const name of ['claim', 'outcome', 'start']) assert.ok(usage.includes(`node agent-stage.mjs ${name} `), name);
   for (const flag of ['--part', '--dispatch <id>', '--push', '--fix']) assert.ok(usage.includes(flag), flag);
   assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}/'), 'no plugin root placeholder path: the session was not started as a skill');
+});
+
+// The worktree flow of am-auto:relay: its commands, states and flags are worktree.mjs's and agent-stage.mjs's, and only
+// am-auto:relay and the session it launches read it.
+test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and am-auto:agent does not', async () => {
+  const text = flowFile('relay-worktree.md');
+  for (const h of ['Worktree stages', 'Driver steps', 'Stops with a worktree']) assert.ok(text.includes(`\n## ${h}\n`), h);
+  const script = readFileSync(path.join(AUTO, 'scripts', 'worktree.mjs'), 'utf8');
+  const usage = script.split('const USAGE = `')[1].split('`;')[0];
+  const commands = [...usage.matchAll(/worktree\.mjs ([a-z]+) /g)].map((m) => m[1]);
+  assert.deepEqual(commands, ['decide', 'open', 'merge', 'sync', 'finish', 'close']);
+  for (const c of commands) assert.match(text, new RegExp(`\`<worktree> ${c} <(task|slug)>\``), c);
+  const keys = /const KEYS = \[([^\]]+)\]/.exec(script)[1].replace(/'/g, '');
+  assert.ok(text.includes(`{${keys}}`), 'the keys of the result line');
+  for (const s of ['stopped', 'open', 'merged', 'nothing', 'original', 'collapsed', 'kept', 'left']) {
+    assert.ok(text.includes(`\`${s}\``), s);
+    assert.ok(script.includes(`'${s}'`), `${s} in the script`);
+  }
+  const { BRANCH_MESSAGE, MERGE_MESSAGE } = await import('../auto/scripts/worktree.mjs');
+  const { worktreeRule, WORKTREE_FILE } = await import('../auto/scripts/stage.mjs');
+  assert.ok(text.includes(`.am/<slug>/${MERGE_MESSAGE}`) && text.includes(`.am/<slug>/${WORKTREE_FILE}`));
+  assert.ok(worktreeRule('do', 'x').includes(`.am/x/${BRANCH_MESSAGE}`));
+  for (const s of ['`--push --worktree`', 'No stage of a `<task>` ever gets `--push`', 'Never undo the open merge', 'start it with `--fix --worktree` instead', 'Before each `start commit <task>`: run `<worktree> decide <task>`', 'but do not commit: `merge <task>` run again commits it there', 'for a part before loop step 4', 'holds an open merge', 'nothing is pushed yet', 'checked-out submodules']) assert.ok(text.includes(s), s);
+  assert.ok(flowFile('relay-part.md').includes('`flow/relay-worktree.md`') && flowFile('relay-part.md').includes('`## Worktree stages`'));
+  assert.ok(withoutCommon(read('relay')).includes('`sync` the part as `flow/relay-worktree.md` says'));
+  assert.ok(!readFlow('agent').includes('--worktree') && !read('agent').includes('relay-worktree'), 'am-auto:agent stays as it is');
 });
 
 test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the parts.md loop', () => {
