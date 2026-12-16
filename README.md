@@ -566,6 +566,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 | `am-auto:relay` 전달 에이전트(`am-auto:relay-part`) | `sonnet` | `low` |
 | `am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음) | `opus` | `medium` |
 | Codex 2차 의견 | `gpt-6.1-sol` | `high` |
+| Antigravity 2차 의견 | `gemini-4-neon-high` | 모델 이름에 포함 |
 
 <!-- am:models:end -->
 

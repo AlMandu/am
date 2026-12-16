@@ -15,12 +15,14 @@ const CODEX_EFFORT = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 // Skills and the subagent take an alias: a skill whose model cannot be resolved has no fallback, and the subagent's
 // `opus` follows the main session's Opus version, so a new Opus is picked up without an edit. The Codex model goes
 // through `cmd /C` on Windows, so only a token that needs no quotes is allowed; empty means the user's own codex config.
+// The Antigravity model follows the same token rule but may not be empty; its effort is part of the model name, so effort stays ''.
 const MODEL = {
   alias: [/^[a-z]+(\[1m\])?$/, '별칭(예: opus)'],
   codex: [/^([A-Za-z0-9._:-]+)?$/, '빈 문자열(사용자의 codex 설정) 또는 따옴표 없이 쓰는 모델 이름'],
+  antigravity: [/^[A-Za-z][A-Za-z0-9._:-]*$/, '글자로 시작하고 따옴표 없이 쓰는 모델 이름'],
 };
 const ENTRIES = {
-  am: { plan: 'alias', do: 'alias', check: 'alias', commit: 'alias', 'second-opinion': 'alias', 'codex-opinion': 'codex' },
+  am: { plan: 'alias', do: 'alias', check: 'alias', commit: 'alias', 'second-opinion': 'alias', 'codex-opinion': 'codex', 'antigravity-opinion': 'antigravity' },
   'am-auto': { agent: 'alias', relay: 'alias', sessions: 'alias', compact: 'alias', 'relay-part': 'alias', 'relay-session': 'alias' },
   'am-util': { land: 'alias', 'update-branch': 'alias', 'tidy-commits': 'alias', 'git-sync': 'alias', worktree: 'alias' },
   'am-art': { 'ad-review': 'alias', 'ad-auto': 'alias', 'pipe-apply': 'alias', 'log-compare': 'alias', 'log-resume': 'alias', 'ad-execute': 'alias' },
@@ -38,7 +40,7 @@ export const STAGE_SKILLS = { plan: 'plan', implement: 'do', check: 'check', com
 // am-auto:agent stage agents (auto/agents/<agent>.md) take the values of the am skill they run.
 export const STAGE_AGENTS = { 'stage-plan': 'plan', 'stage-do': 'do', 'stage-check': 'check', 'stage-commit': 'commit', 'stage-commit-push': 'commit' };
 // BUILTIN_MODELS of plugin/scripts/user-files.mjs: the user models file's keys (without default) in its order, with their group.
-const USER_FILE_KEYS = [['plan', 'am'], ['do', 'am'], ['check', 'am'], ['commit', 'am'], ['compact', 'am-auto'], ['run', 'orchestrator'], ['split', 'orchestrator'], ['second-opinion', 'am'], ['codex-opinion', 'am']];
+const USER_FILE_KEYS = [['plan', 'am'], ['do', 'am'], ['check', 'am'], ['commit', 'am'], ['compact', 'am-auto'], ['run', 'orchestrator'], ['split', 'orchestrator'], ['second-opinion', 'am'], ['codex-opinion', 'am'], ['antigravity-opinion', 'am']];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const keys = (o) => Object.keys(o).filter((k) => !k.startsWith('_')); // `_` keys are notes
@@ -72,6 +74,10 @@ export function validate(models) {
       sameKeys(where, keys(entry), ['model', 'effort']);
       const [rule, hint] = MODEL[kind];
       if (typeof entry.model !== 'string' || !rule.test(entry.model)) problems.push(`${where}.model: ${hint}이어야 합니다 (지금 ${JSON.stringify(entry.model)})`);
+      if (kind === 'antigravity') {
+        if (entry.effort !== '') problems.push(`${where}.effort: effort 는 모델 이름으로 정하므로 빈 문자열이어야 합니다 (지금 ${JSON.stringify(entry.effort)})`);
+        continue;
+      }
       const efforts = kind === 'codex' ? CODEX_EFFORT : EFFORT;
       if (!efforts.includes(entry.effort)) problems.push(`${where}.effort: ${efforts.join(', ')} 중 하나여야 합니다 (지금 ${JSON.stringify(entry.effort)})`);
     }
@@ -89,7 +95,7 @@ function frontmatter(file, pick) {
 const stageValues = (m, stage) => (stage === 'split' ? m.orchestrator.split : m.am[STAGE_SKILLS[stage]]);
 
 function table(header, rows) {
-  return [`| ${header} | 모델 | effort |`, '|---|---|---|', ...rows.map(([label, v, model]) => `| ${label} | ${model ?? code(v.model)} | ${code(v.effort)} |`)].join('\n');
+  return [`| ${header} | 모델 | effort |`, '|---|---|---|', ...rows.map(([label, v, model, effort]) => `| ${label} | ${model ?? code(v.model)} | ${effort ?? code(v.effort)} |`)].join('\n');
 }
 
 function generated(file, render) {
@@ -153,6 +159,7 @@ export function targets() {
         ['`am-auto:relay` 전달 에이전트(`am-auto:relay-part`)', m['am-auto']['relay-part']],
         ['`am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음)', m['am-auto']['relay-session']],
         ['Codex 2차 의견', m.am['codex-opinion'], m.am['codex-opinion'].model ? undefined : '사용자의 codex 설정'],
+        ['Antigravity 2차 의견', m.am['antigravity-opinion'], undefined, '모델 이름에 포함'],
       ]),
     ),
     generated('orchestrator/README.md', (m) =>

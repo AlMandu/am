@@ -1,10 +1,11 @@
 // am user models: the per-PC file where a person picks the model and effort of each am stage.
 // File: <CLAUDE_CONFIG_DIR or ~/.claude>/am/models.json, JSON (a leading BOM is allowed):
 //   { "model": { "<key>": "<model>" }, "effort": { "<key>": "<effort>" } }
-// Keys: default, plan, do, check, commit, compact, run, split, second-opinion, codex-opinion.
+// Keys: default, plan, do, check, commit, compact, run, split, second-opinion, codex-opinion, antigravity-opinion.
 // Keys starting with `_` are notes, allowed at the top and inside model/effort, and dropped from the result.
-// Order, model and effort apart: stage key, then default, then built-in; the two opinion keys skip default.
+// Order, model and effort apart: stage key, then default, then built-in; the three opinion keys skip default.
 // second-opinion takes OPINION_MODELS; codex-opinion takes CODEX_MODEL names and CODEX_EFFORTS.
+// antigravity-opinion takes CODEX_MODEL names too, and no effort: the effort is part of its model name.
 // A broken file is an error (one English line `<file>: <problem>`), never a silent fallback; the callers
 // decide what follows (the reviewer scripts print it and go on with built-in values).
 // Reads no environment variable itself (the caller passes env). Node only, no dependencies.
@@ -14,9 +15,10 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const USER_MODEL_KEYS = ['default', 'plan', 'do', 'check', 'commit', 'compact', 'run', 'split', 'second-opinion', 'codex-opinion'];
+export const USER_MODEL_KEYS = ['default', 'plan', 'do', 'check', 'commit', 'compact', 'run', 'split', 'second-opinion', 'codex-opinion', 'antigravity-opinion'];
 export const USER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // The subagent takes only these aliases; a Codex model passes through `cmd /C` and a TOML `-c` value.
+// codex-opinion and antigravity-opinion share the CODEX_MODEL name rule.
 export const OPINION_MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
 export const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 export const CODEX_MODEL = /^[A-Za-z][A-Za-z0-9._:-]*$/;
@@ -59,7 +61,8 @@ export function readUserModels(file) {
       if (!USER_MODEL_KEYS.includes(k)) return fail(`unknown key "${part}.${k}" (${k === 'implement' ? 'use "do"' : `use one of ${USER_MODEL_KEYS.join(', ')}`})`);
       if (part === 'model' && (typeof v !== 'string' || !v.trim())) return fail(`model.${k} must be a non-empty string (got ${JSON.stringify(v)})`);
       if (part === 'model' && k === 'second-opinion' && !OPINION_MODELS.includes(v)) return fail(`model.${k} must be one of ${OPINION_MODELS.join(', ')} (got ${JSON.stringify(v)})`);
-      if (part === 'model' && k === 'codex-opinion' && !CODEX_MODEL.test(v)) return fail(`model.${k} must start with a letter and use only letters, digits and . _ : - (got ${JSON.stringify(v)})`);
+      if (part === 'model' && (k === 'codex-opinion' || k === 'antigravity-opinion') && !CODEX_MODEL.test(v)) return fail(`model.${k} must start with a letter and use only letters, digits and . _ : - (got ${JSON.stringify(v)})`);
+      if (part === 'effort' && k === 'antigravity-opinion') return fail(`effort.${k} is not allowed (the effort is part of the model name; set model.${k} instead, for example to a name ending in -high)`);
       const efforts = k === 'codex-opinion' ? CODEX_EFFORTS : USER_EFFORTS;
       if (part === 'effort' && !efforts.includes(v)) return fail(`effort.${k} must be one of ${efforts.join(', ')} (got ${JSON.stringify(v)})`);
       result[part][k] = v;

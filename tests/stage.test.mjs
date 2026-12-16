@@ -1886,6 +1886,8 @@ test('user models: a missing file is empty; notes are dropped and a BOM is allow
   assert.deepEqual(readUserModels(userModels(t, JSON.stringify(opinion))), opinion);
   for (const m of OPINION_MODELS) assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ model: { 'second-opinion': m } }))), { model: { 'second-opinion': m }, effort: {} });
   for (const e of CODEX_EFFORTS) assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ effort: { 'codex-opinion': e } }))), { model: {}, effort: { 'codex-opinion': e } });
+  const antigravity = { model: { 'antigravity-opinion': 'gemini-4-neon-low' }, effort: {} };
+  assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ model: antigravity.model }))), antigravity);
 });
 
 test('user models: every broken file is one error line naming the file and the problem', (t) => {
@@ -1913,6 +1915,12 @@ test('user models: every broken file is one error line naming the file and the p
     ['{"model":{"codex-opinion":"5-codex"}}', 'start with a letter'],
     ['{"model":{"codex-opinion":""}}', 'non-empty'],
     ['{"effort":{"codex-opinion":"max"}}', 'minimal, low, medium, high, xhigh'],
+    ['{"model":{"antigravity-opinion":"gemini 4"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":"a&calc"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":"4-neon"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":""}}', 'non-empty'],
+    ['{"effort":{"antigravity-opinion":"high"}}', 'model name'],
+    ['{"effort":{"antigravity-opinion":""}}', 'model name'],
   ];
   for (const [text, word] of cases) {
     const file = userModels(t, text);
@@ -1945,6 +1953,8 @@ test('user models: an opinion key takes its own value, else the built-in, never 
   const cfg = { model: { default: 'sonnet', 'second-opinion': 'haiku' }, effort: { default: 'low', 'codex-opinion': 'minimal' } };
   assert.deepEqual(resolveOwn(cfg, 'second-opinion', builtin), { model: 'haiku', effort: 'high' });
   assert.deepEqual(resolveOwn(cfg, 'codex-opinion', { model: '', effort: 'xhigh' }), { model: '', effort: 'minimal' });
+  const antigravity = { model: 'gemini-4-neon-high', effort: '' };
+  assert.deepEqual(resolveOwn({ model: { default: 'sonnet' }, effort: { default: 'low' } }, 'antigravity-opinion', antigravity), antigravity);
 });
 
 // A temporary config folder holding am/settings.json with text (or nothing when text is null); returns the file's path.
@@ -2052,7 +2062,9 @@ test('user files: the templates read as no setting, carry every built-in value a
   assert.ok(Array.isArray(data._about) && data._about.length > 0);
   for (const [key, v] of Object.entries(BUILTIN_MODELS)) {
     assert.equal(data.model[`_${key}`], v.model, key);
-    assert.equal(data.effort[`_${key}`], v.effort, key);
+    // A key without an effort (antigravity-opinion) gets no effort note: enabling one would be an error.
+    if (v.effort) assert.equal(data.effort[`_${key}`], v.effort, key);
+    else assert.ok(!Object.hasOwn(data.effort, `_${key}`), key);
   }
   assert.ok(Object.hasOwn(JSON.parse(settings), 'minFreeMemoryMB'));
   // Only a note for stageMcpServers: an orchestrator of 0.9.7 or older stops at the real key as unknown.
@@ -2062,7 +2074,7 @@ test('user files: the templates read as no setting, carry every built-in value a
   assert.deepEqual(Object.keys(BUILTIN_MODELS), USER_MODEL_KEYS.filter((k) => k !== 'default'));
   assert.deepEqual(readUserModels(userModels(t, enableNotes(models))), {
     model: Object.fromEntries(Object.entries(BUILTIN_MODELS).map(([k, v]) => [k, v.model])),
-    effort: Object.fromEntries(Object.entries(BUILTIN_MODELS).map(([k, v]) => [k, v.effort])),
+    effort: Object.fromEntries(Object.entries(BUILTIN_MODELS).filter(([, v]) => v.effort).map(([k, v]) => [k, v.effort])),
   });
   const noCodex = modelsTemplate({ ...BUILTIN_MODELS, 'codex-opinion': { model: '', effort: 'high' } });
   assert.ok(!Object.hasOwn(JSON.parse(noCodex).model, '_codex-opinion'));
@@ -2809,7 +2821,7 @@ test('user values equal to the frontmatter keep the slash call; an unreadable fr
   assert.deepEqual(evs(events(dir)), ['start', 'end']);
 
   // The opinion keys never change a stage session.
-  const opinion = userModels(t, '{"model":{"second-opinion":"sonnet","codex-opinion":"gpt-5"},"effort":{"second-opinion":"max","codex-opinion":"minimal"}}');
+  const opinion = userModels(t, '{"model":{"second-opinion":"sonnet","codex-opinion":"gpt-5","antigravity-opinion":"gemini-4-neon-low"},"effort":{"second-opinion":"max","codex-opinion":"minimal"}}');
   const op = makeRepo(t, { plan: SMALL, fake: { replies: ['AM_STAGE: NOTE'] } });
   const o = await run(op, ['check', 'demo'], { env: cfgEnv(opinion) });
   assert.equal(o.result.status, 'NOTE');

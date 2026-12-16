@@ -546,6 +546,11 @@ test('the am user models module and the orchestrator copy read the same files al
     ['codex model ampersand', '{"model":{"codex-opinion":"a&calc"}}', true],
     ['codex model digit first', '{"model":{"codex-opinion":"5-codex"}}', true],
     ['codex effort max', '{"effort":{"codex-opinion":"max"}}', true],
+    ['antigravity model', '{"model":{"antigravity-opinion":"gemini-4-neon-low"}}', false],
+    ['antigravity model space', '{"model":{"antigravity-opinion":"gemini 4"}}', true],
+    ['antigravity model ampersand', '{"model":{"antigravity-opinion":"a&calc"}}', true],
+    ['antigravity model digit first', '{"model":{"antigravity-opinion":"4-neon"}}', true],
+    ['antigravity effort', '{"effort":{"antigravity-opinion":"high"}}', true],
   ];
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-user-models-'));
   try {

@@ -798,9 +798,9 @@ function ensureIgnored(repo, dir) {
 // ------------------------------------------------------------------ 설정과 실행 문맥
 
 // PC 단위 사용자 모델 설정 파일 읽기. am 의 plugin/scripts/user-models.mjs 와 경로·검사·오류 문구가 같은 사본이다(플러그인끼리 import 하지 않음).
-export const USER_MODEL_KEYS = ['default', 'plan', 'do', 'check', 'commit', 'compact', 'run', 'split', 'second-opinion', 'codex-opinion'];
+export const USER_MODEL_KEYS = ['default', 'plan', 'do', 'check', 'commit', 'compact', 'run', 'split', 'second-opinion', 'codex-opinion', 'antigravity-opinion'];
 export const USER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-// 2차 의견 서브에이전트가 받는 별칭, 그리고 cmd /C 와 TOML -c 를 거치는 Codex 모델 이름·노력 수준.
+// 2차 의견 서브에이전트가 받는 별칭, 그리고 cmd /C 와 TOML -c 를 거치는 Codex 모델 이름·노력 수준. 모델 이름 규칙(CODEX_MODEL)은 codex-opinion 과 antigravity-opinion 이 함께 쓴다.
 export const OPINION_MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
 export const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 export const CODEX_MODEL = /^[A-Za-z][A-Za-z0-9._:-]*$/;
@@ -837,7 +837,9 @@ export function readUserModels(file) {
       if (!USER_MODEL_KEYS.includes(k)) return problem(`unknown key "${part}.${k}" (${k === 'implement' ? 'use "do"' : `use one of ${USER_MODEL_KEYS.join(', ')}`})`);
       if (part === 'model' && (typeof v !== 'string' || !v.trim())) return problem(`model.${k} must be a non-empty string (got ${JSON.stringify(v)})`);
       if (part === 'model' && k === 'second-opinion' && !OPINION_MODELS.includes(v)) return problem(`model.${k} must be one of ${OPINION_MODELS.join(', ')} (got ${JSON.stringify(v)})`);
-      if (part === 'model' && k === 'codex-opinion' && !CODEX_MODEL.test(v)) return problem(`model.${k} must start with a letter and use only letters, digits and . _ : - (got ${JSON.stringify(v)})`);
+      if (part === 'model' && (k === 'codex-opinion' || k === 'antigravity-opinion') && !CODEX_MODEL.test(v)) return problem(`model.${k} must start with a letter and use only letters, digits and . _ : - (got ${JSON.stringify(v)})`);
+      // antigravity-opinion 은 effort 가 모델 이름에 들어 있어 따로 받지 않는다.
+      if (part === 'effort' && k === 'antigravity-opinion') return problem(`effort.${k} is not allowed (the effort is part of the model name; set model.${k} instead, for example to a name ending in -high)`);
       const efforts = k === 'codex-opinion' ? CODEX_EFFORTS : USER_EFFORTS;
       if (part === 'effort' && !efforts.includes(v)) return problem(`effort.${k} must be one of ${efforts.join(', ')} (got ${JSON.stringify(v)})`);
       result[part][k] = v;
