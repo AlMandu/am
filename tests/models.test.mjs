@@ -48,6 +48,8 @@ test('values that would be silently ignored or unsafe are refused', () => {
   assert.match(problems((m) => { m.orchestrator.split.effort = 'huge'; }), /orchestrator\.split\.effort/);
   assert.match(problems((m) => { m.am['codex-opinion'].effort = 'max'; }), /am\.codex-opinion\.effort/); // Codex has no max
   assert.match(problems((m) => { m.am['codex-opinion'].model = 'gpt 5" & calc'; }), /am\.codex-opinion\.model/); // goes through cmd /C on Windows
+  for (const model of ['', 'gemini 4', 'gemini"4']) assert.match(problems((m) => { m.am['antigravity-opinion'].model = model; }), /am\.antigravity-opinion\.model: 글자로 시작/, JSON.stringify(model));
+  assert.match(problems((m) => { m.am['antigravity-opinion'].effort = 'high'; }), /am\.antigravity-opinion\.effort: effort 는 모델 이름으로 정하므로 빈 문자열/); // the effort is part of the model name
   assert.match(problems((m) => { m.am.review = { model: 'opus', effort: 'high' }; }), /am: 모르는 키 review/);
   assert.match(problems((m) => { delete m.orchestrator.run; }), /orchestrator: 빠진 키 run/);
   assert.match(problems((m) => { m.orchestrator = null; }), /orchestrator: 항목을 담은 객체여야 합니다/); // not a crash in check()
@@ -71,8 +73,9 @@ test('apply writes a changed value into every place that carries it, and check i
     m.am['second-opinion'].model = other(m.am['second-opinion'].model, ['sonnet', 'haiku']);
     const codex = m.am['codex-opinion'];
     m.am['codex-opinion'] = { model: other(codex.model, ['gpt-5.1-codex', 'o4-mini']), effort: other(codex.effort, ['medium', 'low']) };
+    m.am['antigravity-opinion'].model = other(m.am['antigravity-opinion'].model, ['gemini-4-neon-low', 'gemini-4-neon-medium']);
   });
-  const { commit, 'second-opinion': agent, 'codex-opinion': codex } = models.am;
+  const { commit, 'second-opinion': agent, 'codex-opinion': codex, 'antigravity-opinion': antigravity } = models.am;
   const { agent: autoAgent, 'relay-part': relayPart, 'relay-session': relaySession } = models['am-auto'];
   const { run, split } = models.orchestrator;
   assert.equal(check(base, models).length > 0, true, 'drift is reported before apply');
@@ -98,8 +101,10 @@ test('apply writes a changed value into every place that carries it, and check i
   assert.ok(script.includes(`\n  split: { model: '${split.model}', effort: '${split.effort}' },`));
   assert.ok(script.includes(`\n  commit: { model: '${commit.model}', effort: '${commit.effort}' },`), 'the commit stage follows am:commit');
   assert.ok(read(base, 'plugin/scripts/codex-opinion.mjs').includes(`\n  '-c', 'model=${codex.model}',\n  '-c', 'model_reasoning_effort=${codex.effort}',\n`));
+  assert.ok(changed.includes('plugin/scripts/antigravity-opinion.mjs') && read(base, 'plugin/scripts/antigravity-opinion.mjs').includes(`\nexport const ANTIGRAVITY_MODEL = '${antigravity.model}';\n`), 'antigravity script');
   const row = (label, v) => `| ${label} | \`${v.model}\` | \`${v.effort}\` |\n`;
   assert.ok(read(base, 'README.md').includes(row('`am:commit`', commit)) && read(base, 'README.md').includes(row('Codex 2차 의견', codex)));
+  assert.ok(read(base, 'README.md').includes(`| Antigravity 2차 의견 | \`${antigravity.model}\` | 모델 이름에 포함 |\n`), 'antigravity README row');
   assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 전달 에이전트(`am-auto:relay-part`)', relayPart)), 'relay-part README row');
   assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음)', relaySession)), 'relay-session README row');
   assert.ok(read(base, 'orchestrator/README.md').includes(row('커밋(`commit`)', commit)));
@@ -107,6 +112,7 @@ test('apply writes a changed value into every place that carries it, and check i
   assert.ok(userFiles.includes(`\n  commit: { model: '${commit.model}', effort: '${commit.effort}' },`));
   assert.ok(userFiles.includes(`\n  split: { model: '${split.model}', effort: '${split.effort}' },`));
   assert.ok(userFiles.includes(`\n  'codex-opinion': { model: '${codex.model}', effort: '${codex.effort}' },`));
+  assert.ok(userFiles.includes(`\n  'antigravity-opinion': { model: '${antigravity.model}', effort: '' },`));
 
   // An empty Codex model takes the flag out again, and the original values restore every file.
   apply(base, edit((m) => { m.am['codex-opinion'] = { model: '', effort: codex.effort }; }));
@@ -146,6 +152,7 @@ test('sync-shared writes missing or changed copies, stops on a lost replacement 
   assert.deepEqual(syncApply(base), { problems: [], changed: [] });
   assert.ok(read(base, 'util/scripts/codex-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   assert.ok(read(base, 'util/scripts/claude-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
+  assert.ok(read(base, 'util/scripts/antigravity-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   // One character changed in a source: both of its copies differ, and apply puts them back in line.
   const gate = path.join(base, 'plugin', 'hooks', 'gate.mjs');
   const gateText = read(base, 'plugin/hooks/gate.mjs');

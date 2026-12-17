@@ -9,13 +9,15 @@ import { task, planOf, CHAIN, makeRepo, prepared, statusJson } from './orchestra
 // ------------------------------------------------------------------ 흐름
 
 test('계획이 "너무 크다"고 하면 하위 작업으로 나눠 진행한다', () => {
-  const r = prepared({ scenario: { plan: { 't02-b': ['TOO_BIG'] } } });
+  const r = prepared({ scenario: { plan: { 't02-b': ['TOO_BIG'] }, searches: ['t02-b'] } });
   const run = r.orch('run');
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(r.statusOf(), { T01: 'done', T02: 'split', 'T02.1': 'done', 'T02.2': 'done', T03: 'done' });
   const plan = JSON.parse(readFileSync(path.join(r.runDir(), 'tasks.json'), 'utf8'));
   assert.deepEqual(plan.tasks.map((t) => t.id), ['T01', 'T02.1', 'T02.2', 'T03']);
   assert.equal(plan.splitHistory[0].id, 'T02');
+  const searches = ['T02: Antigravity web search: node fs rename', 'T02: Antigravity may have run web searches that are not shown here.'];
+  assert.deepEqual(statusJson(r).webSearches, searches, '다시 나뉜 부모 작업의 검색어도 남는다');
 });
 
 test('재분할 깊이 한도에 닿으면 막힘으로 남긴다', () => {

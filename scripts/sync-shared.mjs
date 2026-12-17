@@ -26,6 +26,12 @@ export const COPIES = [
     // The copy reads the reviewer instructions from the copy beside it, not from an agents/ folder.
     replace: [["'..', 'agents', 'second-opinion.md')", "'second-opinion.md')"]],
   },
+  {
+    source: 'plugin/scripts/antigravity-opinion.mjs',
+    copies: ['util/scripts/antigravity-opinion.mjs', 'auto/scripts/antigravity-opinion.mjs'],
+    // The copy reads the reviewer instructions from the copy beside it, not from an agents/ folder.
+    replace: [["'..', 'agents', 'second-opinion.md')", "'second-opinion.md')"]],
+  },
   { source: 'plugin/agents/second-opinion.md', copies: ['util/scripts/second-opinion.md', 'auto/scripts/second-opinion.md'] },
 ];
 

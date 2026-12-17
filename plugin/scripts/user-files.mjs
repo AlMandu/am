@@ -22,6 +22,7 @@ export const BUILTIN_MODELS = {
   split: { model: 'opus', effort: 'high' },
   'second-opinion': { model: 'opus', effort: 'high' },
   'codex-opinion': { model: 'gpt-6.1-sol', effort: 'high' },
+  'antigravity-opinion': { model: 'gemini-4-neon-high', effort: '' },
 };
 
 // Link errors that mean the file system has no hard links; only these fall back to a direct `wx` write.
@@ -34,10 +35,11 @@ export function modelsTemplate(builtin = BUILTIN_MODELS) {
     'Keys starting with "_" are notes and are not used. Remove the "_" from a key to use its value.',
     'Changing a value but keeping the "_" changes nothing.',
     'The values below were the defaults when this file was created; the current defaults are in the model and effort table of the am README.',
-    'The "default" key sets every stage session you do not name (not the second-opinion and codex-opinion keys).',
+    'The "default" key sets every stage session you do not name (not the second-opinion, codex-opinion and antigravity-opinion keys).',
     'A model is an alias (opus, sonnet, ...) or a full model ID.',
     `An effort is one of ${USER_EFFORTS.join(', ')}.`,
     `The second-opinion model is one of ${OPINION_MODELS.join(', ')}; the codex-opinion effort is one of ${CODEX_EFFORTS.join(', ')}.`,
+    'The antigravity-opinion key takes a model only; its effort is part of the model name.',
   ];
   if (noCodexModel) about.push("Without a codex-opinion model, Codex uses the user's own codex config.");
   const notes = (part) => Object.fromEntries(Object.entries(builtin).filter(([, v]) => v[part]).map(([key, v]) => [`_${key}`, v[part]]));

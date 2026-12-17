@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { applySplit, argsKey, claudeArgs, cmdExeArgs, codexOpinionRules, DEFAULT_MAX_SESSIONS, defaults, globToRegExp, lastMarker, mayOverlap, merge, nextTask, parallelism, parseArgs, parseResult, pickInstalledAm, readUserModels, recordHeld, STAGE_DEFAULTS, stageOverridden, startable, userModelsFile, resolveCommand, SCRATCH_NOTE, SYSTEM, UNQUOTED_NOTE, validatePlan, verdictFromFile, viaCmdExe, winQuote } from '../orchestrator/scripts/orchestrator.mjs';
+import { applySplit, argsKey, claudeArgs, cmdExeArgs, DEFAULT_MAX_SESSIONS, defaults, globToRegExp, lastMarker, mayOverlap, merge, nextTask, opinionRules, parallelism, parseArgs, parseResult, pickInstalledAm, readUserModels, recordHeld, STAGE_DEFAULTS, stageOverridden, startable, userModelsFile, resolveCommand, SCRATCH_NOTE, SYSTEM, UNQUOTED_NOTE, validatePlan, verdictFromFile, viaCmdExe, winQuote } from '../orchestrator/scripts/orchestrator.mjs';
 import { task, planOf, CHAIN, own, DEF, M1, M2, E1, E2, E3, prepared, tmp } from './orchestrator-helpers.mjs';
 
 // ------------------------------------------------------------------ 순수 함수
@@ -169,29 +169,34 @@ test('claudeArgs: 단계별 권한과 이어 가기', () => {
   }
 });
 
-test('claudeArgs: 계획 묶음 세션은 am 의 codex-opinion.mjs 하나만 더 실행할 수 있다', () => {
+const OPINION_SCRIPTS = ['codex-opinion.mjs', 'antigravity-opinion.mjs'];
+
+test('claudeArgs: 계획 묶음 세션은 am 의 2차 의견 스크립트 둘만 더 실행할 수 있다', () => {
   const cfg = defaults();
   const am = path.join(os.tmpdir(), 'am plugin');
-  const script = `${am.split(path.sep).join('/')}/scripts/codex-opinion.mjs`;
   for (const phase of ['plan', 'answer', 'probe']) {
     const a = claudeArgs(cfg, phase, { prompt: 'x', amRoot: am });
     const allow = a[a.indexOf('--allowedTools') + 1].split(',');
-    assert.ok(allow.includes(`Bash(node "${script}" *)`) && allow.includes(`Bash(node ${script} *)`), phase);
-    assert.ok(allow.includes(`Bash(node "${am}/scripts/codex-opinion.mjs" *)`), '세션이 적는 모양: 플러그인 경로 그대로 + /scripts/...');
-    assert.ok(!allow.some((r) => /codex exec|^Bash$|Bash\(node \*/.test(r)), 'codex 나 node 를 통째로 열지 않는다');
+    for (const name of OPINION_SCRIPTS) {
+      const script = `${am.split(path.sep).join('/')}/scripts/${name}`;
+      assert.ok(allow.includes(`Bash(node "${script}" *)`) && allow.includes(`Bash(node ${script} *)`), `${phase} ${name}`);
+      assert.ok(allow.includes(`Bash(node "${am}/scripts/${name}" *)`), `${name}: 세션이 적는 모양: 플러그인 경로 그대로 + /scripts/...`);
+    }
+    assert.ok(!allow.some((r) => /codex exec|\(agy|^(?:Bash|PowerShell)$|\(node \*/.test(r)), 'codex, agy, node 를 통째로 열지 않는다');
+    assert.ok(allow.filter((r) => /\(node /.test(r)).every((r) => OPINION_SCRIPTS.some((name) => r.includes(`scripts${path.sep}${name}`) || r.includes(`scripts/${name}`))), '다른 node 스크립트는 열지 않는다');
   }
-  assert.deepEqual(codexOpinionRules(''), [], 'am 경로를 모르면 열지 않는다');
+  assert.deepEqual(opinionRules(''), [], 'am 경로를 모르면 열지 않는다');
   const without = claudeArgs(cfg, 'plan', { prompt: 'x' });
-  assert.ok(!without[without.indexOf('--allowedTools') + 1].includes('codex-opinion'));
-  for (const phase of ['split', 'commit']) {
+  assert.ok(!without[without.indexOf('--allowedTools') + 1].includes('-opinion'));
+  for (const phase of ['split', 'implement', 'check', 'commit']) {
     const a = claudeArgs(cfg, phase, { prompt: 'x', amRoot: am });
-    assert.ok(!a.join(' ').includes('codex-opinion'), phase);
+    assert.ok(!a.join(' ').includes('-opinion'), phase);
   }
   assert.equal(cfg.timeoutMin.plan, 75, '2차 의견 토론까지 들어가는 계획 세션의 시간');
   assert.equal(cfg.timeoutMin.answer, 75);
 });
 
-test('claudeArgs: am 폴더를 여러 개 주면 계획 묶음 세션만 각 폴더의 codex-opinion.mjs 를 연다', () => {
+test('claudeArgs: am 폴더를 여러 개 주면 계획 묶음 세션만 각 폴더의 2차 의견 스크립트를 연다', () => {
   const cfg = defaults();
   const [a, b] = ['am-a', 'am-b'].map((n) => path.join(os.tmpdir(), n));
   const allow = (phase, amRoot) => {
@@ -199,10 +204,10 @@ test('claudeArgs: am 폴더를 여러 개 주면 계획 묶음 세션만 각 폴
     return args.includes('--allowedTools') ? args[args.indexOf('--allowedTools') + 1].split(',') : [];
   };
   const rules = allow('plan', [a, b, a]);
-  for (const root of [a, b]) assert.ok(rules.includes(`Bash(node "${path.join(root, 'scripts', 'codex-opinion.mjs')}" *)`), root);
+  for (const root of [a, b]) for (const name of OPINION_SCRIPTS) assert.ok(rules.includes(`Bash(node "${path.join(root, 'scripts', name)}" *)`), `${root} ${name}`);
   assert.equal(rules.length, new Set(rules).size, '같은 규칙을 두 번 넣지 않는다');
   assert.deepEqual(allow('plan', [a]), allow('plan', a), '하나짜리 배열은 문자열과 같다');
-  for (const phase of ['implement', 'check', 'commit', 'split']) assert.ok(!allow(phase, [a, b]).some((r) => r.includes('codex-opinion')), phase);
+  for (const phase of ['implement', 'check', 'commit', 'split']) assert.ok(!allow(phase, [a, b]).some((r) => r.includes('-opinion')), phase);
 });
 
 test('pickInstalledAm: 설치된 am 이 기록과 다르면 그쪽을 쓰고, 고를 근거가 없으면 멈춘다', () => {
@@ -246,7 +251,7 @@ test('cmd.exe 를 거치는 claude(Windows 의 npm .cmd): 따옴표 든 허용 �
     const after = safe[i + 1].split(',');
     assert.ok(before.some((r) => r.includes('"')), phase);
     assert.deepEqual(after, before.filter((r) => !r.includes('"')), phase);
-    assert.ok(after.includes(`Bash(node ${am.split(path.sep).join('/')}/scripts/codex-opinion.mjs *)`), phase);
+    for (const name of OPINION_SCRIPTS) assert.ok(after.includes(`Bash(node ${am.split(path.sep).join('/')}/scripts/${name} *)`), `${phase} ${name}`);
     assert.deepEqual(safe.filter((_, k) => k !== i + 1), args.filter((_, k) => k !== i + 1), '다른 인자는 그대로');
     assert.doesNotThrow(() => safe.map(winQuote), phase);
     assert.throws(() => args.map(winQuote), '빼지 않으면 winQuote 가 멈춘다(고치기 전의 모습)');

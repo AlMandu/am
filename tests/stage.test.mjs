@@ -154,18 +154,20 @@ test('permissions: each stage gets only what it needs, push only in push mode', 
   // The compaction session reads, and writes only the picked task files: no shell at all.
   const compact = permissions('compact');
   assert.equal(compact.mode, 'dontAsk');
-  // Only the plan stage may run the Codex script: of the core am only, in both quote forms.
+  // Only the plan stage may run the Codex and Antigravity scripts: of the core am only, in both quote forms.
   assert.deepEqual(CODEX_STAGES, ['plan']);
   for (const s of CODEX_STAGES) {
     const p = permissions(s, { amRoot: '/am' });
-    assert.ok(p.allow.includes('Bash(node "/am/scripts/codex-opinion.mjs" *)') && p.allow.includes('Bash(node /am/scripts/codex-opinion.mjs *)'), s);
-    assert.ok(p.allow.filter((r) => r.includes('codex-opinion')).every((r) => r.split('\\').join('/').includes('/am/scripts/codex-opinion.mjs')), s);
+    for (const name of ['codex-opinion', 'antigravity-opinion']) {
+      assert.ok(p.allow.includes(`Bash(node "/am/scripts/${name}.mjs" *)`) && p.allow.includes(`Bash(node /am/scripts/${name}.mjs *)`), `${s}: ${name}`);
+      assert.ok(p.allow.filter((r) => r.includes(name)).every((r) => r.split('\\').join('/').includes(`/am/scripts/${name}.mjs`)), `${s}: ${name}`);
+    }
     assert.equal(p.allow.length, new Set(p.allow).size, `${s}: no duplicate rule`);
     assert.ok(!p.allow.includes('Bash') && !p.allow.includes('Edit') && !p.allow.includes('PowerShell'), s);
   }
   for (const s of ['do', 'check', 'commit', 'handover', 'compact']) {
     const p = permissions(s, { amRoot: '/am', orchRoot: '/orch', slug: 'demo' });
-    assert.ok(!p.allow.some((r) => r.includes('codex-opinion')), s);
+    assert.ok(!p.allow.some((r) => /(?:codex|antigravity)-opinion/.test(r)), s);
   }
   assert.ok(!permissions('commit', { amRoot: '/am' }).allow.some((r) => r.includes('node')), 'commit runs no node script');
   assert.deepEqual(compact.allow, ['Read', 'Glob', 'Grep']);
@@ -274,7 +276,7 @@ test('instructions: slash call of the stage skill, unattended rules written out 
     const { system } = instructions(s, 'demo');
     // The same rules as am-auto:multi's "Running without stops" (user decision: a copy written for stage sessions, kept in step by this test).
     assert.match(system, /the mark \(auto-decided\), translated into the plan's language \(\(자동 결정\) in a Korean plan\)/, s);
-    for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the two reviewers of a technical choice still split on it after their rounds']) assert.ok(system.includes(stop), `${s}: ${stop}`);
+    for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the reviewers of a technical choice still split on it, with no majority, after their rounds']) assert.ok(system.includes(stop), `${s}: ${stop}`);
     assert.match(system, /marked OPEN[\s\S]*AM_STAGE: NEEDS_DECISION/, s);
     for (const m of MARKS[s]) assert.ok(system.includes(`AM_STAGE: ${m}`), `${s}: ${m}`);
     // Every stage kind gets the one-command line, once: the permission rules of most stages match one plain command only.
@@ -286,7 +288,7 @@ test('instructions: slash call of the stage skill, unattended rules written out 
     assert.ok(!system.includes(pushOk), `${s}: no push confirmation without push`);
     // The last stop: plan cannot be planned, check has none (am:check always ends with a verdict), the rest cannot finish.
     if (s === 'plan') assert.ok(system.includes('the request cannot be planned') && !system.includes('cannot finish (below)'), s);
-    else if (s === 'check') assert.ok(!system.includes('cannot finish') && !system.includes('cannot be planned') && system.includes('or when the two reviewers of a technical choice still split on it after their rounds.\n'), s);
+    else if (s === 'check') assert.ok(!system.includes('cannot finish') && !system.includes('cannot be planned') && system.includes('or when the reviewers of a technical choice still split on it, with no majority, after their rounds.\n'), s);
     else assert.ok(system.includes('this stage cannot finish (below)'), s);
   }
   // The commit stage ends with BLOCKED when a commit is blocked or fails; the hook line keeps only what is the hook's own.
@@ -304,7 +306,7 @@ test('instructions: slash call of the stage skill, unattended rules written out 
   // only reach the handover stage, whose rules name them on their own ("any question of its Prepare step, are stops");
   // an empty request, an unclear push keyword, an unreadable skill file and BLOCK after the retry belong to the
   // session running the skill, so a stage session has them as "this stage cannot finish" or "the request cannot be planned".
-  for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "The user's or project's instructions say the next action needs confirmation", 'The two reviewers of a technical choice still split on it after their rounds']) assert.ok(AUTO.includes(stop), stop);
+  for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "The user's or project's instructions say the next action needs confirmation", 'The reviewers of a technical choice still split on it, with no majority, after their rounds']) assert.ok(AUTO.includes(stop), stop);
   // Through cmd.exe (claude.cmd) only the unquoted rules for node scripts survive; those sessions are told the form.
   assert.match(instructions('handover', 'demo', { unquoted: true }).system, /Run node scripts with the path unquoted/);
   assert.doesNotMatch(instructions('handover', 'demo').system, /path unquoted/);
@@ -353,7 +355,7 @@ test('instructions: solo changes three sentences of the unattended rules (four i
     assert.ok(!system.includes('This stage starts in a new session'), `${s}: no read rule without soloRead`);
     // The fixed wording of the stage rules holds in the solo form too.
     assert.match(system, /the mark \(auto-decided\), translated into the plan's language \(\(자동 결정\) in a Korean plan\)/, s);
-    for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the two reviewers of a technical choice still split on it after their rounds']) assert.ok(system.includes(stop), `${s}: ${stop}`);
+    for (const stop of ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the reviewers of a technical choice still split on it, with no majority, after their rounds']) assert.ok(system.includes(stop), `${s}: ${stop}`);
     assert.match(system, /marked OPEN[\s\S]*AM_STAGE: NEEDS_DECISION/, s);
     for (const m of MARKS[s]) assert.ok(system.includes(`AM_STAGE: ${m}`), `${s}: ${m}`);
     assert.ok(system.includes(`\n${oneCommand}\n`), `${s}: one command per call`);
@@ -387,7 +389,7 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.deepEqual(AGENT_STAGES, STAGES);
   const runId = 'mgs1x2y3-a1b2c3';
   const ownRoot = path.join(REPO, 'auto');
-  const stops = ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the two reviewers of a technical choice still split on it after their rounds'];
+  const stops = ['delete user data or files that existed before this run, change a saved-data format, or migrate data', 'change anything outside this repository (other folders, external services, installed packages)', "the user's or the project's instructions say it needs confirmation", 'the reviewers of a technical choice still split on it, with no majority, after their rounds'];
   const pushOk = '(the push keyword is that confirmation for the push)';
   for (const { stage, push, fix, part, slug } of agentCombos()) {
     const name = `${stage} push ${push} fix ${fix} part ${part}`;
@@ -401,6 +403,8 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.ok(text.endsWith(`\n${status}\n`), `${name}: the status line is last`);
     assert.deepEqual([...text.matchAll(/AM_STAGE:/g)].length, 1, `${name}: one AM_STAGE`);
     assert.ok(text.includes(`- Before you end, write ${reply} whole with the Write tool:`), `${name}: the report rule`);
+    // A stage that runs again without asking Antigravity must not drop the search lines of its earlier run.
+    assert.ok(text.includes('If that file already exists, read it first and keep every line in it that holds `Antigravity web search: ` or `Antigravity may have run web searches that are not shown here.` unchanged'), `${name}: the search lines stay`);
     assert.ok(text.includes(`repeat the card in ${reply}, and end with the status NEEDS_DECISION`), name);
     assert.ok(text.includes('with the line `<!-- am:card OPEN -->` right before each card and the line `<!-- am:card end -->` right after it'), `${name}: card marks`);
     assert.ok(text.includes('this stage runs again as a new subagent'), name);
@@ -413,6 +417,9 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.equal(text.includes('claude-opinion.mjs'), stage === 'plan', name);
     if (stage === 'plan') {
       assert.ok(text.includes(`\`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\``) && text.includes('`--as 1`') && text.includes('`--as 2`'), name);
+      // Two Claude reviewers only when neither outside reviewer is installed; a failure (another exit code) keeps one.
+      assert.ok(text.includes('Run it once, except when the Codex command and the Antigravity command both ended with exit code 2 (neither is installed): then run it twice instead, with `--as 1` as Claude 1 and with `--as 2` as Claude 2.'), name);
+      assert.ok(text.includes("run read-only git commands, the Codex and Antigravity second-opinion commands of the skill's rules and the Claude reviewer command below."), name);
       assert.equal(text.includes('## Parts'), !part, name);
       assert.equal(text.includes('This is a part plan'), part, name);
       assert.ok(!text.includes('solo-context'), name);
@@ -451,7 +458,7 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.doesNotMatch(rule, /session|AM_STAGE/i, name);
   }
   const doRule = worktreeRule('do', 'demo', worktree);
-  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'left to the check stage', 'C:/r/.am/']) assert.ok(doRule.includes(s), s);
+  for (const s of ["The one exception is the skill's Codex and Antigravity second-opinion commands", '`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'left to the check stage', 'C:/r/.am/']) assert.ok(doRule.includes(s), s);
   assert.ok(worktreeRule('do', 'demo', { ...worktree, fix: true }).includes('Work in this folder, not in the worktree'));
   for (const s of ['exactly one commit', 'Do not unstage anything']) assert.ok(worktreeRule('commit', 'demo', worktree).includes(s), s);
   assert.ok(worktreeRule('commit', 'demo', { push: true }).includes('the gate could not run'));
@@ -1886,6 +1893,8 @@ test('user models: a missing file is empty; notes are dropped and a BOM is allow
   assert.deepEqual(readUserModels(userModels(t, JSON.stringify(opinion))), opinion);
   for (const m of OPINION_MODELS) assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ model: { 'second-opinion': m } }))), { model: { 'second-opinion': m }, effort: {} });
   for (const e of CODEX_EFFORTS) assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ effort: { 'codex-opinion': e } }))), { model: {}, effort: { 'codex-opinion': e } });
+  const antigravity = { model: { 'antigravity-opinion': 'gemini-4-neon-low' }, effort: {} };
+  assert.deepEqual(readUserModels(userModels(t, JSON.stringify({ model: antigravity.model }))), antigravity);
 });
 
 test('user models: every broken file is one error line naming the file and the problem', (t) => {
@@ -1913,6 +1922,12 @@ test('user models: every broken file is one error line naming the file and the p
     ['{"model":{"codex-opinion":"5-codex"}}', 'start with a letter'],
     ['{"model":{"codex-opinion":""}}', 'non-empty'],
     ['{"effort":{"codex-opinion":"max"}}', 'minimal, low, medium, high, xhigh'],
+    ['{"model":{"antigravity-opinion":"gemini 4"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":"a&calc"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":"4-neon"}}', 'start with a letter'],
+    ['{"model":{"antigravity-opinion":""}}', 'non-empty'],
+    ['{"effort":{"antigravity-opinion":"high"}}', 'model name'],
+    ['{"effort":{"antigravity-opinion":""}}', 'model name'],
   ];
   for (const [text, word] of cases) {
     const file = userModels(t, text);
@@ -1945,6 +1960,8 @@ test('user models: an opinion key takes its own value, else the built-in, never 
   const cfg = { model: { default: 'sonnet', 'second-opinion': 'haiku' }, effort: { default: 'low', 'codex-opinion': 'minimal' } };
   assert.deepEqual(resolveOwn(cfg, 'second-opinion', builtin), { model: 'haiku', effort: 'high' });
   assert.deepEqual(resolveOwn(cfg, 'codex-opinion', { model: '', effort: 'xhigh' }), { model: '', effort: 'minimal' });
+  const antigravity = { model: 'gemini-4-neon-high', effort: '' };
+  assert.deepEqual(resolveOwn({ model: { default: 'sonnet' }, effort: { default: 'low' } }, 'antigravity-opinion', antigravity), antigravity);
 });
 
 // A temporary config folder holding am/settings.json with text (or nothing when text is null); returns the file's path.
@@ -2052,7 +2069,9 @@ test('user files: the templates read as no setting, carry every built-in value a
   assert.ok(Array.isArray(data._about) && data._about.length > 0);
   for (const [key, v] of Object.entries(BUILTIN_MODELS)) {
     assert.equal(data.model[`_${key}`], v.model, key);
-    assert.equal(data.effort[`_${key}`], v.effort, key);
+    // A key without an effort (antigravity-opinion) gets no effort note: enabling one would be an error.
+    if (v.effort) assert.equal(data.effort[`_${key}`], v.effort, key);
+    else assert.ok(!Object.hasOwn(data.effort, `_${key}`), key);
   }
   assert.ok(Object.hasOwn(JSON.parse(settings), 'minFreeMemoryMB'));
   // Only a note for stageMcpServers: an orchestrator of 0.9.7 or older stops at the real key as unknown.
@@ -2062,7 +2081,7 @@ test('user files: the templates read as no setting, carry every built-in value a
   assert.deepEqual(Object.keys(BUILTIN_MODELS), USER_MODEL_KEYS.filter((k) => k !== 'default'));
   assert.deepEqual(readUserModels(userModels(t, enableNotes(models))), {
     model: Object.fromEntries(Object.entries(BUILTIN_MODELS).map(([k, v]) => [k, v.model])),
-    effort: Object.fromEntries(Object.entries(BUILTIN_MODELS).map(([k, v]) => [k, v.effort])),
+    effort: Object.fromEntries(Object.entries(BUILTIN_MODELS).filter(([, v]) => v.effort).map(([k, v]) => [k, v.effort])),
   });
   const noCodex = modelsTemplate({ ...BUILTIN_MODELS, 'codex-opinion': { model: '', effort: 'high' } });
   assert.ok(!Object.hasOwn(JSON.parse(noCodex).model, '_codex-opinion'));
@@ -2758,15 +2777,17 @@ test('skillDefaults reads the frontmatter exactly; inlineSkill drops it and fill
   assert.equal(inlinePrompt('demo', 'check', 'am:check'), 'Follow the instructions in .am/demo/skill-check.md exactly. They are the am:check skill, invoked by the user with the arguments already filled in.');
 });
 
-test('the plan stage allows the Codex command exactly as an inline skill body writes it', () => {
+test('the plan stage allows the Codex and Antigravity commands exactly as an inline skill body writes them', () => {
   const roots = [AM, ...(process.platform === 'win32' ? ['C:\\Users\\me\\.claude\\plugins\\cache\\am-workflow\\am\\0.1.28'] : [])];
   for (const stage of ['plan']) {
     for (const root of roots) {
       const body = inlineSkill(skillText(stage), 'x', root);
-      const file = /node "([^"]+codex-opinion\.mjs)"/.exec(body)[1];
-      assert.equal(file, `${root.split(path.sep).join('/')}/scripts/codex-opinion.mjs`);
       const { allow } = permissions(stage, { amRoot: root });
-      assert.ok(allow.includes(`Bash(node "${file}" *)`) && allow.includes(`Bash(node ${file} *)`), `${stage}: ${root}`);
+      for (const name of ['codex-opinion', 'antigravity-opinion']) {
+        const file = new RegExp(`node "([^"]+${name}\\.mjs)"`).exec(body)[1];
+        assert.equal(file, `${root.split(path.sep).join('/')}/scripts/${name}.mjs`);
+        assert.ok(allow.includes(`Bash(node "${file}" *)`) && allow.includes(`Bash(node ${file} *)`), `${stage}: ${root}`);
+      }
     }
   }
 });
@@ -2809,7 +2830,7 @@ test('user values equal to the frontmatter keep the slash call; an unreadable fr
   assert.deepEqual(evs(events(dir)), ['start', 'end']);
 
   // The opinion keys never change a stage session.
-  const opinion = userModels(t, '{"model":{"second-opinion":"sonnet","codex-opinion":"gpt-5"},"effort":{"second-opinion":"max","codex-opinion":"minimal"}}');
+  const opinion = userModels(t, '{"model":{"second-opinion":"sonnet","codex-opinion":"gpt-5","antigravity-opinion":"gemini-4-neon-low"},"effort":{"second-opinion":"max","codex-opinion":"minimal"}}');
   const op = makeRepo(t, { plan: SMALL, fake: { replies: ['AM_STAGE: NOTE'] } });
   const o = await run(op, ['check', 'demo'], { env: cfgEnv(opinion) });
   assert.equal(o.result.status, 'NOTE');
