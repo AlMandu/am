@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { enforceRequired } from '../orchestrator/scripts/orchestrator.mjs';
+import { enforceRequired, SEARCH_NOTE } from '../orchestrator/scripts/orchestrator.mjs';
 import { here, ORCH, PLUGIN, task, planOf, tmp, makeRepo, prepared, statusJson } from './orchestrator-helpers.mjs';
 
 // ------------------------------------------------------------------ 흐름
@@ -78,9 +78,12 @@ test('구현은 am:do 로 부르고, 묻는 자리는 am-auto:multi 와 같은 �
   const impl = sys('/am:do t01-a');
   assert.match(impl, /with the steps of the am:do skill[\s\S]*do not use the am:check skill/);
   assert.match(impl, /record it under Decisions in plan\.md with a one-line reason and the mark \(auto-decided\)[\s\S]*Done marks that do not match the files/);
-  assert.match(impl, /Stop only when a step's Check fails and you cannot fix it, when the two reviewers of a technical choice still split on it after that round \(write its decision card under Decisions in plan\.md, marked OPEN\), or when the next action would delete user data/);
-  assert.match(impl, /A technical choice its two reviewers still split on is never auto-decided/);
+  assert.match(impl, /Stop only when a step's Check fails and you cannot fix it, when the reviewers of a technical choice still split on it, with no majority, after that round \(write its decision card under Decisions in plan\.md, marked OPEN\), or when the next action would delete user data/);
+  assert.match(impl, /A technical choice its reviewers still split on, with no majority, is never auto-decided/);
+  assert.ok(impl.includes(SEARCH_NOTE('t01-a')), '구현 세션도 검색어를 적는다');
   const plan = sys('/am:plan Plan task');
+  assert.ok(plan.includes(SEARCH_NOTE('t01-a')), '계획 세션이 검색어를 적는다');
+  assert.match(plan, /the Codex and Antigravity second-opinion commands of the skill's rules, with their brief saved as \.am\/t01-a\/opinion-<round>\.md[\s\S]*those two second-opinion commands are the only exception/);
   assert.match(plan, /take your recommendation, record it under Decisions in plan\.md[\s\S]*\(자동 결정\) in a Korean plan[\s\S]*Leave a decision open only when the plan cannot avoid one of the following/);
   assert.match(sys('Split the design document'), /Do not ask about technical choices: the plan step of each task settles them/);
   const report = readFileSync(path.join(r.runDir(), 'report.md'), 'utf8');
@@ -214,7 +217,8 @@ test('am 을 업데이트한 뒤 doctor 없이 이어 가면 split·run 이 설�
   const manifest = path.join(newer, '.claude-plugin', 'plugin.json');
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '99.0.0' }));
   const list = (...roots) => JSON.stringify([{ id: 'other@x', enabled: true, installPath: PLUGIN }, ...roots.map((p) => ({ id: 'am@am-workflow', enabled: true, installPath: p })), { id: 'am@old', enabled: false, installPath: PLUGIN }, { id: 'am@synced', enabled: true, installPath: '' }]); // 다른 곳에 가려진 동기화 사본은 경로가 비어 있다
-  const rule = (root) => `Bash(node "${path.join(root, 'scripts', 'codex-opinion.mjs')}" *)`;
+  const OPINION_SCRIPTS = ['codex-opinion.mjs', 'antigravity-opinion.mjs'];
+  const rule = (root, name) => `Bash(node "${path.join(root, 'scripts', name)}" *)`;
   // 목록을 읽지 못하면 기록된 am 을 그대로 쓰고 알린다
   const s = r.orch('split', path.join(r.repo, 'docs', 'design.md'));
   assert.equal(s.code, 0, s.out);
@@ -237,8 +241,8 @@ test('am 을 업데이트한 뒤 doctor 없이 이어 가면 split·run 이 설�
   assert.match(run.out, /am 99\.0\.0 /);
   const allow = r.calls().find((c) => c.prompt.startsWith('/am:plan Plan task')).argv;
   const allowed = allow[allow.indexOf('--allowedTools') + 1];
-  assert.ok(allowed.includes(rule(newer)), allowed);
-  assert.ok(!allowed.includes(rule(PLUGIN)), '옛 경로는 열지 않는다');
+  for (const name of OPINION_SCRIPTS) assert.ok(allowed.includes(rule(newer, name)), allowed);
+  for (const name of OPINION_SCRIPTS) assert.ok(!allowed.includes(rule(PLUGIN, name)), '옛 경로는 열지 않는다');
 
   // 목록이 없으면 기록된 경로의 규칙으로 진행한다
   const o = makeRepo({ plan: planOf([task('T01', 't01-a')]), config: { amPluginRoot: '' } });
@@ -248,7 +252,7 @@ test('am 을 업데이트한 뒤 doctor 없이 이어 가면 split·run 이 설�
   assert.equal(oRun.code, 0, oRun.out);
   assert.match(oRun.out, /설치된 am 을 확인하지 못해/);
   const oArgv = o.calls().find((c) => c.prompt.startsWith('/am:plan Plan task')).argv;
-  assert.ok(oArgv[oArgv.indexOf('--allowedTools') + 1].includes(rule(PLUGIN)));
+  for (const name of OPINION_SCRIPTS) assert.ok(oArgv[oArgv.indexOf('--allowedTools') + 1].includes(rule(PLUGIN, name)), name);
 });
 
 // ------------------------------------------------------------------ 빌드 도구가 다시 쓰는 파일

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { task, planOf, DEF, M1, E1, makeRepo, prepared, statusJson } from './orchestrator-helpers.mjs';
+import { task, planOf, own, DEF, M1, E1, makeRepo, prepared, statusJson } from './orchestrator-helpers.mjs';
 
 // ------------------------------------------------------------------ 스킬이 몰기 위한 기능: status --json, 잠금, am 찾기
 
@@ -105,6 +105,45 @@ test('진행 소식: 세션이 2차 의견으로 정한 선택은 한 번만 알
   const report = readFileSync(path.join(r.repo, st.run.report), 'utf8');
   assert.match(report, /## 사용자 대신 정한 것 \(자동 결정\)\n\n없음\n\n## 2차 의견으로 정한 것\n\n- T01: C1 저장 방식: 파일 - 이유 \(second opinion, Codex agreed\)\n\n## 실행 확인/);
   assert.ok(!report.includes('no second opinion'));
+  assert.deepEqual(st.webSearches, []);
+  assert.ok(!report.includes('웹에서 검색한 것'), '검색이 없으면 절도 없다');
+});
+
+test('Antigravity 검색어: 오류로 끝난 세션이 적은 줄까지 실행 기록으로 옮겨 상태와 보고서에 보이고, 다른 글은 옮기지 않는다', () => {
+  const r = prepared({ plan: planOf([task('T01', 't01-a'), task('T02', 't02-b', ['T01'])]), scenario: { opinions: ['t01-a'], searches: ['t01-a'], implement: { 't01-a': ['CRASH', 'DONE'] } } });
+  assert.notEqual(r.orch('run').code, 0);
+  const want = ['T01: Antigravity web search: node fs rename', 'T01: Antigravity may have run web searches that are not shown here.', 'T01: Antigravity web search: windows file lock'];
+  const st = statusJson(r);
+  assert.deepEqual(st.webSearches, want, '같은 줄은 한 번만');
+  assert.ok(!existsSync(path.join(r.repo, '.am', 't01-a', 'web-searches.md')), '옮긴 뒤 원본을 지운다');
+  assert.ok(!readFileSync(path.join(r.runDir(), 'T01', 'web-searches.md'), 'utf8').includes('other text'));
+  assert.equal(r.orch('run').code, 0);
+  assert.deepEqual(statusJson(r).webSearches, want);
+  const report = readFileSync(path.join(r.repo, st.run.report), 'utf8');
+  assert.ok(report.includes(`(second opinion, Codex agreed)\n\n## Antigravity 가 웹에서 검색한 것\n\n${want.map((l) => `- ${l}\n`).join('')}\n## 실행 확인`), report);
+});
+
+test('Antigravity 검색어: 중단된 세션이 남긴 줄은 작업 공간을 지우는 retry --from plan 과 사람이 끝낸 done 에서도 남는다', () => {
+  const left = 'Antigravity web search: left by an interrupted session';
+  const w = prepared({ plan: planOf([own('T01', 't01-a'), own('T03', 't03-c')]), scenario: { implement: { 't03-c': ['BLOCKED', 'DONE'] }, waitFor: { 'implement:t01-a': 'plan:t03-c', 'commit:t01-a': 'implement:t03-c' } } });
+  w.orch('run');
+  const ws = w.state().tasks.T03.worktree;
+  assert.ok(ws, '별도 작업 공간에서 막혔다');
+  writeFileSync(path.join(w.repo, ws, '.am', 't03-c', 'web-searches.md'), `${left}\n`);
+  assert.equal(w.orch('retry', 'T03', '--from', 'plan').code, 0);
+  assert.deepEqual(statusJson(w).webSearches, [`T03: ${left}`]);
+
+  const r = prepared({ plan: planOf([task('T01', 't01-a')]), scenario: { implement: { 't01-a': ['BLOCKED'] } } });
+  r.orch('run');
+  const file = path.join(r.repo, '.am', 't01-a', 'web-searches.md');
+  writeFileSync(file, `${left}\n`);
+  r.g('add', '-A');
+  r.g('commit', '-q', '-m', 'by hand');
+  assert.equal(r.orch('done', 'T01').code, 0);
+  const st = statusJson(r);
+  assert.deepEqual(st.webSearches, [`T01: ${left}`]);
+  assert.ok(!existsSync(file));
+  assert.ok(readFileSync(path.join(r.repo, st.run.report), 'utf8').includes(`- T01: ${left}\n`));
 });
 
 test('상태 파일: 쓰이지 않던 필드는 더 쓰지 않고, 그 필드가 있는 옛 상태 파일로도 이어 간다', () => {

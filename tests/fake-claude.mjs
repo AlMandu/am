@@ -3,7 +3,8 @@
 // 시나리오(FAKE_SCENARIO 가 가리키는 JSON)로 단계별 결과를 순서대로 지정할 수 있다:
 //   { "plan": { "<slug>": ["NEEDS_DECISION", "READY"] }, "check": { "<slug>": ["BLOCK", "NOTE"] },
 //     "implement": { "<slug>": ["CRASH", "DONE"] }, "breakGate": ["<slug>"], "split": ["<fixture>", ...],
-//     "answer": { "<slug>": ["TOO_BIG"] }, "opinions": ["<slug>"] }
+//     "answer": { "<slug>": ["TOO_BIG"] }, "opinions": ["<slug>"], "searches": ["<slug>"] }
+// "searches" 에 적은 작업의 계획 세션과, CRASH 로 끝나는 구현 세션은 .am/<slug>/web-searches.md 에 Antigravity 검색어 줄을 적는다.
 // "snapshotLock": true 면 split 세션이 그 순간의 lock.json 과 current 를 fake-split-lock.json·fake-split-current.txt 로 복사해 둔다.
 // "leaveChild": ["implement"] 처럼 단계 이름을 적으면 그 단계 세션이 표준 입출력을 잇지 않은 자식을 남기고 끝난다
 // (같은 프로세스 그룹, pid 는 fake-left-<단계>.pid). 오케스트레이터가 세션이 남긴 프로세스를 끄는지 보는 테스트용.
@@ -61,6 +62,10 @@ const write = (file, text) => {
   writeFileSync(path.join(cwd, file), text);
 };
 const gitc = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+/** 지시받은 대로 Antigravity 검색어 줄을 작업 폴더에 이어 적는다. 옮겨지면 안 되는 다른 글도 한 줄 섞는다. */
+const noteSearches = (slug, ...lines) => {
+  if ((scenario.searches || []).includes(slug)) appendFileSync(path.join(cwd, `.am/${slug}/web-searches.md`), `${lines.join('\n')}\n`);
+};
 /** 세션이 게이트(빌드)를 돌리는 상황: 저장소의 gate-check.js 를 실행한다. 실패해도 넘어간다. */
 const runBuild = () => {
   try {
@@ -129,6 +134,7 @@ if ((m = /^Split the design document (\S+) into tasks and write (\S+)\.$/.exec(p
   await waitFor('plan', slug);
   marked = `plan:${slug}`;
   const outcome = pick('plan', slug, 'READY');
+  noteSearches(slug, 'Antigravity web search: node fs rename', 'other text that must not reach the report', 'Antigravity may have run web searches that are not shown here.');
   if (outcome === 'TOO_BIG') {
     write(`.am/${slug}/split.json`, JSON.stringify({ reason: 'too many files', tasks: [
       { key: 'core', title: `${slug} core`, goal: 'core part', files: ['src/**'], acceptance: ['gate passes'], dependsOn: [], size: 'S' },
@@ -174,6 +180,7 @@ if ((m = /^Split the design document (\S+) into tasks and write (\S+)\.$/.exec(p
   }
   if (outcome === 'CRASH') {
     write(`src/${slug}.txt`, 'half done\n');
+    noteSearches(slug, 'Antigravity web search: node fs rename', 'Antigravity web search: windows file lock'); // 앞 세션의 줄을 다시 적고 새 줄을 더함
     process.stderr.write('usage limit reached\n');
     process.exit(1);
   }
