@@ -177,8 +177,8 @@ test('bad arguments: usage and exit 1 before claude starts', async () => {
     assert.match(r.text, /^usage: node claude-opinion\.mjs/, argv.join(' '));
   }
   assert.deepEqual(calls(t), []);
-  assert.deepEqual(parseArgs([b]), { brief: b, as: null, bg: false, session: null });
-  assert.deepEqual(parseArgs([b, '--as', '2']), { brief: b, as: '2', bg: false, session: null });
+  assert.deepEqual(parseArgs([b]), { brief: b, as: null, bg: false, session: null, noProjectSettings: false });
+  assert.deepEqual(parseArgs([b, '--as', '2']), { brief: b, as: '2', bg: false, session: null, noProjectSettings: false });
 });
 
 test('--as: the name line for 1 and 2 right before the note; the same body, with the rule for Claude 2, for all', async () => {
@@ -194,6 +194,29 @@ test('--as: the name line for 1 and 2 right before the note; the same body, with
     assert.ok(c.stdin.endsWith('# Brief\n\n## Choices\n1. Cache: A or B\n'));
   }
   assert.equal(buildPrompt('---\nmodel: x\n---\nbody\n', 'b', '2'), `${reviewerName('2')}\n\n${buildPrompt('body', 'b').split('\n\n')[0]}\n\nbody\n\n# Brief\n\nb\n`);
+});
+
+test('--no-project-settings: --setting-sources user is added once, in any order with --as; without it nothing changes', async () => {
+  const own = { model: 'opus', effort: 'high' };
+  const plain = claudeArgs('m.json', own);
+  assert.ok(!plain.includes('--setting-sources'));
+  assert.deepEqual(claudeArgs('m.json', own, { noProjectSettings: false }), plain);
+  assert.deepEqual(claudeArgs('m.json', own, { noProjectSettings: true }), [...plain, '--setting-sources', 'user']);
+  const t = setup();
+  for (const argv of [[BRIEF, '--no-project-settings'], [BRIEF, '--no-project-settings', '--as', '2'], [BRIEF, '--as', '2', '--no-project-settings']]) {
+    const r = await call(t, argv);
+    assert.equal(r.code, 0, r.text);
+    const c = calls(t).at(-1);
+    assert.deepEqual(c.argv, claudeArgs(c.argv[c.argv.indexOf('--mcp-config') + 1], REVIEWER, { noProjectSettings: true }), argv.join(' '));
+    assert.equal(c.stdin.startsWith(reviewerName('2')), argv.includes('--as'));
+  }
+  const ran = calls(t).length;
+  for (const argv of [[BRIEF, '--no-project-settings', '--no-project-settings'], [BRIEF, '--no-project-settings', '--bg'], [BRIEF, '--bg', '--no-project-settings'], [BRIEF, '--bg', `--session=${SID}`, '--no-project-settings'], [BRIEF, '--no-project-settings=1'], ['--no-project-settings', BRIEF]]) {
+    const r = await call(t, argv);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.match(r.text, /^usage: node claude-opinion\.mjs/, argv.join(' '));
+  }
+  assert.equal(calls(t).length, ran, 'nothing runs on a usage error');
 });
 
 test('claude not on PATH: exit 2 and nothing runs, whatever the brief', async () => {
@@ -501,10 +524,10 @@ test('--bg through cmd.exe: a path with % is refused before the launch', { skip:
 
 test('--bg arguments: any order is taken; duplicates, --session without --bg, a non-UUID and unknown flags are usage errors', async () => {
   const b = BRIEF;
-  assert.deepEqual(source.parseArgs([b, '--bg']), { brief: b, as: null, bg: true, session: null });
-  assert.deepEqual(source.parseArgs([b, '--bg', '--as', '1']), { brief: b, as: '1', bg: true, session: null });
-  assert.deepEqual(source.parseArgs([b, '--as', '2', '--bg', `--session=${SID.toUpperCase()}`]), { brief: b, as: '2', bg: true, session: SID.toUpperCase() });
-  assert.deepEqual(source.parseArgs([b, `--session=${SID}`, '--bg']), { brief: b, as: null, bg: true, session: SID });
+  assert.deepEqual(source.parseArgs([b, '--bg']), { brief: b, as: null, bg: true, session: null, noProjectSettings: false });
+  assert.deepEqual(source.parseArgs([b, '--bg', '--as', '1']), { brief: b, as: '1', bg: true, session: null, noProjectSettings: false });
+  assert.deepEqual(source.parseArgs([b, '--as', '2', '--bg', `--session=${SID.toUpperCase()}`]), { brief: b, as: '2', bg: true, session: SID.toUpperCase(), noProjectSettings: false });
+  assert.deepEqual(source.parseArgs([b, `--session=${SID}`, '--bg']), { brief: b, as: null, bg: true, session: SID, noProjectSettings: false });
   const bad = [[b, '--bg', '--bg'], [b, `--session=${SID}`], [b, '--bg', '--session=abc'], [b, '--bg', '--session='], [b, '--bg', `--session=${SID}`, `--session=${SID}`], [b, '--bg', '--resume', SID], [b, '--bg', '--as', '3'], ['--bg', b]];
   const t = setup();
   const cli = fakeCli(t);
@@ -512,7 +535,7 @@ test('--bg arguments: any order is taken; duplicates, --session without --bg, a 
     assert.equal(source.parseArgs(argv), null, argv.join(' '));
     const r = await callBg(t, argv, cli);
     assert.equal(r.code, 1, argv.join(' '));
-    assert.equal(r.text, 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--bg [--session=<Claude session id>]]\n');
+    assert.equal(r.text, 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--no-project-settings | --bg [--session=<Claude session id>]]\n');
   }
   assert.deepEqual(cli.log, []);
 });

@@ -5,7 +5,8 @@
 // instructions' body. Two ways:
 // - Default: a read-only `claude -p` session. The body of second-opinion.md and the brief go in on stdin,
 //   Claude runs with fixed flags (Read, Grep and Glob only, no MCP servers, no skills), and its answer is
-//   printed under `Claude's answer:`.
+//   printed under `Claude's answer:`. --no-project-settings adds `--setting-sources user`, so the hooks and
+//   settings of the repository's .claude/ folder do not run or apply (for a run outside the caller's sandbox).
 // - --bg: a background session `claude --bg -n am-opinion-<brief>-claude[N]-<random>`. A request file
 //   (instructions, brief, answer file path) and the answer file sit beside the brief; the session gets
 //   Read, Grep, Glob and Write, `dontAsk` and an allow rule for the answer file only, and the script reads
@@ -15,7 +16,7 @@
 //   sending the full request again. At every end, also when stopped by a signal, the launched session is
 //   stopped (`claude stop`) and removed from the list (`claude rm`).
 // Called by the am skills:
-//   node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--bg [--session=<Claude session id>]]
+//   node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--no-project-settings | --bg [--session=<Claude session id>]]
 // Exit codes: 0 answer printed, 1 Claude failed or bad input (reason printed), 2 Claude is not
 // installed, 3 (--bg only) the session did not start (launch error, not confirmed in the list, held at a
 // permission prompt, a resume that fails); an unusable user models file prints a warning and the
@@ -39,7 +40,7 @@ const TIMEOUT_MS = 540000;
 const KILL_GRACE_MS = 3000;
 const TAIL_CHARS = 1500;
 const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');
-const USAGE = 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--bg [--session=<Claude session id>]]';
+const USAGE = 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--no-project-settings | --bg [--session=<Claude session id>]]';
 // The same text as stage.mjs's EMPTY_MCP_CONFIG: no MCP server reaches the reviewer.
 const EMPTY_MCP_CONFIG = '{"mcpServers":{}}\n';
 // The same text as am-auto's relay-session-settings.json: the background session is not moved to an isolated
@@ -73,12 +74,12 @@ export { checkBrief };
 /** The line that tells a reviewer which of the two Claude reviewers it is. */
 export const reviewerName = (as) => `You are Claude ${as}, one of two Claude reviewers that answer this brief independently.`;
 
-/** The fixed claude flags; only model and effort change, and both must be known values. */
-export function claudeArgs(mcpFile, { model, effort }) {
+/** The fixed claude flags; only model and effort change, and both must be known values. noProjectSettings leaves the repository's settings out. */
+export function claudeArgs(mcpFile, { model, effort }, { noProjectSettings = false } = {}) {
   if (!OPINION_MODELS.includes(model)) throw new Error(`not a reviewer model: ${JSON.stringify(model)}`);
   if (!USER_EFFORTS.includes(effort)) throw new Error(`not a reviewer effort: ${JSON.stringify(effort)}`);
   // --mcp-config takes several values, so another option follows it right away.
-  return ['-p', '--tools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--mcp-config', mcpFile, '--disable-slash-commands', '--model', model, '--effort', effort];
+  return ['-p', '--tools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--mcp-config', mcpFile, '--disable-slash-commands', '--model', model, '--effort', effort, ...(noProjectSettings ? ['--setting-sources', 'user'] : [])];
 }
 
 /**
@@ -97,7 +98,7 @@ export function bgArgs({ name, session = null, settingsFile, mcpFile, answerRel,
   ];
 }
 
-/** { brief, as, bg, session }: the brief first, then --as 1|2, --bg and --session=<UUID> in any order, each at most once; else null. */
+/** { brief, as, bg, session, noProjectSettings }: the brief first, then --as 1|2, --bg, --session=<UUID> and --no-project-settings in any order, each at most once; else null. */
 export function parseArgs(argv) {
   if (!Array.isArray(argv) || argv.length < 1) return null;
   const [brief, ...rest] = argv;
@@ -105,6 +106,7 @@ export function parseArgs(argv) {
   let as = null;
   let bg = false;
   let session = null;
+  let noProjectSettings = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--as') {
@@ -113,6 +115,9 @@ export function parseArgs(argv) {
     } else if (a === '--bg') {
       if (bg) return null;
       bg = true;
+    } else if (a === '--no-project-settings') {
+      if (noProjectSettings) return null;
+      noProjectSettings = true;
     } else if (typeof a === 'string' && a.startsWith('--session=')) {
       const id = a.slice('--session='.length);
       if (session !== null || !UUID.test(id)) return null;
@@ -121,7 +126,9 @@ export function parseArgs(argv) {
   }
   // --session continues a background session only.
   if (session !== null && !bg) return null;
-  return { brief, as, bg, session };
+  // Only the `claude -p` way takes --no-project-settings.
+  if (noProjectSettings && bg) return null;
+  return { brief, as, bg, session, noProjectSettings };
 }
 
 /** The prompt Claude gets: the reviewer's name when asked, a short note, the instructions without frontmatter, the brief. */
@@ -553,7 +560,7 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, timeo
   try {
     const mcpFile = path.join(dir, 'mcp.json');
     writeFileSync(mcpFile, EMPTY_MCP_CONFIG);
-    const args = claudeArgs(mcpFile, own);
+    const args = claudeArgs(mcpFile, own, { noProjectSettings: parsed.noProjectSettings });
     // cmd.exe cannot pass `"` or `%` inside an argument (the rule of stage.mjs's cmdExeArgs).
     if (claude.shell && args.some((a) => a.includes('%') || a.includes('"'))) {
       say('Claude failed: an argument holds " or % and cannot go through cmd.exe (check the temporary folder path).');
