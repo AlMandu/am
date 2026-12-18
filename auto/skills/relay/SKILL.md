@@ -1,6 +1,6 @@
 ---
 name: relay
-description: "am-auto:agent 처럼 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 단계 에이전트로 이어 가되, 구현이 2회 이상인 큰 작업은 부분마다 새 백그라운드 Claude Code 세션을 띄워 차례로 맡깁니다. 구현만 새 브랜치의 워크트리에서 하고, 점검부터는 실행한 폴더에 머지해 이어 갑니다. 미리 열어 둘 세션은 없고, 이 세션에는 단계와 부분마다 한 줄만 남습니다. 기존 slug 를 주면 남은 곳부터 이어 가며, 맨 앞에 push 를 붙이면 push 까지 합니다."
+description: "am-auto:agent 처럼 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 단계 에이전트로 이어 가되, 구현이 2회 이상인 큰 작업은 부분마다 새 백그라운드 Claude Code 세션을 띄워 차례로 맡깁니다. 구현만 새 브랜치의 워크트리에서 하고, 점검부터는 실행한 폴더에 머지해 이어 갑니다. 미리 열어 둘 세션은 없고, 이 세션에는 단계와 부분마다 한 줄만 남습니다. 기존 slug 를 주면 남은 곳부터 이어 가며, 맨 앞에 push 를 붙이면 push 까지 합니다. Claude Code 전용입니다."
 argument-hint: "[push] <만들거나 고칠 내용 | 기존 slug>"
 disable-model-invocation: true
 model: opus
@@ -10,6 +10,7 @@ effort: medium
 # am-auto:relay
 
 Request: $ARGUMENTS
+If you are not Claude Code (for example Codex): answer exactly one line, `am-auto:relay 는 Claude Code 전용입니다. Codex 에서는 am-auto:agent 를 쓰세요.`, and stop; read and change nothing.
 
 <!-- am:common:start -->
 ## Working with the user

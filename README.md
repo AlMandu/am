@@ -13,9 +13,9 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 3. `am:check`: 커밋 전에 빌드·테스트(게이트), 실행 확인, 계획 대비 검토를 한 번에 합니다.
 4. `am:commit`: 이번 작업 파일만 논리 단위로 커밋합니다. 맨 앞에 `push` 를 붙이거나 대화에서 커밋 뒤 push 를 요청했을 때만 push 까지 합니다.
 
-이 네 단계를 한 번에 맡기려면 am-auto 플러그인(Claude Code 전용, 따로 설치)의 `am-auto:agent` 를 씁니다. 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 가고, 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 채팅에는 단계마다 한 줄(단계와 상태)만 남기며, 대신 정한 것은 마지막 답에서 알려 줍니다. 큰 작업은 부분으로 나눠 차례로 돕니다.
+이 네 단계를 한 번에 맡기려면 am-auto 플러그인(따로 설치)의 `am-auto:agent` 를 씁니다. 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 가고, 대신 정한 것은 마지막 답에서 알려 줍니다. Claude Code 에서는 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 채팅에는 단계마다 한 줄(단계와 상태)만 남기고, Codex 에서는 세션 하나가 네 단계를 차례로 합니다. 큰 작업은 부분으로 나눠 차례로 돕니다.
 
-`am-auto:relay` 는 `am-auto:agent` 와 같되, 구현 2회 이상인 큰 작업의 부분을 부분마다 새로 띄운 백그라운드 Claude Code 세션에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다. 구현은 새 브랜치의 워크트리에서 하고, 점검부터는 실행한 폴더에 머지해 이어 갑니다(아래 "am-auto:relay").
+`am-auto:relay`(Claude Code 전용)는 `am-auto:agent` 와 같되, 구현 2회 이상인 큰 작업의 부분을 부분마다 새로 띄운 백그라운드 Claude Code 세션에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다. 구현은 새 브랜치의 워크트리에서 하고, 점검부터는 실행한 폴더에 머지해 이어 갑니다(아래 "am-auto:relay").
 
 그 밖의 명령 다섯은 필요할 때만 씁니다.
 
@@ -32,7 +32,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 작은 수정(파일 몇 개, 결과가 분명한 일)은 스킬 없이 그냥 요청하면 됩니다. 커밋 게이트는 그때도 동작합니다.
 
-0.1.67 부터 자동 실행 명령은 별도 플러그인 am-auto 로, land 는 am-util 로 옮겨 옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다. 새 이름은 `am-auto:agent`·`am-auto:sessions`·`am-util:land` 이고(그때 함께 옮긴 `am-auto:multi`·`am-auto:one` 은 am-auto 0.1.5 에서 없어졌습니다), 쓰려면 아래 "설치" 대로 am-auto(Claude Code 전용)나 am-util 을 따로 설치합니다. Codex 에는 자동 실행이 없어 am 과 am-util 만 씁니다. 진행 중이던 작업은 새 이름에 slug 를 주면 이어 갑니다.
+0.1.67 부터 자동 실행 명령은 별도 플러그인 am-auto 로, land 는 am-util 로 옮겨 옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다. 새 이름은 `am-auto:agent`·`am-auto:sessions`·`am-util:land` 이고(그때 함께 옮긴 `am-auto:multi`·`am-auto:one` 은 am-auto 0.1.5 에서 없어졌습니다), 쓰려면 아래 "설치" 대로 am-auto 나 am-util 을 따로 설치합니다. Codex 에서는 am-auto 0.1.15 부터 `am-auto:agent` 를 쓸 수 있습니다. 진행 중이던 작업은 새 이름에 slug 를 주면 이어 갑니다.
 
 ## 용어 풀이
 
@@ -65,7 +65,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 | 플러그인 | 담긴 명령 | 도구 |
 |---|---|---|
 | `am` | `am:plan`·`am:do`·`am:check`·`am:commit`, 커밋 게이트, 2차 의견 | Claude Code·Codex |
-| `am-auto` | `am-auto:agent`·`am-auto:relay`·`am-auto:sessions`(자동 실행과 세션 보기) | Claude Code 전용, 설치하면 am 이 함께 깔림 |
+| `am-auto` | `am-auto:agent`·`am-auto:relay`·`am-auto:sessions`(자동 실행과 세션 보기) | `agent` 는 Claude Code·Codex, `relay`·`sessions` 는 Claude Code 전용. Claude Code 에서는 am 이 함께 깔림 |
 | `am-util` | `am-util:land`·`am-util:update-branch`·`am-util:tidy-commits`, `am-util:git-sync`(Claude Code 전용) | Claude Code·Codex |
 | `am-orchestrator` | `am-orchestrator:run`(아래 "큰 작업: 오케스트레이터") | Claude Code 전용 |
 | `am-art` | Claude Code 에는 `am-art:ad-review`·`am-art:ad-auto`·`am-art:pipe-apply`·`am-art:log-compare`·`am-art:log-resume`, Codex 에는 `am-art:ad-execute` 만(아래 "아트 작업") | Claude Code·Codex, 아트 PC 에만 |
@@ -90,12 +90,13 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 ```
 codex plugin marketplace add https://github.com/AlMandu/am.git
 codex plugin add am@am-workflow
+codex plugin add am-auto@am-workflow
 codex plugin add am-util@am-workflow
 ```
 
-Codex 에는 자동 실행(am-auto)이 없습니다. am-util 은 land 가 필요할 때만, am-art 는 아트 PC 의 실무자 세션에만(`codex plugin add am-art@am-workflow`, 아래 "아트 작업") 설치합니다.
+자동 실행이 필요하면 am 을 먼저 설치하고 am-auto 를 더합니다(Codex 에서는 am 이 함께 깔리지 않음). am-util 은 land 가 필요할 때만, am-art 는 아트 PC 의 실무자 세션에만(`codex plugin add am-art@am-workflow`, 아래 "아트 작업") 설치합니다.
 
-Codex 는 플러그인 훅을 사용자가 신뢰해야 실행합니다. 설치 뒤 Codex 를 시작하면 나오는 훅 검토 화면에서 "Trust all and continue" 를 고르거나, 세션 중 훅 목록에서 `t` 를 누르세요. 신뢰하기 전에도 스킬은 동작하지만 커밋 게이트는 돌지 않습니다. 플러그인을 업데이트해 훅이 바뀌면 다시 신뢰해야 합니다.
+Codex 는 플러그인 훅을 사용자가 신뢰해야 실행합니다. 설치 뒤 Codex 를 시작하면 나오는 훅 검토 화면에서 "Trust all and continue" 를 고르거나, 세션 중 훅 목록에서 `t` 를 누르세요. 신뢰하기 전에도 스킬은 동작하지만 커밋 게이트는 돌지 않습니다. 플러그인을 업데이트해 훅이 바뀌면 다시 신뢰해야 합니다. am-auto 를 설치하면 am-auto 의 훅도 목록에 나옵니다. Claude Code 의 단계 에이전트를 확인하는 훅이라 Codex 에서는 하는 일이 없고, 커밋 게이트는 am 의 훅입니다.
 
 옛 AlMandu 툴킷(`am@almandu`)과는 이름이 같아서 함께 설치할 수 없습니다. 먼저 제거하세요.
 
@@ -142,8 +143,8 @@ Claude Code 에서 0으로 나눌 때 오류 문구를 보여 주는 기능을 �
 | 커밋 전 점검 | `/am:check` | `$am:check` |
 | 커밋 | `/am:commit` | `$am:commit` |
 | 커밋하고 push | `/am:commit push` | `$am:commit push` |
-| 요청 하나로 단계 에이전트가 계획부터 커밋까지 | `/am-auto:agent 0으로 나누면 오류 문구를 보여 줘` | Claude Code 전용 |
-| 멈춘 단계 에이전트 진행 이어 가기 | `/am-auto:agent <slug>` | Claude Code 전용 |
+| 요청 하나로 계획부터 커밋까지 | `/am-auto:agent 0으로 나누면 오류 문구를 보여 줘` | `$am-auto:agent ...` |
+| 멈춘 agent 진행 이어 가기 | `/am-auto:agent <slug>` | `$am-auto:agent <slug>` |
 | 큰 작업의 부분을 새로 띄운 세션에 차례로 맡기기 | `/am-auto:relay 0으로 나누면 오류 문구를 보여 줘` | Claude Code 전용 |
 | 멈춘 relay 진행 이어 가기 | `/am-auto:relay <slug>` | Claude Code 전용 |
 | 지금 브랜치를 기본 브랜치에 합쳐 push | `/am-util:land [브랜치]` | `$am-util:land [브랜치]` |
@@ -187,9 +188,9 @@ Claude Code 에서 0으로 나눌 때 오류 문구를 보여 주는 기능을 �
 - 강제 push 는 하지 않으며, 원격에 새 커밋이 있어 거절되면 pull·rebase 없이 멈추고 알립니다. 커밋할 게 없으면 이미 있는 로컬 커밋만 push 합니다.
 - 메모는 `push` 뒤에 씁니다(`/am:commit push 오타 수정`).
 
-### `am-auto:agent`: 단계 에이전트로 계획부터 커밋까지
+### `am-auto:agent`: 요청 하나로 계획부터 커밋까지
 
-am-auto 플러그인의 명령입니다(Claude Code 전용, 위 "설치"). Codex 에는 없습니다.
+am-auto 플러그인의 명령입니다(위 "설치"). Claude Code 와 Codex 에서 씁니다.
 
 `am-auto:agent` 는 `am:plan` → `am:do` → `am:check` → `am:commit` 을 이어 갑니다. 각 명령의 규칙은 그대로 따르고, 사용자에게 묻고 멈추던 곳만 바꿉니다(규칙은 am-auto 의 `flow/` 글).
 
@@ -216,7 +217,16 @@ am-auto 플러그인의 명령입니다(Claude Code 전용, 위 "설치"). Codex
 - 예전 am-auto(0.1.4 이하)가 오케스트레이터에 넘긴 작업(계획 Change log 칸의 넘김 줄)이면 멈추고, am-orchestrator run 스킬을 빈 요청으로 불러 이어 간 뒤 끝나면 실행용 브랜치를 넘김 줄의 시작 브랜치로 직접 합치라고 알립니다(run 스킬은 합치지 않음).
 - 계획 단계의 2차 의견은 서브에이전트 대신 읽기 전용 별도 `claude -p` 세션과(설치돼 있으면) Codex, Antigravity 가 줍니다. Antigravity 가 웹을 검색했으면 검색어가 마지막 답에 나옵니다.
 - 사용자 모델 파일의 `plan`·`do`·`check`·`commit` 키가 단계 에이전트에도 적용됩니다.
-- 서브에이전트나 셸 도구를 쓸 수 없는 환경에서는 이 세션 하나로 진행합니다.
+- Codex 이거나 서브에이전트나 셸 도구를 쓸 수 없는 환경에서는 이 세션 하나로 진행합니다.
+
+#### Codex 에서 다른 점
+
+- 세션 하나가 계획 → 구현 → 점검 → 커밋을 차례로 합니다. 단계 에이전트와 단계별 허용 목록은 없습니다.
+- 샌드박스를 켠 세션에서는 2차 의견 검토자와 커밋에서 승인 창이 뜰 수 있고, 자리를 비우면 거기서 기다립니다(검토자 승인은 아래 "Codex 안에서 쓸 때").
+- 모델과 effort 는 Codex 세션의 것을 씁니다.
+- am 0.1.75 이상을 am-auto 와 같은 방법으로 Codex 에 설치해야 합니다. 없거나 더 옛 버전이면 시작하지 않고 설치 명령을 알려 줍니다.
+- 커밋 게이트는 Codex 에서 am 의 훅을 신뢰해야 돕니다(위 "설치").
+- 큰 작업은 부분으로 나눠도 한 대화에서 이어지므로 대화가 길어질 수 있습니다. 끊기면 `$am-auto:agent <slug>` 로 남은 곳부터 이어 갑니다.
 
 #### 큰 작업은 부분으로 나눔
 
@@ -427,7 +437,7 @@ Claude Code 에서 쓰고 PC 에 codex CLI 나 Antigravity CLI(`agy`)가 깔려 
 
 ### Codex 안에서 쓸 때
 
-Codex 에서 am 이나 am-util 스킬을 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 깔린 것이고, 토론·다수결·계획에 남는 표시는 위와 같습니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
+Codex 에서 am, am-util 스킬이나 `am-auto:agent` 를 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2, am-auto 0.1.15 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 깔린 것이고, 토론·다수결·계획에 남는 표시는 위와 같습니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
 
 - 검토자는 작업 중인 대화를 모르는 새 실행입니다. 셋을 동시에 돌리고, 한 라운드에 최대 9분이 걸리며, 깔린 서비스마다 사용량이 듭니다.
 - 하나만 깔려 있으면 그 검토자의 답으로 정합니다. Claude 를 둘 띄우지는 않습니다.
@@ -634,7 +644,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 
 ### 모델과 effort 바꾸기 (사용자 설정 파일)
 
-`am-auto:agent`·`am-auto:relay` 의 단계 에이전트와 오케스트레이터가 띄우는 세션의 모델과 effort 는 PC 마다 둔 파일 하나로 바꿀 수 있습니다. Claude Code 의 2차 의견 검토자들(서브에이전트, Codex, Antigravity)도 같은 파일로 바꿀 수 있습니다(아래 `second-opinion`·`codex-opinion`·`antigravity-opinion`). Claude Code 전용이고, 2차 의견 키 셋만 Codex 안에서 쓰는 am 에도 적용됩니다.
+`am-auto:agent`·`am-auto:relay` 의 단계 에이전트와 오케스트레이터가 띄우는 세션의 모델과 effort 는 PC 마다 둔 파일 하나로 바꿀 수 있습니다. Claude Code 의 2차 의견 검토자들(서브에이전트, Codex, Antigravity)도 같은 파일로 바꿀 수 있습니다(아래 `second-opinion`·`codex-opinion`·`antigravity-opinion`). Claude Code 에서만 쓰이고, 2차 의견 키 셋만 Codex 안에서 쓰는 am·am-util·am-auto 에도 적용됩니다.
 
 - 위치: `<CLAUDE_CONFIG_DIR 또는 ~/.claude>/am/models.json`(Windows 예: `C:\Users\<이름>\.claude\am\models.json`). 플러그인 폴더 밖이라 업데이트해도 남고, 이 PC 의 모든 저장소에 적용됩니다.
 - 처음 만들어지는 파일: am 0.1.36 부터 설치·업데이트 뒤 첫 셸 명령 때(Claude 설정 폴더가 있을 때, Codex 세션의 셸 명령 포함) 파일이 없으면 기본값을 담아 생깁니다. `_` 로 시작하는 키(`_plan` 등)는 꺼진 기본값이라, `_` 를 지우고 값을 고쳐야 쓰입니다. `_` 를 남기고 값만 고치면 아무것도 바뀌지 않습니다. 파일 안 값은 만들 때의 기본값이므로 지금 기본값은 위 "모델과 effort 기본값" 표를 봅니다. 이미 있는 파일은 건드리지 않고, 지우면 다음 셸 명령 때 다시 생깁니다(동작은 파일이 없을 때와 같습니다).
@@ -668,7 +678,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - `compact`·`run` 은 지금 쓰는 am-auto 명령이 없고(`run` 은 예전 `am-auto:multi` 의 넘김 세션용), 적어 두어도 오류는 아닙니다. 단계 에이전트는 별칭이 아닌 모델(전체 모델 ID)을 쓰지 않고 그 에이전트 머리말의 값으로 돌며, 그렇다는 메모를 남깁니다.
 
 - 2차 의견 키(`second-opinion`·`codex-opinion`·`antigravity-opinion`):
-  - 적용: 단계 세션만이 아니라 Claude Code 에서 2차 의견이 도는 모든 곳(손으로 부른 `am:plan` 등, `am-auto:agent`, 오케스트레이터의 계획 세션)과 Codex 안에서 쓰는 am·am-util 의 2차 의견에 쓰입니다.
+  - 적용: 단계 세션만이 아니라 Claude Code 에서 2차 의견이 도는 모든 곳(손으로 부른 `am:plan` 등, `am-auto:agent`, 오케스트레이터의 계획 세션)과 Codex 안에서 쓰는 am·am-util·am-auto 의 2차 의견에 쓰입니다.
   - `default` 를 물려받지 않습니다. 적지 않으면 위 "모델과 effort 기본값" 표의 값 그대로입니다. 이미 `default` 를 적어 둔 사용자의 2차 의견이 모르는 새 바뀌지 않게 하려는 것이고, Codex 와 Antigravity 는 Claude 모델 이름을 쓸 수 없기 때문입니다.
   - 값: `second-opinion` 의 모델은 별칭 `opus`·`sonnet`·`haiku`·`fable` 중 하나(전체 모델 ID 는 안 됨), effort 는 위 목록입니다. `codex-opinion` 의 모델은 글자로 시작하고 글자·숫자·`.`·`_`·`:`·`-` 만 쓴 이름(따옴표·공백은 안 됨), effort 는 `minimal`·`low`·`medium`·`high`·`xhigh` 중 하나(`max` 는 안 됨)입니다. `antigravity-opinion` 의 모델은 `codex-opinion` 과 같은 글자 규칙이고, effort 는 모델 이름에 들어 있어(예: 이름 끝의 `-high`) 따로 적으면 오류입니다.
   - 동작: `codex-opinion` 은 codex CLI 가, `antigravity-opinion` 은 `agy` 가 깔려 있을 때만 쓰입니다. `second-opinion` 은 둘 다 없어도 적용됩니다. Codex 2차 의견 스크립트가 먼저 이 파일을 읽고 첫 줄 `Claude reviewer: model …, effort … (from the user's setting …)` 로 알려 주며, 값이 기본값과 같으면 그 줄은 나오지 않습니다. 파일이 깨졌으면 Codex 와 Antigravity 2차 의견 스크립트가 첫 줄에 파일 경로와 이유를 알립니다. 깔려 있는 쪽은 실패로 표시되고 Claude 2차 의견은 기본값으로 돕니다. 둘 다 없으면 Claude 2차 의견 둘이 기본값으로 돕니다. `am-auto:agent` 는 단계를 시작할 때 파일이 깨져 있으면 시작하지 않고, 실행 도중 깨지면 계획 단계의 Claude 2차 의견 스크립트가 경고 한 줄 뒤 기본값으로 돕니다. 사람이 지켜보는 세션이 띄우는 Claude 검토 세션(`claude-opinion.mjs`)도 같은 키를 씁니다.
@@ -676,7 +686,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 - 정하는 순서: 모델과 effort 따로, 그 세션의 키 → `default` → 위 "모델과 effort 기본값" 표의 값입니다. 오케스트레이터에서는 대상 저장소의 `.orchestrator/config.json` 이 이 파일보다 먼저입니다(자세한 순서는 [orchestrator/README.md](orchestrator/README.md) 의 "모델과 effort").
 - 적용 방식: 단계 에이전트는 정해진 값을 그 에이전트 호출에 넘깁니다. 오케스트레이터는 정해진 값이 그 스킬의 기본값(위 표)과 다른 단계만 스킬 본문을 머리말 없이 넘기는 inline 으로 부르고 `--model`·`--effort` 를 붙입니다. 슬래시로 부르면 스킬 머리말의 값도 함께 실리는데, 넘긴 플래그와 어느 쪽이 쓰이는지 Claude Code 문서에 없기 때문입니다. 이때 오케스트레이터는 실행 첫 줄과 `run --dry-run` 의 "스킬 호출 방식"에 inline 으로 바뀐 단계를 보여 줍니다. 값이 같거나 파일에 적지 않은 단계는 지금과 똑같이 돕니다.
 - `am-auto:agent`·`am-auto:relay` 는 단계를 시작할 때마다 파일을 다시 읽으므로, 실행 도중 고치면 다음 단계부터 고친 값이 쓰입니다.
-- 쓰이지 않는 곳: 직접 부른 스킬의 차례(`am-auto:agent`·`am-auto:relay` 를 부른 대화 자체, 손으로 부른 `am:plan` 등, 손으로 부른 `am-orchestrator:run`, relay 가 띄운 세션 자신의 차례. 2차 의견 키는 예외, 위 참고), Codex 안에서 쓰는 am(역시 2차 의견 키는 예외), 단계 에이전트를 띄우지 못해 한 세션으로 진행하는 경우.
+- 쓰이지 않는 곳: 직접 부른 스킬의 차례(`am-auto:agent`·`am-auto:relay` 를 부른 대화 자체, 손으로 부른 `am:plan` 등, 손으로 부른 `am-orchestrator:run`, relay 가 띄운 세션 자신의 차례. 2차 의견 키는 예외, 위 참고), Codex 안에서 쓰는 am·am-util·am-auto(역시 2차 의견 키는 예외), 단계 에이전트를 띄우지 못해 한 세션으로 진행하는 경우.
 - 잘못 적으면: 깨진 JSON, 모르는 키, 빈 모델 이름, 목록에 없는 effort, 읽을 수 없는 파일이면 세션을 하나도 띄우지 않고 파일 경로와 문제를 알리며 멈춥니다(`am-auto:agent` 는 단계를 시작하지 않고 알림, 오케스트레이터는 한국어 안내). 파일을 고치거나 지우면 예전처럼 돕니다. 2차 의견 키의 값이 규칙에 어긋나도 같습니다. 손으로 부른 스킬에서는 깔려 있는 Codex·Antigravity 2차 의견이 실패로 표시되고, 둘 다 없으면 Claude 2차 의견 둘이 기본값으로 돕니다.
 - 확인하지 못한 점: 고른 모델에서 쓸 수 없는 effort(예: 일부 모델의 `xhigh`·`max`)나 조직이 막은 모델을 적었을 때 Claude Code 가 어떻게 하는지는 확인하지 못했습니다. 2차 의견 키 셋을 뺀 모델 이름은 파일 검사에서 확인하지 않으므로(빈 이름만 막음) 오타는 세션이 뜬 뒤에야 드러납니다. Agent 호출에 넘긴 effort 가 서브에이전트 머리말보다 우선하는지도 문서로 확인하지 못했습니다(실행 중 `/tasks` 의 서브에이전트 줄로 확인할 수 있습니다). 이 파일로 넘긴 2차 의견 값과 위 환경 변수(`CLAUDE_CODE_EFFORT_LEVEL` 등) 중 어느 쪽이 쓰이는지도 확인하지 못했습니다.
 
@@ -719,8 +729,8 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 ## 업데이트
 
 - Claude Code: `/plugin marketplace update am-workflow` 뒤 `/plugin update am@am-workflow`(설치한 am-auto·am-util 도 같은 모양으로), 그리고 재시작
-- Codex: `codex plugin marketplace upgrade` (Git 저장소일 때) 또는 `codex plugin remove am@am-workflow` 후 `codex plugin add am@am-workflow`(am-util 도 같은 모양으로). 훅이 바뀌었으면 다시 신뢰
-- 0.1.67 로 올리면 자동 실행 명령과 land 가 am 에서 빠집니다. 계속 쓰려면 위 "설치" 대로 am-auto(Claude Code)·am-util 을 설치합니다.
+- Codex: `codex plugin marketplace upgrade` (Git 저장소일 때) 또는 `codex plugin remove am@am-workflow` 후 `codex plugin add am@am-workflow`(설치한 am-auto·am-util 도 같은 모양으로). 훅이 바뀌었으면 다시 신뢰
+- 0.1.67 로 올리면 자동 실행 명령과 land 가 am 에서 빠집니다. 계속 쓰려면 위 "설치" 대로 am-auto·am-util 을 설치합니다.
 - am-auto 0.1.5 부터 `am-auto:multi`·`am-auto:one` 이 없습니다. 멈춘 작업은 `am-auto:agent <slug>` 로 이어 가고, 오케스트레이터에 넘긴 작업은 run 스킬로 이어 간 뒤 직접 합칩니다.
 - am-util 0.1.3·am-art 0.1.4 부터 am-art 의 git-sync 는 `/am-util:git-sync` 로 옮겨졌습니다. 아트 PC 는 am-util 도 설치·업데이트합니다. am-art 0.1.4 의 옛 자리는 새 명령을 알려 주기만 했고, 0.1.5 에서 없앴습니다.
 - am-board 를 업데이트하면 `/am-board:board 설치` 를 다시 해야 새 앱이 게시판 폴더에 들어갑니다.
@@ -730,7 +740,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 저장소 루트가 마켓플레이스이고, 플러그인 여섯이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
 - `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex·Antigravity 2차 의견 스크립트(`codex-opinion.mjs`·`antigravity-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), Codex 안에서 검토자를 부르는 절차 글(`opinion-in-codex.md`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
-- `auto/`(am-auto, Claude Code 전용, am 필요): 스킬 셋(`agent`·`relay`·`sessions`), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
+- `auto/`(am-auto, am 필요): 스킬 셋(`agent` 는 Claude Code·Codex, `relay`·`sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
 - `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - `board/`(am-board, Claude Code 전용, 파이썬 필요): 스킬 `board`, 게시판 앱(`app/`, 파이썬 서버·글쓰기 도구·전달), 설치·설정·켜기·끄기 스크립트(`scripts/board-setup.mjs`).
