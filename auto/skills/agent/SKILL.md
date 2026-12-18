@@ -1,6 +1,6 @@
 ---
 name: agent
-description: "요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 갑니다. 화면·범위 질문은 추천안으로 정하고 되돌리기 어려운 일에서만 멈춥니다. Claude Code 에서는 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 진행만 맡고, 단계가 끝날 때마다 채팅에 한 줄만 남깁니다. 터미널을 닫으면 멈추고 기존 slug 를 주면 남은 단계부터 이어 가며, 맨 앞에 push 를 붙이면 push 까지 합니다."
+description: "요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 갑니다. 화면·범위 질문은 추천안으로 정하고 되돌리기 어려운 일에서만 멈춥니다. Claude Code 에서는 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 진행만 맡고, 단계가 끝날 때마다 채팅에 한 줄만 남깁니다. Codex 에서는 이 세션 하나가 단계를 차례로 합니다. 터미널을 닫으면 멈추고 기존 slug 를 주면 남은 단계부터 이어 가며, 맨 앞에 push 를 붙이면 push 까지 합니다."
 argument-hint: "[push] <만들거나 고칠 내용 | 기존 slug>"
 disable-model-invocation: true
 model: opus
@@ -47,6 +47,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/flow/run.md` (if the placeholder was not replaced, `
 - The plan stage writes the `## Parts` section; in the single-session flow write it yourself.
 - Loop start: find the first Part line with no done line by Grep `^- Part [0-9]+ done: `.
 - Loop step 3: the stage flow is the stage agents' flow of `flow/stage-agents.md`, with `--part` on every `start`.
-- Loop step 4: log the part with exactly this command from the repository root; an exit code other than 0 stops: `node -e 'const fs=require("fs"),[f,l]=process.argv.slice(1),t=fs.readFileSync(f,"utf8"),n=t.includes("\r\n")?"\r\n":"\n",a=t.split(n);if(a.includes(l))process.exit(0);const c=a.indexOf("## Change log");if(c<0)process.exit(1);let i=a.findIndex((x,j)=>j>c&&x.startsWith("## "));if(i<0)i=a.length;while(i>c+1&&a[i-1]==="")i--;a.splice(i,0,l);fs.writeFileSync(f,a.join(n))' .am/<slug>/plan.md '- Part <k> done: <slug>-p<k>'`
+- Loop step 4: in Claude Code, log the part with exactly this command from the repository root; an exit code other than 0 stops: `node -e 'const fs=require("fs"),[f,l]=process.argv.slice(1),t=fs.readFileSync(f,"utf8"),n=t.includes("\r\n")?"\r\n":"\n",a=t.split(n);if(a.includes(l))process.exit(0);const c=a.indexOf("## Change log");if(c<0)process.exit(1);let i=a.findIndex((x,j)=>j>c&&x.startsWith("## "));if(i<0)i=a.length;while(i>c+1&&a[i-1]==="")i--;a.splice(i,0,l);fs.writeFileSync(f,a.join(n))' .am/<slug>/plan.md '- Part <k> done: <slug>-p<k>'`
+  In Codex, run no command for this; use your file edit tool on the parent's `.am/<slug>/plan.md`: add the line `- Part <k> done: <slug>-p<k>`, with no date and no indentation, as the last line of its `## Change log` section (above the blank line before the next heading). If exactly that line is already there, add nothing; if there is no `## Change log` section, stop. Then search that file by its own path (git ignores `.am/`, so a folder search can skip it) and go on only when the line is there exactly once.
 - In the single-session flow, run the same loop in this session with the am:plan, am:do, am:check and am:commit skills.
 - When every part is done, reply by step 7 with each part's check verdict and commits. If you stopped, the way to continue is this skill with the parent slug (`push <slug>` in push mode).
