@@ -1,5 +1,13 @@
 # Changelog
 
+## am-auto 0.1.15 (2026-12-18)
+
+- Codex 에서 `am-auto:agent` 를 쓸 수 있다: `$am-auto:agent <요청>` 한 번으로 그 세션 하나가 계획 → 구현 → 점검 → 커밋을 차례로 한다. 끊기면 `$am-auto:agent <slug>` 로 이어 간다.
+- 설치: Codex 에 am 0.1.75 이상을 설치한 뒤 `codex plugin add am-auto@am-workflow`. am 이 없거나 더 옛 버전이면 시작하지 않고 설치 명령을 알려 준다.
+- Codex 샌드박스를 켠 세션에서는 2차 의견 검토자와 커밋에서 승인 창이 뜰 수 있고, 답할 때까지 기다린다.
+- `am-auto:relay` 는 Claude Code 전용이다. Codex 에서 부르면 `am-auto:agent` 를 쓰라는 한 줄만 답하고 멈춘다.
+- Claude Code 에서의 동작은 바뀌지 않는다.
+
 ## 0.1.75 (2026-12-18)
 
 - Codex 안에서도 2차 의견이 동작한다: Codex 에서 am 스킬을 쓸 때 기술 선택을 작업 세션이 혼자 정하지 않고, Claude, 새로 띄운 Codex, Antigravity 중 깔린 검토자가 Claude Code 에서와 같은 방식(토론, 다수결)으로 정한다. 계획의 "기본값 적용" 줄에 누가 동의했는지가 붙는다. 자동으로 들어가며 끄는 설정은 없다.

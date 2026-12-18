@@ -191,6 +191,26 @@ test('am-art: ad-execute stops in Claude Code, ad-review stops in Codex, and Cod
   for (const n of ART) assert.match(readFileSync(path.join(skillDir(n), 'agents', 'openai.yaml'), 'utf8'), /allow_implicit_invocation: false/, n);
 });
 
+test('am-auto:relay stops in Codex with one line that names am-auto:agent', () => {
+  const text = read('relay');
+  const lines = text.split('\n');
+  const stop = lines[lines.indexOf('Request: $ARGUMENTS') + 1];
+  assert.match(stop, /^If you are not Claude Code \(for example Codex\): answer exactly one line, `.*am-auto:agent.*`, and stop; read and change nothing\.$/);
+  assert.ok(text.indexOf(stop) < text.indexOf(BLOCKS.common.start));
+  assert.match(frontmatter(text).description, /Claude Code 전용/);
+});
+
+test('am-auto:agent runs in one session in Codex and logs a done part there by an edit, not the command', () => {
+  const text = read('agent');
+  assert.match(frontmatter(text).description, /Codex 에서는 이 세션 하나가/);
+  assert.ok(!text.includes('If you are not Claude Code'), 'no stop line');
+  const step = text.split('\n- Loop step 4: ')[1].split('\n- ')[0];
+  const [claude, codex] = step.split('\n  In Codex, ');
+  assert.ok(claude.startsWith('in Claude Code, log the part with exactly this command'), 'the command is for Claude Code');
+  assert.ok(codex, 'the Codex way');
+  for (const s of ['run no command for this', 'file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'last line of its `## Change log` section', 'already there, add nothing', 'no `## Change log` section, stop', 'search that file by its own path', 'exactly once']) assert.ok(codex.includes(s), s);
+});
+
 test('am-util:git-sync is Claude Code only and keeps its pattern list in am-util', () => {
   const text = read('git-sync');
   const lines = text.split('\n');
@@ -528,6 +548,9 @@ test('the flow files keep the anchors the skills refer to', () => {
   // Step 2 reads the four skills from the core am folder that this command prints.
   assert.ok(step[2].includes('`node "${CLAUDE_PLUGIN_ROOT}/scripts/stage.mjs" core`'), 'step 2: the core command');
   assert.match(readFileSync(path.join(AUTO, 'scripts', 'stage.mjs'), 'utf8'), /\nexport function coreCommand\(/);
+  // Codex gets its own command (am-auto's folder holds none of the four skills) and one line of notice before step 3.
+  for (const s of ['in Codex, the one line that `node "<root>/scripts/stage.mjs" core --codex` prints', '`<root>/skills/<name>/SKILL.md` (any other exit code than 0: change no file and stop with what it printed)', 'In Codex only, before step 3 tell the user in one line', 'this one session does the plan, do, check and commit in turn', 'may ask for approval for the reviewers and the commits']) assert.ok(step[2].includes(s), `step 2: ${s}`);
+  assert.ok(!step[2].includes('elsewhere'), 'step 2: no other am folder');
   // Step 4 starts with the am:do skill; no skill hands the task over there any more.
   assert.ok(step[4].startsWith("4. Do: follow the am:do skill's Steps for this slug, from the first step not marked done,"), 'step 4');
   assert.ok(step[7], 'step 7');
