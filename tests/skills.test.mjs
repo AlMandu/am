@@ -840,7 +840,7 @@ test('with a person present, the common rules start the Claude reviewers as back
   for (const gone of ['ListAgents', 'notify_when_idle', '--peer', 'open that many new Claude Code sessions', 'open a Codex session']) assert.ok(!block.includes(gone), gone);
   // The script side of the same words: change the rule, the script and this test together.
   const script = readFileSync(path.resolve(ROOT, '..', 'scripts', 'claude-opinion.mjs'), 'utf8');
-  assert.ok(script.includes("const USAGE = 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--bg [--session=<Claude session id>]]';"));
+  assert.ok(script.includes("const USAGE = 'usage: node claude-opinion.mjs <brief .md file under .am/> [--as 1|2] [--no-project-settings | --bg [--session=<Claude session id>]]';"));
   assert.ok(script.includes('`Claude session: ${'));
   // auto/ and util/ ship the script as copies; the orchestrator ships none and keeps the subagent.
   for (const copy of ['auto', 'util']) assert.ok(existsSync(path.resolve(ROOT, '..', '..', copy, 'scripts', 'claude-opinion.mjs')), copy);
@@ -868,6 +868,57 @@ test('with a person present, later Codex and Antigravity rounds continue the sam
   // auto/ and util/ ship the script as copies; the orchestrator ships none.
   for (const copy of ['auto', 'util']) assert.ok(existsSync(path.join(REPO_ROOT, copy, 'scripts', 'antigravity-opinion.mjs')), copy);
   assert.ok(!existsSync(path.join(REPO_ROOT, 'orchestrator', 'scripts', 'antigravity-opinion.mjs')));
+});
+
+test('in Codex, the common rules point at opinion-in-codex.md before the Claude Code procedure', () => {
+  const block = common(read('plan'));
+  const codex = block.indexOf('3. In Codex: read `${CLAUDE_PLUGIN_ROOT}/scripts/opinion-in-codex.md` before starting any reviewer and follow it instead of the rest of this step');
+  const claude = block.indexOf('In Claude Code: save the brief as a new file');
+  assert.ok(codex !== -1 && codex < claude && claude < block.indexOf('codex-opinion.mjs" <brief file>`'), 'the Codex sentence, then the Claude Code procedure');
+  // Codex does not replace the placeholder in a skill's text.
+  assert.ok(block.includes("when that placeholder is not replaced, the plugin root is `<root>` in this skill's own path `<root>/skills/<name>/SKILL.md`"));
+  assert.ok(block.includes('if it cannot be read, apply your own pick with the mark (no second opinion) and that reason.'));
+  assert.ok(block.includes('If no reviewer can be called, or every one failed, apply your own pick and mark the line (no second opinion).'));
+  assert.ok(!block.includes('a tool without the subagent'));
+});
+
+test('opinion-in-codex.md runs the three reviewer scripts as they take their arguments, asks to leave the sandbox and never nests', async () => {
+  const file = path.join(REPO_ROOT, 'plugin', 'scripts', 'opinion-in-codex.md');
+  const text = readFileSync(file, 'utf8');
+  assert.equal(readFileSync(path.join(REPO_ROOT, 'util', 'scripts', 'opinion-in-codex.md'), 'utf8'), text);
+  // am-auto and the orchestrator are Claude Code only.
+  for (const p of ['auto', 'orchestrator']) assert.ok(!existsSync(path.join(REPO_ROOT, p, 'scripts', 'opinion-in-codex.md')), p);
+  assert.ok(text.trimEnd().split('\n').length <= 40, 'at most 40 lines');
+  assert.doesNotMatch(text, /[가-힣]/, 'English');
+  assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), 'Codex does not replace it');
+  assert.ok(text.includes('Steps 1, 2 and 4-7 hold as written there'));
+  // Every command, with the arguments its script accepts.
+  const commands = [...text.matchAll(/`node "<scripts>\/([a-z-]+)\.mjs" ([^`]*)`/g)].map((m) => [m[1], m[2].replace('<brief file>', '.am/x/opinion-1.md').split(' ')]);
+  assert.deepEqual(commands, [
+    ['codex-opinion', ['.am/x/opinion-1.md']],
+    ['antigravity-opinion', ['.am/x/opinion-1.md']],
+    ['claude-opinion', ['.am/x/opinion-1.md', '--no-project-settings']],
+  ]);
+  for (const [name, argv] of commands) {
+    const { parseArgs } = await import(`../plugin/scripts/${name}.mjs`);
+    assert.ok(parseArgs(argv), name);
+    const usage = /^const USAGE = '(.*)';$/m.exec(readFileSync(path.join(REPO_ROOT, 'plugin', 'scripts', `${name}.mjs`), 'utf8'))[1];
+    for (const flag of argv.slice(1)) assert.ok(usage.includes(flag), `${name}: ${flag}`);
+    if (name !== 'claude-opinion') assert.ok(usage.includes('--resume=<'), name);
+  }
+  assert.ok(text.includes('Start these three commands at the same time, from the repository root'));
+  assert.ok(text.includes('Never pass `--bg`, `--as` or `--session` to the Claude script, never start a second Claude reviewer, and never use a subagent (`spawn_agent`) in place of a reviewer'));
+  assert.ok(text.includes('Count the picks only after you have read every output to its end.'));
+  assert.ok(text.includes("0 is an answer; 2, and nothing else, means that reviewer is not installed (it did not fail, and is not called again); any other end is that reviewer's failure"));
+  assert.ok(text.includes('`sandbox_permissions: "require_escalated"` and a one-sentence `justification`'));
+  assert.ok(text.includes('Never suggest a `prefix_rule`'));
+  assert.ok(text.includes('start no script, apply your own pick and mark the line (no second opinion; Codex sandbox)'));
+  // No review inside a review: the words every reviewer's prompt starts with.
+  assert.ok(text.includes('your prompt says you are the second opinion of the am workflow'));
+  assert.ok(text.includes('start no reviewer and answer only the brief'));
+  for (const name of ['codex-opinion', 'claude-opinion', 'antigravity-opinion']) assert.ok(readFileSync(path.join(REPO_ROOT, 'plugin', 'scripts', `${name}.mjs`), 'utf8').includes('You are the second opinion of the am workflow'), name);
+  const { SESSION_PREFIX, SEARCH_PREFIX, SEARCH_INCOMPLETE_NOTE } = await import('../plugin/scripts/antigravity-opinion.mjs');
+  for (const s of [SEARCH_PREFIX, SEARCH_INCOMPLETE_NOTE, `${SESSION_PREFIX}<id>`, 'Codex session: <id>']) assert.ok(text.includes(`\`${s}\``), s);
 });
 
 test("the common rules show the Antigravity script's search lines to the user, in the words the script prints", async () => {

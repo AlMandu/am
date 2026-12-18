@@ -32,6 +32,8 @@ export const COPIES = [
     // The copy reads the reviewer instructions from the copy beside it, not from an agents/ folder.
     replace: [["'..', 'agents', 'second-opinion.md')", "'second-opinion.md')"]],
   },
+  // am-auto is Claude Code only, so it ships no copy.
+  { source: 'plugin/scripts/opinion-in-codex.md', copies: ['util/scripts/opinion-in-codex.md'] },
   { source: 'plugin/agents/second-opinion.md', copies: ['util/scripts/second-opinion.md', 'auto/scripts/second-opinion.md'] },
 ];
 
