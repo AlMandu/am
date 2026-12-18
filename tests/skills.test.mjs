@@ -191,13 +191,50 @@ test('am-art: ad-execute stops in Claude Code, ad-review stops in Codex, and Cod
   for (const n of ART) assert.match(readFileSync(path.join(skillDir(n), 'agents', 'openai.yaml'), 'utf8'), /allow_implicit_invocation: false/, n);
 });
 
-test('am-auto:relay stops in Codex with one line that names am-auto:agent', () => {
+test('am-auto:relay goes to flow/relay-codex.md in Codex and stops in any other tool', () => {
   const text = read('relay');
   const lines = text.split('\n');
-  const stop = lines[lines.indexOf('Request: $ARGUMENTS') + 1];
-  assert.match(stop, /^If you are not Claude Code \(for example Codex\): answer exactly one line, `.*am-auto:agent.*`, and stop; read and change nothing\.$/);
-  assert.ok(text.indexOf(stop) < text.indexOf(BLOCKS.common.start));
-  assert.match(frontmatter(text).description, /Claude Code 전용/);
+  const line = lines[lines.indexOf('Request: $ARGUMENTS') + 1];
+  assert.ok(line.startsWith('If you are Codex: read `${CLAUDE_PLUGIN_ROOT}/flow/relay-codex.md` (if the placeholder was not replaced, `flow/relay-codex.md` under the plugin root, the folder two levels above this SKILL.md) and follow only the `Working with the user` rules below and that file;'), line);
+  for (const s of ['do not follow `How this skill runs`, `Parts` and `Stops` below', 'If it cannot be read, change nothing and stop.', 'If you are neither Claude Code nor Codex: answer exactly one line, ', 'and stop; read and change nothing.']) assert.ok(line.includes(s), s);
+  for (const h of ['How this skill runs', 'Parts', 'Stops']) assert.ok(text.includes(`\n## ${h}\n`), h);
+  assert.ok(text.indexOf(line) < text.indexOf(BLOCKS.common.start));
+  const { description } = frontmatter(text);
+  assert.doesNotMatch(description, /Claude Code 전용/);
+  assert.match(description, /Codex 에서는 /);
+});
+
+// The Codex flow of am-auto:relay: the driver starts built-in subagents, and only text carries the rules, so its phrases are pinned.
+test('am-auto:relay in Codex drives fresh subagents one at a time and verifies them from the files and git', async () => {
+  const text = flowFile('relay-codex.md');
+  for (const h of ['Before anything', 'Request', 'Driver', 'Resume', 'End', 'Agents']) assert.ok(text.includes(`\n## ${h}\n`), h);
+  const [driver, agents] = text.split('\n## Agents\n');
+  // 도구가 없으면 아무것도 바꾸기 전에 멈춘다.
+  for (const s of ['If you have no tool that starts a subagent', 'am-auto:agent does the same request in one session', 'stop before you create `.am/` or change any file', "is the user's explicit request to use subagents"]) assert.ok(driver.includes(s), s);
+  // 이전 대화 없이, 한 번에 하나씩, 끝날 때까지 기다린다.
+  for (const s of ['`fork_turns: "none"`', '`fork_context: false`', 'set no model and no effort', 'only one agent at a time', 'does not mean the agent ended: wait again', 'Never start an agent before you have seen that the one before it ended']) assert.ok(driver.includes(s), s);
+  // 확인은 파일과 git 으로 한다.
+  for (const s of ['still the HEAD noted at its start', '`git rev-parse HEAD`', 'write that HEAD to `.am/<task>/relay-base.txt`; if the file exists, never change it', '`git rev-list <relay-base.txt>..HEAD`', '`git rev-list --count "@{u}..HEAD"`', 'they win; when they do not show that the stage is finished, stop']) assert.ok(driver.includes(s), s);
+  // 끝나지 않은 Claude Code 작업은 이어 가지 않는다.
+  for (const s of ['`worktree.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code', '`Hand-over:`']) assert.ok(driver.includes(s), s);
+  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user']) assert.ok(agents.includes(s), s);
+  // 마지막 줄과 상태: 에이전트가 쓰는 것과 진행 세션이 처리하는 것이 같다.
+  const last = 'AM_RELAY_CODEX: <status> <stage> <task>';
+  assert.ok(driver.includes(`Your last line is exactly: ${last}\n`) && driver.includes(`The last line \`${last}\``) && agents.includes(`as the very last line, \`${last}\``), 'the last line');
+  for (const s of ['READY', 'DONE', 'COMMITTED', 'NOTHING', 'BLOCK', 'PUSHED', 'NEEDS_DECISION', 'BLOCKED']) assert.ok(driver.includes(`\`${s}\``) && agents.includes(`\`${s}\``), s);
+  for (const s of ['plan', 'build', 'finish', 'push']) assert.ok(agents.includes(`\n- \`${s}\`: `) && agents.includes(`\`reply-${s}.md\``), s);
+  // 카드 표시와 명령은 스크립트의 것이다.
+  const { CARD_OPEN, CARD_END } = await import('../auto/scripts/agent-stage.mjs');
+  for (const s of [CARD_OPEN, CARD_END]) assert.ok(agents.includes(`\`${s}\``), s);
+  const usageOf = (file) => /const USAGE = ([`'])([\s\S]*?)\1;/.exec(readFileSync(path.join(AUTO, 'scripts', file), 'utf8'))[2];
+  const commands = [...text.matchAll(/node "<root>\/scripts\/([a-z-]+\.mjs)" ([a-z]+)([^`]*)/g)];
+  assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>']);
+  for (const want of ['node stage.mjs core [--codex]']) assert.ok(usageOf('stage.mjs').includes(want), want);
+  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
+  // 부분 완료 줄은 parts.md 와 같은 글이고, Codex 에서는 명령이 아니라 편집 도구로 적는다.
+  for (const s of ['file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'exactly once']) assert.ok(driver.includes(s), s);
+  assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), 'Codex does not replace it');
+  assert.ok(!read('agent').includes('relay-codex'), 'am-auto:agent stays as it is');
 });
 
 test('am-auto:agent runs in one session in Codex and logs a done part there by an edit, not the command', () => {
@@ -560,7 +597,7 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
   assert.ok(path.relative(path.join(AUTO, 'skills'), FLOW).startsWith('..'), 'auto/flow is outside auto/skills');
   // Plain files only: no SKILL.md and no folder that could be read as a skill.
   const names = readdirSync(FLOW);
-  assert.deepEqual(names.sort(), ['parts.md', 'relay-part.md', 'relay-worktree.md', 'run.md', 'stage-agents.md']);
+  assert.deepEqual(names.sort(), ['parts.md', 'relay-codex.md', 'relay-part.md', 'relay-worktree.md', 'run.md', 'stage-agents.md']);
   for (const name of names) {
     const text = flowFile(name);
     assert.ok(!text.startsWith('---'), `${name}: no frontmatter`);
@@ -568,7 +605,7 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
     assert.doesNotMatch(text, SLASH_NAME, name);
     assert.match(text.split('\n')[0], /^This file is not a skill: /, name);
   }
-  const named = { agent: ['run.md', 'parts.md', 'stage-agents.md'], relay: ['run.md', 'parts.md', 'stage-agents.md', 'relay-worktree.md'] };
+  const named = { agent: ['run.md', 'parts.md', 'stage-agents.md'], relay: ['relay-codex.md', 'run.md', 'parts.md', 'stage-agents.md', 'relay-worktree.md'] };
   for (const [skill, want] of Object.entries(named)) {
     assert.deepEqual(flowNames(read(skill)), want, skill);
     readFlow(skill);

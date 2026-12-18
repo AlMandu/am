@@ -1,6 +1,6 @@
 # am plugin repository
 
-Lightweight plan/do/check/commit workflow plugin for Claude Code and Codex CLI. The repository root is the marketplace (`.claude-plugin/marketplace.json`) and lists six plugins, each installed into users' caches on its own: `plugin/` is `am` (plan, do, check, commit, the commit gate, the second opinion), `auto/` is `am-auto` (depends on am: the unattended run skill agent for both tools, and, Claude Code only, the relay skill, the sessions report, stage agents, and the stage runner that no skill calls now), `util/` is `am-util` (land, update-branch, tidy-commits, git-sync), `art/` is `am-art` (art skills; Claude Code and Codex see different skill folders), `orchestrator/` is `am-orchestrator` (Claude Code only, runs the am skills task by task over a design document) and `board/` is `am-board` (Claude Code only, needs Python: the AD board server, its setup script and the board skill).
+Lightweight plan/do/check/commit workflow plugin for Claude Code and Codex CLI. The repository root is the marketplace (`.claude-plugin/marketplace.json`) and lists six plugins, each installed into users' caches on its own: `plugin/` is `am` (plan, do, check, commit, the commit gate, the second opinion), `auto/` is `am-auto` (depends on am: the unattended run skills agent and relay for both tools, and, Claude Code only, the sessions report, stage agents, and the stage runner that no skill calls now), `util/` is `am-util` (land, update-branch, tidy-commits, git-sync), `art/` is `am-art` (art skills; Claude Code and Codex see different skill folders), `orchestrator/` is `am-orchestrator` (Claude Code only, runs the am skills task by task over a design document) and `board/` is `am-board` (Claude Code only, needs Python: the AD board server, its setup script and the board skill).
 
 The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rules every change needs and an index into that file.
 
@@ -30,7 +30,7 @@ Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep 
 - `models.json`, `scripts/models.mjs`, skill frontmatter -> Rules, `Model and effort:` and `One source for model and effort:`
 - `plugin/scripts/user-files.mjs`, `user-models.mjs`, `user-settings.mjs`, `plugin/hooks/hook.mjs` -> Rules, `User files:`
 - The hand-over hook code (`auto/hooks/handover.mjs` `main`/`decide`; no skill declares it now) -> Rules, `Hand-over hook:`
-- am-auto:relay (`auto/skills/relay/`, `auto/flow/relay-part.md`, `auto/agents/relay-part.md`), `dispatch.json` and the dispatch commands of `auto/scripts/agent-stage.mjs` -> Rules, `Relay:`
+- am-auto:relay (`auto/skills/relay/`, `auto/flow/relay-codex.md`, `auto/flow/relay-part.md`, `auto/agents/relay-part.md`), `dispatch.json` and the dispatch commands of `auto/scripts/agent-stage.mjs` -> Rules, `Relay:`
 - `auto/scripts/worktree.mjs`, `auto/flow/relay-worktree.md`, `worktree.json`, `worktreeRule` of `stage.mjs`, `--worktree` of `agent-stage.mjs` -> Rules, `Relay worktree:`; what the guard does with them -> also `Stage guard:`
 - `auto/scripts/stage.mjs`, `memory-guard.mjs`, `proc-tree.mjs`, its solo mode -> Rules, `Stage sessions:`
 - `progress.jsonl`, `auto/scripts/progress.mjs` -> Rules, `Progress news:`

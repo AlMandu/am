@@ -1,5 +1,13 @@
 # Changelog
 
+## am-auto 0.1.16 (2026-12-19)
+
+- Codex 에서 `am-auto:relay` 를 쓸 수 있다: `$am-auto:relay <요청>` 으로 큰 작업을 맡기면 부른 세션은 진행만 맡고, 전체 계획과 부분마다의 계획·구현, 점검·커밋은 매번 새로 시작한 하위 에이전트가 한다. 부른 대화에는 부분마다 한 줄만 남는다.
+- Codex 에서는 워크트리 없이 지금 폴더에서 구현하고 부분마다 일반 커밋을 남긴다. 승인 설정, 모델, effort 는 부른 세션 것을 쓴다. 끊기면 `$am-auto:relay <slug>` 로 이어 간다.
+- 작은 작업도 하위 에이전트 셋을 띄워 사용량이 더 드니, 작은 작업은 `am-auto:agent` 를 권한다.
+- 하위 에이전트를 띄울 수 없는 Codex 에서는 아무것도 바꾸지 않고 `am-auto:agent` 를 쓰라고 알린다. Claude Code 에서 하다 만 relay 작업은 Codex 에서 이어 가지 않는다.
+- Claude Code 에서의 동작과 Codex 의 `am-auto:agent` 는 바뀌지 않는다.
+
 ## am-auto 0.1.15 (2026-12-18)
 
 - Codex 에서 `am-auto:agent` 를 쓸 수 있다: `$am-auto:agent <요청>` 한 번으로 그 세션 하나가 계획 → 구현 → 점검 → 커밋을 차례로 한다. 끊기면 `$am-auto:agent <slug>` 로 이어 간다.
