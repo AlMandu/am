@@ -11,7 +11,8 @@
 // file gives the stage other values, and ends with one marker line that this script reads. Called by am-auto:multi:
 //   node stage.mjs <plan|do|check|commit> <slug> [--push] [--fix] [--solo | --solo=<owner>]
 // Two roots: this plugin's own folder (OWN_ROOT: claude-opinion, the stage agents) and the core am folder that findCore
-// finds once per call (the stage skills, the Codex and Antigravity scripts, --plugin-dir); `node stage.mjs core` prints the core folder.
+// finds once per call (the stage skills, the Codex and Antigravity scripts, --plugin-dir); `node stage.mjs core` prints the core folder,
+// `core --codex` the one am-auto uses in Codex (found without calling claude).
 // The do stage becomes a hand-over to the am-orchestrator run skill when the plan says so.
 // Before the stage, task files that hold more than about 13,000 tokens are shortened in a short session of their own
 // (originals kept as <name>.orig-<n>.md); `compacted` reports it. The request (request.md) is the user's own words: never
@@ -101,7 +102,7 @@ import { readUserSettings, userSettingsFile } from './user-settings.mjs';
 
 const WIN = process.platform === 'win32';
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const USAGE = 'usage: node stage.mjs <plan|do|check|commit> <slug> [--push] [--fix] [--solo | --solo=<owner>]\n       node stage.mjs core';
+const USAGE = 'usage: node stage.mjs <plan|do|check|commit> <slug> [--push] [--fix] [--solo | --solo=<owner>]\n       node stage.mjs core [--codex]';
 export const STAGES = ['plan', 'do', 'check', 'commit'];
 // Minutes per session. The hand-over drives a whole orchestrator run, which takes hours.
 // A caller of main that gives only some of them gets the rest from here.
@@ -2257,13 +2258,14 @@ export function interrupt(sig, { exit = process.exit, reason = `stopped by ${sig
   exit(1);
 }
 
-/** `node stage.mjs core`: prints the core am folder (exit 0), or findCore's error line on stderr (exit 1). */
-export function coreCommand(argv, { core = () => findCore(), out = process.stdout, err = process.stderr } = {}) {
-  if (argv.length) {
+/** `node stage.mjs core [--codex]`: prints the core am folder (exit 0), or findCore's error line on stderr (exit 1). */
+export function coreCommand(argv, { core = (options) => findCore(undefined, options), out = process.stdout, err = process.stderr } = {}) {
+  const codex = argv[0] === '--codex';
+  if (argv.length > (codex ? 1 : 0)) {
     err.write(`${USAGE}\n`);
     return 1;
   }
-  const found = core();
+  const found = core({ codex });
   if (found.error) {
     err.write(`${found.error}\n`);
     return 1;

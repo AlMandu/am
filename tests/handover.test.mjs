@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AM_MIN_VERSION, countDone, decide, findAm, findCore, findOrchestrator, handedRun, installedPaths, readPlan, versionKey, withinOneRun } from '../auto/hooks/handover.mjs';
+import { AM_MIN_VERSION, AM_MIN_VERSION_CODEX, countDone, decide, findAm, findCore, findOrchestrator, handedRun, installedPaths, readPlan, versionKey, withinOneRun } from '../auto/hooks/handover.mjs';
 
 const LARGE = '# t\n## 요약\n- 규모: 구현 2회, 커밋 3개\n## 단계\n1. 첫 단계. 확인: x\n## 변경 기록\n';
 const SMALL = '# t\n## Summary\n- Scale: 1 implementation run, 1 commit\n## Steps\n1. Step. Check: x\n## Change log\n';
@@ -414,6 +414,47 @@ test('findCore: the minimum version, and a version that cannot be read', () => {
   const { base } = installedAuto();
   core(path.join(base, 'plugin'), { name: 'am', version: '0.1.1' });
   assert.match(findCore(path.join(base, 'auto'), { list: () => null }).error, /update this repository/);
+});
+
+test('findCore in Codex: the dev sibling, else the highest cache sibling, never the list', () => {
+  const codex = { codex: true, list: () => assert.fail('the list must not be read') };
+  const { base } = installedAuto();
+  const repo = path.join(base, 'repo');
+  const dev = core(path.join(repo, 'plugin'), { name: 'am', version: '0.1.75' });
+  assert.deepEqual(findCore(path.join(repo, 'auto'), codex), { root: dev, source: 'dev', version: '0.1.75' });
+
+  const { auto, cache } = installedAuto();
+  const first = core(path.join(cache, '0.1.75'), { name: 'am', version: '0.1.75' });
+  assert.deepEqual(findCore(auto, codex), { root: first, source: 'cache', version: '0.1.75' });
+  const best = core(path.join(cache, '0.1.100'), { name: 'am', version: '0.1.100' });
+  const orphan = core(path.join(cache, '0.2.0'), { name: 'am', version: '0.2.0' });
+  writeFileSync(path.join(orphan, '.orphaned_at'), '1');
+  assert.deepEqual(findCore(auto, codex), { root: best, source: 'cache', version: '0.1.100' });
+});
+
+test('findCore in Codex: its own minimum version, and errors that name codex commands', () => {
+  const codex = { codex: true, list: () => assert.fail('the list must not be read') };
+  const none = findCore(installedAuto().auto, codex);
+  assert.ok(!none.root);
+  assert.match(none.error, /codex plugin add am@am-workflow.*new session/);
+  assert.doesNotMatch(none.error, /claude plugin|\n/);
+  for (const version of ['0.1.74', '1.x']) {
+    const { auto, cache } = installedAuto();
+    const root = core(path.join(cache, '0.1.74'), { name: 'am', version });
+    const { error } = findCore(auto, codex);
+    assert.ok(error.includes(root) && error.includes(AM_MIN_VERSION_CODEX), error);
+    assert.match(error, /codex plugin marketplace upgrade am-workflow.*codex plugin remove am@am-workflow.*codex plugin add am@am-workflow.*new session/);
+    assert.doesNotMatch(error, /claude plugin|\n/);
+  }
+  const { base } = installedAuto();
+  core(path.join(base, 'plugin'), { name: 'am', version: '0.1.74' });
+  assert.match(findCore(path.join(base, 'auto'), codex).error, /update this repository/);
+});
+
+test('findCore: AM_MIN_VERSION_CODEX is between AM_MIN_VERSION and the version of plugin/.claude-plugin/plugin.json', () => {
+  const own = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+  assert.ok(versionKey(AM_MIN_VERSION) <= versionKey(AM_MIN_VERSION_CODEX), `${AM_MIN_VERSION} > ${AM_MIN_VERSION_CODEX}`);
+  assert.ok(versionKey(AM_MIN_VERSION_CODEX) <= versionKey(own), `${AM_MIN_VERSION_CODEX} > ${own}`);
 });
 
 test('findCore: AM_MIN_VERSION is not above the version of plugin/.claude-plugin/plugin.json', () => {

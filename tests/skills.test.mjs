@@ -885,9 +885,9 @@ test('in Codex, the common rules point at opinion-in-codex.md before the Claude 
 test('opinion-in-codex.md runs the three reviewer scripts as they take their arguments, asks to leave the sandbox and never nests', async () => {
   const file = path.join(REPO_ROOT, 'plugin', 'scripts', 'opinion-in-codex.md');
   const text = readFileSync(file, 'utf8');
-  assert.equal(readFileSync(path.join(REPO_ROOT, 'util', 'scripts', 'opinion-in-codex.md'), 'utf8'), text);
-  // am-auto and the orchestrator are Claude Code only.
-  for (const p of ['auto', 'orchestrator']) assert.ok(!existsSync(path.join(REPO_ROOT, p, 'scripts', 'opinion-in-codex.md')), p);
+  for (const p of ['util', 'auto']) assert.equal(readFileSync(path.join(REPO_ROOT, p, 'scripts', 'opinion-in-codex.md'), 'utf8'), text, p);
+  // The orchestrator is Claude Code only.
+  assert.ok(!existsSync(path.join(REPO_ROOT, 'orchestrator', 'scripts', 'opinion-in-codex.md')));
   assert.ok(text.trimEnd().split('\n').length <= 40, 'at most 40 lines');
   assert.doesNotMatch(text, /[가-힣]/, 'English');
   assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), 'Codex does not replace it');

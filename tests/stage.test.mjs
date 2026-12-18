@@ -3034,6 +3034,26 @@ test('coreCommand prints the core folder, or the lookup error with exit 1; extra
   assert.ok(o3.text === '' && e3.text.includes('node stage.mjs core') && looked === 0, e3.text);
 });
 
+test('coreCommand: --codex alone asks for the Codex lookup; anything after it prints the usage', () => {
+  const run = (argv, core) => {
+    const text = { out: '', err: '' };
+    const code = coreCommand(argv, { ...(core && { core }), out: { write: (x) => (text.out += x) }, err: { write: (x) => (text.err += x) } });
+    return { code, ...text };
+  };
+  const asked = [];
+  const core = (options) => (asked.push(options.codex), { root: 'x' });
+  assert.deepEqual(run(['--codex'], core), { code: 0, out: 'x\n', err: '' });
+  assert.deepEqual(run([], core), { code: 0, out: 'x\n', err: '' });
+  assert.deepEqual(asked, [true, false]);
+  for (const argv of [['--codex', 'extra'], ['--codex', '--codex'], ['extra', '--codex']]) {
+    const r = run(argv, core);
+    assert.ok(r.code === 1 && r.out === '' && r.err.includes('node stage.mjs core [--codex]'), r.err);
+  }
+  assert.equal(asked.length, 2);
+  // The default lookup in this repository: the development sibling.
+  assert.deepEqual(run(['--codex']), { code: 0, out: `${path.join(REPO, 'plugin')}\n`, err: '' });
+});
+
 // ------------------------------------------------------------------ second-opinion news
 
 const OPINION_LINE = 'C1 저장 방식: 파일 - 이유 (second opinion, Codex agreed)';
