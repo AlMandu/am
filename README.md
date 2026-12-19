@@ -449,7 +449,7 @@ Claude Code 에서 쓰고 PC 에 codex CLI 나 Antigravity CLI(`agy`)가 깔려 
 
 ### Codex 안에서 쓸 때
 
-Codex 에서 am, am-util 스킬이나 `am-auto:agent`·`am-auto:relay` 를 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2, am-auto 0.1.15 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 깔린 것이고, 토론·다수결·계획에 남는 표시는 위와 같습니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
+Codex 에서 am, am-util 스킬이나 `am-auto:agent`·`am-auto:relay` 를 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2, am-auto 는 agent 0.1.15, relay 0.1.16 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 깔린 것이고, 토론·다수결·계획에 남는 표시는 위와 같습니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
 
 - 검토자는 작업 중인 대화를 모르는 새 실행입니다. 셋을 동시에 돌리고, 한 라운드에 최대 9분이 걸리며, 깔린 서비스마다 사용량이 듭니다.
 - 하나만 깔려 있으면 그 검토자의 답으로 정합니다. Claude 를 둘 띄우지는 않습니다.
