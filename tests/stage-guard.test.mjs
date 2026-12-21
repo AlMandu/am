@@ -366,6 +366,32 @@ test('relay do --fix, check and commit: the repository folder, with the open mer
   plain.done();
 });
 
+test('relay check and do --fix with inWorktree: the worktree rules of the do stage, named for the stage', () => {
+  for (const [stage, fields] of [['check', { inWorktree: true }], ['do', { fix: true, inWorktree: true }]]) {
+    const s = relaySetup(stage, fields);
+    const reason = (command) => JSON.parse(s.run({ tool_name: 'Bash', tool_input: { command } }).stdout).hookSpecificOutput.permissionDecisionReason;
+    assert.equal(s.bash('npm test'), 'deny', `${stage}: no cd`);
+    assert.match(reason('npm test'), new RegExp(`this ${stage} stage works in a worktree`), stage);
+    assert.equal(s.bash(`cd "${s.worktree}" && npm test`), 'allow', stage);
+    assert.equal(s.write('src/a.js'), 'deny', `${stage}: not the original folder`);
+    const writeReason = JSON.parse(s.run({ tool_name: 'Write', tool_input: { file_path: path.join(s.root, 'src/a.js') } }).stdout).hookSpecificOutput.permissionDecisionReason;
+    assert.match(writeReason, new RegExp(`this ${stage} stage writes only in its worktree`), stage);
+    assert.equal(s.write(path.join(s.wt, 'src/a.js')), 'allow', stage);
+    assert.equal(s.write('.am/task/check.md'), 'allow', stage);
+    for (const f of ['.am/task/worktree.json', '.am/task/stage.json']) assert.equal(s.write(f), 'deny', `${stage}: ${f}`);
+    for (const c of ['git commit -m x', 'git push']) assert.equal(s.bash(`cd "${s.worktree}" && ${c}`), 'deny', `${stage}: ${c}`);
+    for (const name of OUTSIDE) assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', `${stage}: ${name}`);
+    s.done();
+  }
+  // Only `true` counts, and a commit stage never works in the worktree.
+  const loose = relaySetup('check', { inWorktree: 'yes', merge: true });
+  assert.equal(loose.bash('npm test'), 'allow');
+  loose.done();
+  const commit = relaySetup('commit', { inWorktree: true, merge: true });
+  assert.equal(commit.bash('git add a.txt'), 'allow');
+  commit.done();
+});
+
 test('a hook input from inside the relay worktree finds the record of the folder it belongs to', () => {
   const s = relaySetup('do');
   mkdirSync(path.join(s.wt, 'src'));

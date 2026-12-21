@@ -449,11 +449,12 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   }
   // An am-auto:relay stage started with --worktree: the same text with worktreeRule before the status line, nothing else.
   const worktree = { dir: 'C:/r/.claude/worktrees/demo', root: 'C:/r', merge: true };
-  for (const o of [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }]) {
-    const { stage, ...flags } = o;
-    const rule = worktreeRule(stage, 'demo', { ...worktree, ...flags });
+  for (const o of [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }]) {
+    const { stage, inWorktree, parts, ...flags } = o;
+    const tree = { ...worktree, inWorktree, parts };
+    const rule = worktreeRule(stage, 'demo', { ...tree, ...flags });
     const name = JSON.stringify(o);
-    assert.equal(agentRules(stage, 'demo', { ...flags, runId, worktree }).replace(rule, () => ''), agentRules(stage, 'demo', { ...flags, runId }), name);
+    assert.equal(agentRules(stage, 'demo', { ...flags, runId, worktree: tree }).replace(rule, () => ''), agentRules(stage, 'demo', { ...flags, runId }), name);
     assert.ok(rule.endsWith('\n') && rule.split('\n').slice(0, -1).every((l) => l.startsWith('- ')), name);
     assert.doesNotMatch(rule, /session|AM_STAGE/i, name);
   }
@@ -462,6 +463,21 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(worktreeRule('do', 'demo', { ...worktree, fix: true }).includes('Work in this folder, not in the worktree'));
   for (const s of ['exactly one commit', 'Do not unstage anything']) assert.ok(worktreeRule('commit', 'demo', worktree).includes(s), s);
   assert.ok(worktreeRule('commit', 'demo', { push: true }).includes('the gate could not run'));
+  assert.ok(doRule.includes('A script commits the worktree with it later (after this stage, or for a part of a larger task after its check)'));
+  // A part's check and do --fix in the worktree, and the parent's end check and commit over its parts.
+  const inCheck = worktreeRule('check', 'demo', { ...worktree, inWorktree: true });
+  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', 'Left to the end check:', 'C:/r/.am/', "The one exception is the skill's Codex and Antigravity second-opinion commands", 'Do not commit']) assert.ok(inCheck.includes(s), s);
+  assert.ok(!inCheck.includes('Work in this folder, not in the worktree'));
+  const inFix = worktreeRule('do', 'demo', { ...worktree, fix: true, inWorktree: true });
+  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'Do not commit']) assert.ok(inFix.includes(s), s);
+  assert.ok(!inFix.includes('Work in this folder, not in the worktree'));
+  const endCheck = worktreeRule('check', 'demo', { ...worktree, parts: true });
+  for (const s of ['Work in this folder, not in the worktree', '.am/demo-p<k>/', '`- Part <k> done:`', 'Left to the end check:']) assert.ok(endCheck.includes(s), s);
+  assert.ok(worktreeRule('commit', 'demo', { ...worktree, parts: true }).includes('`git log --format=%s HEAD..MERGE_HEAD`'));
+  // parts adds nothing where the merge is already committed.
+  for (const stage of ['check', 'commit']) assert.equal(worktreeRule(stage, 'demo', { ...worktree, merge: false, parts: true }), worktreeRule(stage, 'demo', { ...worktree, merge: false }), stage);
+  assert.ok(!worktreeRule('check', 'demo', worktree).includes('.am/demo-p<k>/'));
+  assert.ok(!worktreeRule('commit', 'demo', worktree).includes('HEAD..MERGE_HEAD'));
   assert.throws(() => agentRules('handover', 'demo', { runId }), /unknown stage/);
   assert.throws(() => agentRules('compact', 'demo', { runId }), /unknown stage/);
   // A swap that does not match exactly once stops the rules: a changed sentence, or one that is there twice.

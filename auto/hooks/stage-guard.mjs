@@ -7,8 +7,8 @@
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
 // as a heartbeat. The plan stage may run codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
 // (outside the repository) or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
-// A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage writes only in that worktree and in
-// .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
+// A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage, and with `inWorktree` also its check
+// stage and do --fix, writes only in that worktree and in .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
 // folder and not committed) the do, check and commit stages may not merge, restore, rebase or clean. A hook input whose folder
 // is the worktree finds the record in the folder the worktree belongs to.
 // Node only, no dependencies.
@@ -356,7 +356,7 @@ export function coreRoots(rec, root, pluginRoot) {
  * starts by going there; while the task's merge is open nothing may undo it.
  */
 function looseShell(command, { stage, worktree, merge }) {
-  if (worktree && !command.startsWith(`cd "${worktree}" && `)) return deny(`am stage hook: this do stage works in a worktree, so every command starts with exactly cd "${worktree}" && and then the command; run elsewhere it would test the unchanged code.`);
+  if (worktree && !command.startsWith(`cd "${worktree}" && `)) return deny(`am stage hook: this ${stage} stage works in a worktree, so every command starts with exactly cd "${worktree}" && and then the command; run elsewhere it would test the unchanged code.`);
   for (const shell of [undefined, 'bash']) {
     const { commands, tooDeep } = shellCommands(command, shell);
     if (tooDeep) return deny('am stage hook: this command nests shells too deep to be checked; run it without the extra shells.');
@@ -424,10 +424,10 @@ function fileDecision(input, { stage, slug, root, cwd, worktree }) {
   }
   if (WORKTREE_RECORD.test(where.rel)) return deny('am stage hook: worktree.json is written only by worktree.mjs.');
   if (worktree) {
-    if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the do stage`);
+    if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the ${stage} stage`);
     // 기록된 워크트리 안이면 그 앞의 .claude 는 보지 않고, 워크트리 안쪽 경로만 아래 규칙으로 본다.
     const inside = repoPath(worktree, file, cwd);
-    if (!inside || inside.outside) return deny(`am stage hook: this do stage writes only in its worktree ${worktree} and under .am/${slug}/ of the repository; edit the same file there.`);
+    if (!inside || inside.outside) return deny(`am stage hook: this ${stage} stage writes only in its worktree ${worktree} and under .am/${slug}/ of the repository; edit the same file there.`);
     parts.splice(0, parts.length, ...inside.rel.split('/'));
     if (parts[0].toLowerCase() === '.am') return deny(`am stage hook: the worktree has no .am/ folder; write ${slash(path.resolve(root))}/.am/${slug}/ instead.`);
   }
@@ -506,7 +506,7 @@ export function decide(payload, { pluginRoot = PLUGIN_ROOT, now = Date.now, aliv
   if (bound) return out(deny(`am stage hook: ${bound}.`));
   heartbeat(found.file, now);
   const tree = typeof found.rec.worktree === 'string' && found.rec.worktree ? found.rec.worktree : null;
-  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd, worktree: agent.stage === 'do' && !found.rec.fix ? tree : null, merge: found.rec.merge === true };
+  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd, worktree: tree && ((agent.stage === 'do' && !found.rec.fix) || (found.rec.inWorktree === true && ['check', 'do'].includes(agent.stage))) ? tree : null, merge: found.rec.merge === true };
   const tool = payload.tool_name;
   const input = payload.tool_input || {};
   if (tool === 'Bash') {

@@ -226,6 +226,36 @@ test('start --worktree: the record names the worktree and the open merge, and th
   assert.equal(plain.rules, agentRules('check', 'demo', { runId: plain.runId, ownRoot: OWN }));
 });
 
+test('start --worktree: inWorktree goes to stage.json and the rules, parts to the rules only', async (t) => {
+  const repo = makeRepo(t, { plan: SMALL });
+  const { dir } = repo;
+  const root = path.resolve(dir).split(path.sep).join('/');
+  const worktree = `${root}/.claude/worktrees/demo`;
+  const go = async (stage, tree) => {
+    const seen = [];
+    const stageWorktree = async (cwd, slug, opts) => {
+      seen.push([cwd, slug, opts.stage]);
+      return { worktree, ...tree };
+    };
+    const r = await run(repo, ['start', stage, 'demo', '--worktree'], { stageWorktree });
+    assert.equal(r.json.error, null);
+    assert.deepEqual(seen, [[dir, 'demo', stage]]);
+    const out = { rules: read(dir, r.json.rules), rec: JSON.parse(read(dir, `.am/demo/${AGENT_RECORD}`)), runId: r.json.runId };
+    await run(repo, ['end', 'demo', r.json.runId, 'BLOCKED']);
+    return out;
+  };
+  const inside = await go('check', { merge: false, inWorktree: true });
+  assert.deepEqual([inside.rec.worktree, inside.rec.merge, inside.rec.inWorktree], [worktree, false, true]);
+  assert.equal(inside.rules, agentRules('check', 'demo', { runId: inside.runId, ownRoot: OWN, worktree: { dir: worktree, merge: false, root, inWorktree: true, parts: false } }));
+  const end = await go('check', { merge: true, parts: true });
+  assert.ok(!('inWorktree' in end.rec));
+  assert.deepEqual([end.rec.worktree, end.rec.merge], [worktree, true]);
+  assert.equal(end.rules, agentRules('check', 'demo', { runId: end.runId, ownRoot: OWN, worktree: { dir: worktree, merge: true, root, inWorktree: false, parts: true } }));
+  // Only `true` counts.
+  const loose = await go('check', { merge: false, inWorktree: 'yes' });
+  assert.ok(!('inWorktree' in loose.rec));
+});
+
 test('start: an open stage of this task holds a new one, even with the same pid, until stage.json goes stale', async (t) => {
   const repo = makeRepo(t);
   const first = await run(repo, ['start', 'plan', 'demo']);
@@ -639,6 +669,38 @@ test('dispatch: resume a live claim, done after a commit end, a new dispatch aft
     assert.ok(n.dispatchId && n.dispatchId !== 'x1-abcdef' && n.target && n.done === null, status);
     assert.equal(readD(repo.dir, 'demo-p1').state, 'open');
     assert.equal(f.calls.launch.length, launches + 1, status);
+  }
+});
+
+test('dispatch and wait: a dead claim whose part the parent\'s open worktree.json records committed is done', async (t) => {
+  const repo = makeParts(t);
+  const f = fakes(repo, { list: () => ({ code: 0, stdout: '[]', stderr: '' }) });
+  const id = 'x1-abcdef';
+  const record = (fields, task = {}) => writeFileSync(path.join(repo.dir, '.am', 'demo', 'worktree.json'), JSON.stringify({ slug: 'demo', mode: 'worktree', tasks: { 'demo-p1': { mode: 'worktree', state: 'committed', base: 'b1', branchCommit: 'c1', ...task } }, closed: null, ...fields }));
+  const dead = () => writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: DEAD, claimedAt: Date.now() - 60000 });
+  record({});
+  dead();
+  const calls = f.calls.order.length;
+  assert.deepEqual((await relay(repo, ['dispatch', 'demo-p1'], f.opts)).json.done, { status: 'COMMITTED', stage: 'commit' });
+  assert.equal(f.calls.order.length, calls, 'done runs no claude command');
+  assert.equal(readD(repo.dir, 'demo-p1').state, 'claimed', 'nothing written');
+  assert.deepEqual((await relay(repo, ['wait', 'demo-p1', id], f.opts)).json, { state: 'ended', status: 'COMMITTED', stage: 'commit', reason: null });
+  // The branch commit is its base: nothing was committed.
+  record({}, { branchCommit: 'b1' });
+  dead();
+  assert.deepEqual((await relay(repo, ['dispatch', 'demo-p1'], f.opts)).json.done, { status: 'NOTHING', stage: 'commit' });
+  // A commit end in progress wins over the record.
+  taskEvents(repo.dir, 'demo-p1', [{ ev: 'end', text: 'e', stage: 'commit', status: 'COMMITTED' }]);
+  dead();
+  assert.deepEqual((await relay(repo, ['dispatch', 'demo-p1'], f.opts)).json.done, { status: 'COMMITTED', stage: 'commit' });
+  rmSync(path.join(repo.dir, '.am', 'demo-p1', 'progress.jsonl'));
+  // A closed record, another state or no entry: not done, a new dispatch.
+  for (const [fields, task] of [[{ closed: Date.now() }, {}], [{}, { state: 'merged' }], [{ tasks: {} }, {}]]) {
+    record(fields, task);
+    dead();
+    const n = (await relay(repo, ['dispatch', 'demo-p1'], f.opts)).json;
+    assert.equal(n.done, null, JSON.stringify([fields, task]));
+    assert.equal(readD(repo.dir, 'demo-p1').state, 'closed', 'the launch was not listed, so the new dispatch closed');
   }
 });
 
