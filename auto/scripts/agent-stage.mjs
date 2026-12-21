@@ -12,12 +12,15 @@
 //     task's dispatch.json must be that dispatch, claimed by CLAUDE_PID. --worktree (am-auto:relay, not for plan): the task
 //     is implemented in the worktree its worktree.json names, so stage.json also holds that path (`worktree`) and whether
 //     its merge is open in this folder (`merge`), and the rules get worktreeRule; a record in another state is an error.
+//     When the stage works in the worktree too (`inWorktree`: a part's check or do --fix), stage.json holds
+//     `inWorktree: true` for the stage hook; `parts` (the parent's end check and commit over its parts) goes to the rules.
 //   end <slug> <runId> <status>
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
 //   dispatch <part> [--push]
 //     Hands a part to a new background session. Under the lock it writes an open .am/<part>/dispatch.json with no target,
-//     unless the part's last dispatch already ended with a commit (`done`) or is claimed and live (`resume`). Outside the
+//     unless the part's last dispatch already ended with a commit (`done`; also a dead claim whose part the parent's open
+//     worktree.json records as committed on the branch) or is claimed and live (`resume`). Outside the
 //     lock it stops the replaced dispatch's session, launches `claude --bg -n am-relay-<part>-<id> --settings <RELAY_SETTINGS>
 //     [--permission-mode m] --model <model> --effort <effort> <request>` (RELAY_SETTINGS turns off Claude Code's bg
 //     isolation guard, which blocks the subagents' writes to the shared checkout; RELAY_SESSION_MODEL; m is the driver's mode the `mode` command let
@@ -59,7 +62,7 @@ import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, w
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, skillCall, takeLock, taskState } from './stage.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore, installedPaths, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
@@ -276,14 +279,32 @@ const commitDone = (e) => Boolean(e) && e.stage === 'commit' && COMMIT_DONE.incl
 
 /**
  * A dispatch whose part is done: its recorded outcome is a commit end, or it is claimed by no live session (live: the
- * liveClaim) and the part's last end since claimedAt is a commit end. {status, stage}, or null.
+ * liveClaim) and the part's last end since claimedAt is a commit end, or, failing that, the parent's open worktree.json
+ * records the part `committed` on its branch (committedPart). {status, stage}, or null.
  */
 function finishedDispatch(d, dir, live) {
   if (!d) return null;
   if (d.state === 'ended') return commitDone(d.outcome) ? { status: d.outcome.status, stage: d.outcome.stage } : null;
   if (d.state !== 'claimed' || live || !Number.isFinite(d.claimedAt)) return null;
   const e = lastEndSince(dir, d.claimedAt);
-  return commitDone(e) ? { status: e.status, stage: e.stage } : null;
+  if (commitDone(e)) return { status: e.status, stage: e.stage };
+  return committedPart(dir);
+}
+
+/**
+ * A part whose branch commit the parent's open worktree.json records (`committed`): {status, stage: 'commit'}, NOTHING
+ * when the branch commit is its base. null when the parent, its record or the part's entry is missing, or the record is closed.
+ */
+function committedPart(dir) {
+  const cwd = path.dirname(path.dirname(dir));
+  const p = partOwner(cwd, path.basename(dir));
+  if (p.error) return null;
+  const w = readWorktree(path.join(cwd, '.am', p.owner));
+  // 닫힌 기록은 같은 slug 로 새로 시작한 작업의 것이 아니므로 보지 않는다.
+  if (!w || w.closed) return null;
+  const t = w.tasks?.[path.basename(dir)];
+  if (!t || typeof t !== 'object' || t.state !== 'committed') return null;
+  return { status: t.branchCommit === t.base ? 'NOTHING' : 'COMMITTED', stage: 'commit' };
 }
 
 /** The request that hands a part to the launched session: one line (no line break or `"`: it may pass cmd.exe). */
@@ -404,8 +425,8 @@ async function start(argv, o) {
   const findTree = async () => {
     if (!args.worktree) return null;
     try {
-      // worktree.mjs 가 이 파일을 가져다 쓰므로 여기서는 쓸 때만 읽는다.
-      const { stageWorktree } = await import('./worktree.mjs');
+      // worktree.mjs 가 이 파일을 가져다 쓰므로 여기서는 쓸 때만 읽는다. 시험은 o.stageWorktree 로 가짜를 넘긴다.
+      const stageWorktree = o.stageWorktree ?? (await import('./worktree.mjs')).stageWorktree;
       tree = await stageWorktree(cwd, slug, { stage, fix, push, env });
     } catch (err) {
       return `--worktree: ${err?.message || err}`;
@@ -444,12 +465,12 @@ async function start(argv, o) {
   const write = (runId) => {
     const rel = (name) => `.am/${slug}/${name}`;
     const record = path.join(dir, AGENT_RECORD);
-    const recErr = writeAtomic(record, `${JSON.stringify({ pid, runId, stage, slug, push, fix, part, ...(tree ? { worktree: tree.worktree, merge: tree.merge } : {}), core: coreRoot, t: now() })}\n`);
+    const recErr = writeAtomic(record, `${JSON.stringify({ pid, runId, stage, slug, push, fix, part, ...(tree ? { worktree: tree.worktree, merge: tree.merge, ...(tree.inWorktree === true ? { inWorktree: true } : {}) } : {}), core: coreRoot, t: now() })}\n`);
     if (recErr) return { error: `could not write ${rel(AGENT_RECORD)}: ${recErr}` };
     try {
       const sc = skillCall(stage, slug, { push });
       writeFileSync(path.join(dir, `skill-${stage}.md`), inlineSkill(readFileSync(path.join(coreRoot, 'skills', sc.skill, 'SKILL.md'), 'utf8'), sc.args, coreRoot));
-      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && { dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/') } }));
+      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && { dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true } }));
       if (!event({ ev: 'start', text: `stage ${stage} started`, pid, stage })) throw new Error(`could not write ${rel('progress.jsonl')}`);
     } catch (err) {
       rmSync(record, { force: true });
@@ -995,11 +1016,11 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS } = {}) {
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS, stageWorktree = null } = {}) {
   // `claude plugin list --json` 는 한 번만 읽고 core 찾기와 옛 세션 확인이 같이 쓴다.
   let listed;
   const listOnce = () => (listed === undefined ? (listed = plugins() ?? null) : listed);
-  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs };
+  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs, stageWorktree };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'end') return end(rest, o);

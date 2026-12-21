@@ -366,6 +366,62 @@ test('relay do --fix, check and commit: the repository folder, with the open mer
   plain.done();
 });
 
+test('relay check and do --fix with inWorktree: the worktree rules of the do stage, named for the stage', () => {
+  for (const [stage, fields] of [['check', { inWorktree: true }], ['do', { fix: true, inWorktree: true }]]) {
+    const s = relaySetup(stage, fields);
+    const reason = (command) => JSON.parse(s.run({ tool_name: 'Bash', tool_input: { command } }).stdout).hookSpecificOutput.permissionDecisionReason;
+    assert.equal(s.bash('npm test'), 'deny', `${stage}: no cd`);
+    assert.match(reason('npm test'), new RegExp(`this ${stage} stage works in a worktree`), stage);
+    assert.equal(s.bash(`cd "${s.worktree}" && npm test`), 'allow', stage);
+    assert.equal(s.write('src/a.js'), 'deny', `${stage}: not the original folder`);
+    const writeReason = JSON.parse(s.run({ tool_name: 'Write', tool_input: { file_path: path.join(s.root, 'src/a.js') } }).stdout).hookSpecificOutput.permissionDecisionReason;
+    assert.match(writeReason, new RegExp(`this ${stage} stage writes only in its worktree`), stage);
+    assert.equal(s.write(path.join(s.wt, 'src/a.js')), 'allow', stage);
+    assert.equal(s.write('.am/task/check.md'), 'allow', stage);
+    for (const f of ['.am/task/worktree.json', '.am/task/stage.json']) assert.equal(s.write(f), 'deny', `${stage}: ${f}`);
+    for (const c of ['git commit -m x', 'git push']) assert.equal(s.bash(`cd "${s.worktree}" && ${c}`), 'deny', `${stage}: ${c}`);
+    for (const name of OUTSIDE) assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', `${stage}: ${name}`);
+    s.done();
+  }
+  // Only `true` counts, and a commit stage never works in the worktree.
+  const loose = relaySetup('check', { inWorktree: 'yes', merge: true });
+  assert.equal(loose.bash('npm test'), 'allow');
+  loose.done();
+  const commit = relaySetup('commit', { inWorktree: true, merge: true });
+  assert.equal(commit.bash('git add a.txt'), 'allow');
+  commit.done();
+});
+
+test('relay check in the worktree: the temporary merge commands from the root, and the rules while it is open', () => {
+  const s = relaySetup('check', { inWorktree: true });
+  const script = `${PLUGIN}/scripts/worktree.mjs`;
+  for (const c of [`node "${script}" trial task`, `node "${script}" untrial task`]) assert.equal(s.bash(c), 'allow', c);
+  for (const c of [`node "${script}" trial other`, `node "${script}" merge task`, `node "${script}" untrial task --x`, `node "${script}" trial task && npm test`, `node scripts/worktree.mjs trial task`, `node "/elsewhere/scripts/worktree.mjs" trial task`]) assert.equal(s.bash(c), 'deny', c);
+  // No temporary merge yet: the worktree rules hold.
+  assert.equal(s.bash('npm test'), 'deny');
+  assert.equal(s.write('.am/task/check.md'), 'allow');
+  const open = (task) => writeFileSync(path.join(s.root, '.am', 'task', 'worktree.json'), JSON.stringify({ worktree: s.worktree, trial: task ? { task } : null }));
+  open('task');
+  for (const c of ['npm test', `cd "${s.worktree}" && npm test`, 'git status', 'git diff HEAD', `node "${script}" untrial task`]) assert.equal(s.bash(c), 'allow', c);
+  for (const c of ['git merge --abort', 'git commit -m x', 'git restore a.txt', 'git reset --hard', 'git clean -fd', 'git stash', 'npm test && git merge --abort']) assert.equal(s.bash(c), 'deny', c);
+  for (const f of ['.am/task/check.md', '.am/task/scratch/x.mjs']) assert.equal(s.write(f), 'allow', f);
+  for (const f of ['src/a.js', path.join(s.wt, 'src/a.js'), '.am/task/worktree.json', '.am/task/stage.json', '.am/other/check.md']) assert.equal(s.write(f), 'deny', f);
+  // Another part's temporary merge, or a record of another worktree, changes nothing here.
+  open('other');
+  assert.equal(s.bash('npm test'), 'deny');
+  writeFileSync(path.join(s.root, '.am', 'task', 'worktree.json'), JSON.stringify({ worktree: `${s.worktree}2`, trial: { task: 'task' } }));
+  assert.equal(s.bash('npm test'), 'deny');
+  s.done();
+  // Only the check stage in the worktree runs them; do --fix, do and commit never.
+  for (const [stage, fields] of [['do', { fix: true, inWorktree: true }], ['do', {}], ['commit', { merge: true }]]) {
+    const t = relaySetup(stage, fields);
+    writeFileSync(path.join(t.root, '.am', 'task', 'worktree.json'), JSON.stringify({ worktree: t.worktree, trial: { task: 'task' } }));
+    assert.equal(t.bash(`node "${script}" trial task`), 'deny', `${stage} ${JSON.stringify(fields)}`);
+    if (stage === 'do') assert.equal(t.bash('npm test'), 'deny', `${stage}: no cd`);
+    t.done();
+  }
+});
+
 test('a hook input from inside the relay worktree finds the record of the folder it belongs to', () => {
   const s = relaySetup('do');
   mkdirSync(path.join(s.wt, 'src'));

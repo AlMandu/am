@@ -7,10 +7,13 @@
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
 // as a heartbeat. The plan stage may run codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
 // (outside the repository) or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
-// A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage writes only in that worktree and in
-// .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
+// A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage, and with `inWorktree` also its check
+// stage and do --fix, writes only in that worktree and in .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
 // folder and not committed) the do, check and commit stages may not merge, restore, rebase or clean. A hook input whose folder
-// is the worktree finds the record in the folder the worktree belongs to.
+// is the worktree finds the record in the folder the worktree belongs to. Such a check stage in the worktree may also run
+// exactly `node "<this plugin>/scripts/worktree.mjs" trial|untrial <slug>` from the repository root; while the owner's
+// worktree.json (.am/<last name of the worktree>/) records that slug's temporary merge (`trial`), its shell commands need no
+// cd, may not merge, restore, rebase, clean or change history, and its file writes stay under .am/<slug>/.
 // Node only, no dependencies.
 
 import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -323,6 +326,35 @@ function opinionScript(args, { slug, pluginRoots, coreRoots = [] }) {
   return deny(`am stage hook: the plan stage runs node only for this plugin's or the am plugin's scripts/codex-opinion.mjs or scripts/antigravity-opinion.mjs, or this plugin's scripts/claude-opinion.mjs (path with /), with a brief .am/${slug}/<name>.md (and --as 1 or 2 for claude-opinion.mjs).`);
 }
 
+/** Whether the words after `node` are exactly `<plugin root>/scripts/worktree.mjs trial|untrial <slug>` of this plugin. */
+function trialScript(args, { slug, pluginRoots }) {
+  const [script, command, task, ...more] = args;
+  return pluginRoots.some((r) => script === `${r}/scripts/worktree.mjs`) && ['trial', 'untrial'].includes(command) && task === slug && more.length === 0;
+}
+
+/**
+ * The part whose temporary merge (worktree.mjs trial) is open in the repository folder, by the owner's record
+ * .am/<last name of the worktree>/worktree.json when it names the same worktree; null otherwise.
+ */
+export function trialOf(root, worktree) {
+  const rec = readWorktree(path.join(root, '.am', path.basename(worktree)));
+  if (typeof rec?.worktree !== 'string' || typeof rec.trial?.task !== 'string') return null;
+  const key = (p) => {
+    const s = slash(path.resolve(p));
+    return process.platform === 'win32' ? s.toLowerCase() : s;
+  };
+  return key(rec.worktree) === key(worktree) ? rec.trial.task : null;
+}
+
+/** A check stage while its temporary merge is open: it writes only under .am/<slug>/ (not its record files). */
+function trialFile(input, { slug, root, cwd }) {
+  const file = input?.file_path ?? input?.notebook_path;
+  const where = typeof file === 'string' && file !== '' ? repoPath(root, file, cwd) : null;
+  const parts = where && !where.outside ? where.rel.split('/') : [];
+  if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the check stage`);
+  return deny(`am stage hook: this task's temporary merge is open in the repository folder ${slash(path.resolve(root))}, so this check stage writes only under .am/${slug}/ until it runs worktree.mjs untrial ${slug}.`);
+}
+
 /**
  * The am folders whose codex-opinion.mjs and antigravity-opinion.mjs the plan stage may run besides this plugin's, each as given and real, with `/`:
  * the record's `core` when it is an absolute am folder outside the repository (real paths), and the development sibling
@@ -356,7 +388,7 @@ export function coreRoots(rec, root, pluginRoot) {
  * starts by going there; while the task's merge is open nothing may undo it.
  */
 function looseShell(command, { stage, worktree, merge }) {
-  if (worktree && !command.startsWith(`cd "${worktree}" && `)) return deny(`am stage hook: this do stage works in a worktree, so every command starts with exactly cd "${worktree}" && and then the command; run elsewhere it would test the unchanged code.`);
+  if (worktree && !command.startsWith(`cd "${worktree}" && `)) return deny(`am stage hook: this ${stage} stage works in a worktree, so every command starts with exactly cd "${worktree}" && and then the command; run elsewhere it would test the unchanged code.`);
   for (const shell of [undefined, 'bash']) {
     const { commands, tooDeep } = shellCommands(command, shell);
     if (tooDeep) return deny('am stage hook: this command nests shells too deep to be checked; run it without the extra shells.');
@@ -424,10 +456,10 @@ function fileDecision(input, { stage, slug, root, cwd, worktree }) {
   }
   if (WORKTREE_RECORD.test(where.rel)) return deny('am stage hook: worktree.json is written only by worktree.mjs.');
   if (worktree) {
-    if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the do stage`);
+    if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the ${stage} stage`);
     // 기록된 워크트리 안이면 그 앞의 .claude 는 보지 않고, 워크트리 안쪽 경로만 아래 규칙으로 본다.
     const inside = repoPath(worktree, file, cwd);
-    if (!inside || inside.outside) return deny(`am stage hook: this do stage writes only in its worktree ${worktree} and under .am/${slug}/ of the repository; edit the same file there.`);
+    if (!inside || inside.outside) return deny(`am stage hook: this ${stage} stage writes only in its worktree ${worktree} and under .am/${slug}/ of the repository; edit the same file there.`);
     parts.splice(0, parts.length, ...inside.rel.split('/'));
     if (parts[0].toLowerCase() === '.am') return deny(`am stage hook: the worktree has no .am/ folder; write ${slash(path.resolve(root))}/.am/${slug}/ instead.`);
   }
@@ -506,9 +538,11 @@ export function decide(payload, { pluginRoot = PLUGIN_ROOT, now = Date.now, aliv
   if (bound) return out(deny(`am stage hook: ${bound}.`));
   heartbeat(found.file, now);
   const tree = typeof found.rec.worktree === 'string' && found.rec.worktree ? found.rec.worktree : null;
-  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd, worktree: agent.stage === 'do' && !found.rec.fix ? tree : null, merge: found.rec.merge === true };
+  const ctx = { stage: agent.stage, push: agent.push, slug: found.slug, root, cwd, worktree: tree && ((agent.stage === 'do' && !found.rec.fix) || (found.rec.inWorktree === true && ['check', 'do'].includes(agent.stage))) ? tree : null, merge: found.rec.merge === true };
   const tool = payload.tool_name;
   const input = payload.tool_input || {};
+  const inCheck = Boolean(ctx.worktree) && agent.stage === 'check';
+  const trialOpen = () => inCheck && trialOf(root, ctx.worktree) === found.slug;
   if (tool === 'Bash') {
     if (typeof input.command !== 'string') return out(deny('am stage hook: the command is not text.'));
     const ownRoots = () => [...new Set([pluginRoot, (() => { try { return realpathSync(pluginRoot); } catch { return pluginRoot; } })()].map(slash))];
@@ -522,11 +556,16 @@ export function decide(payload, { pluginRoot = PLUGIN_ROOT, now = Date.now, aliv
       if (words?.[0] === 'node') {
         const opinion = opinionScript(words.slice(1), { slug: found.slug, pluginRoots: ownRoots(), coreRoots: coreRoots(found.rec, root, pluginRoot) });
         if (opinion.allow) return out(opinion);
+        // 워크트리 안 점검은 에디터 확인용 임시 merge 와 그 되돌리기를 저장소 루트에서 부른다.
+        if (inCheck && trialScript(words.slice(1), { slug: found.slug, pluginRoots: ownRoots() })) return out(allow(`am stage hook: worktree.mjs ${words[2]} is allowed in this check stage`));
       }
     }
+    // 임시 merge 가 열린 동안: 원래 폴더에서 확인을 돌리되 그 merge 를 되돌리거나 커밋하지 못한다.
+    if (trialOpen()) return out(looseShell(input.command, { ...ctx, worktree: null, merge: true }));
     return out(looseShell(input.command, ctx));
   }
   if (tool === 'PowerShell') return out(deny('am stage hook: stages run shell commands with the Bash tool only.'));
+  if (EDIT_TOOLS.has(tool) && trialOpen()) return out(trialFile(input, ctx));
   if (EDIT_TOOLS.has(tool)) return out(fileDecision(input, ctx));
   return out(deny(`am stage hook: the tool ${tool} is not checked for stages, so it is refused.`));
 }
