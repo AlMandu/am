@@ -1,11 +1,12 @@
-// The git work of am-auto:relay's implementation worktree (Claude Code only).
+// The git work of am-auto:relay's implementation worktree (the relay of Claude Code and of Codex both use it).
 // The worktree is <repository root>/.claude/worktrees/<owner> on the branch <owner>; <owner> is the task's slug, for a part
 // <owner>-p<k> the parent's. A task of one implementation run is implemented there only, and `merge` brings it into the folder
 // relay runs in (the original folder) as an open merge that its check and commit stages conclude. A part is implemented,
 // checked and fixed there, and `commit` commits it on the branch; after the last part `merge <owner>` brings all of them
 // into the original folder at once, and the parent's check and commit stages conclude that merge.
 //   decide <task>   Decides once whether this task implements in a worktree (`mode` worktree) or in the original folder
-//                   (`original`: the repository has a checked-out submodule) and records it. Changes nothing in git.
+//                   (`original`: the repository has a checked-out submodule, or a task the earlier Codex relay started
+//                   here (relay-base.txt)) and records it. Changes nothing in git.
 //   open <task>     Makes the worktree and its branch at the original folder's HEAD; the next part goes on from the branch as
 //                   it is, without looking at the original folder. A task whose do stage already ran in the original folder
 //                   stays there (mode original). For a task that is merged already it prints merged or nothing: the do stage
@@ -29,6 +30,8 @@
 //                   record, then compares the original folder's changes with those before the merge: reverted, and files
 //                   that appeared or changed outside the merge are named in `files` and `notice`, never removed. While a
 //                   temporary merge is open, open, merge, commit, sync, close and stageWorktree refuse.
+// The export originalState gives agent-stage.mjs rules (Codex) the original folder's MERGE_HEAD, changes and saving commit;
+// settleState gives agent-stage.mjs settle whether the folder is still as that record left it.
 // Each prints one JSON line {state, mode, worktree, branch, commit, files, notice, error}; state is decided, open, merged,
 // nothing, original, committed, synced, closed, left, trial, reverted, or stopped with `error`. A command run again goes on
 // from the record. Nothing here resolves a conflict, aborts a merge in the original folder other than its own temporary
@@ -45,7 +48,7 @@
 // Node only, no dependencies.
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
@@ -101,6 +104,25 @@ export function taskOwner(cwd, task) {
   if (!/^Part \d+ of \d+ of \.am\//.test(request)) return { task, owner: task };
   const p = partOwner(cwd, task);
   return p.error ? { error: p.error } : { task, owner: p.owner };
+}
+
+/**
+ * The relay-base.txt the earlier Codex way of am-auto:relay wrote for this task (the owner's, else the first part folder
+ * of this owner, by name), as a path from the repository root, or null.
+ */
+function codexBefore(cwd, owner) {
+  const mark = (name) => `.am/${name}/relay-base.txt`;
+  if (existsSync(path.join(cwd, mark(owner)))) return mark(owner);
+  let names;
+  try {
+    names = readdirSync(path.join(cwd, '.am'));
+  } catch {
+    return null;
+  }
+  const part = new RegExp(`^${owner}-p\\d+$`);
+  // 이름만 같은 다른 작업이 아니라 이 owner 의 부분인 폴더만 센다.
+  const found = names.filter((n) => part.test(n)).sort().find((n) => existsSync(path.join(cwd, mark(n))) && taskOwner(cwd, n).owner === owner);
+  return found ? mark(found) : null;
 }
 
 // 사용자가 고칠 수 있는 멈춤: 이유와 관련 파일을 결과 줄에 싣는다.
@@ -244,10 +266,12 @@ class Run {
     const submodule = submodulePaths(this.cwd).find((p) => submoduleDir(this.cwd, p));
     // 닫힌 기록에서 워크트리로 구현한 작업들: 그때의 do 기록 때문에 원래 폴더의 구현으로 보지 않게 남겨 둔다.
     const before = old?.closed ? [...new Set([...(old.before ?? []), ...Object.entries(old.tasks ?? {}).filter(([, t]) => t.mode === 'worktree').map(([name]) => name)])] : [];
+    // 옛 Codex relay 가 원래 폴더에 바로 커밋하며 시작한 작업은 끝까지 원래 폴더에서 간다.
+    const codex = submodule ? null : codexBefore(this.cwd, this.owner);
     this.rec = {
       slug: this.owner,
-      mode: submodule ? 'original' : 'worktree',
-      reason: submodule ? `the repository has a checked-out submodule (${submodule})` : null,
+      mode: submodule || codex ? 'original' : 'worktree',
+      reason: submodule ? `the repository has a checked-out submodule (${submodule})` : codex ? `this task was started in this folder by the earlier Codex way of am-auto:relay (${codex})` : null,
       original: slash(path.resolve(this.cwd)),
       worktree: `${slash(path.resolve(this.cwd))}/${WORKTREE_DIR}/${this.owner}`,
       branch: this.owner,
@@ -784,6 +808,65 @@ async function mergedStage(cwd, task, t, rec, { stage, env, gitMs }) {
   }
   if (await g.findMerge(cwd, t.base, t.branchCommit)) return { worktree: rec.worktree, merge: false };
   return { error: `--worktree: the merge of ${task} is no longer open in the original folder and was not committed; run worktree.mjs merge ${task} to merge it again` };
+}
+
+/**
+ * The original folder's state before a Codex stage (agent-stage.mjs rules): {mergeHead, snapshot, saved}. `mergeHead` is the
+ * open merge's MERGE_HEAD or null; `snapshot` is {path: "<status> <sha256>"} of its uncommitted changes; `saved` is, only
+ * while a merge is open, a commit object on no branch of HEAD plus every change of the folder (a temporary index; HEAD when
+ * nothing differs), else null. A git failure throws.
+ */
+export async function originalState(cwd, { stage, task, env = process.env, gitMs = GIT_MS }) {
+  const g = gitTools({ env, gitMs });
+  const mergeHead = await g.commitOf(cwd, 'MERGE_HEAD');
+  const snap = snapshot(cwd, await g.changes(cwd));
+  if (!mergeHead) return { mergeHead: null, snapshot: snap, saved: null };
+  // 열린 머지의 작업을 실제 인덱스에 손대지 않고 보관 커밋으로 남긴다(trialCommit 과 같은 임시 인덱스 방식).
+  const index = path.resolve(cwd, await g.must(cwd, ['rev-parse', '--git-path', 'am-stage-index'], 'git rev-parse failed'));
+  const extra = { GIT_INDEX_FILE: index };
+  try {
+    await g.must(cwd, ['read-tree', 'HEAD'], 'git read-tree failed in the original folder', extra);
+    await g.must(cwd, ['add', '-A'], 'git add failed in the original folder', extra);
+    const tree = await g.must(cwd, ['write-tree'], 'git write-tree failed in the original folder', extra);
+    const head = await g.must(cwd, ['rev-parse', 'HEAD'], 'git rev-parse failed');
+    if (tree === (await g.must(cwd, ['rev-parse', 'HEAD^{tree}'], 'git rev-parse failed'))) return { mergeHead, snapshot: snap, saved: head };
+    const saved = await g.must(cwd, ['commit-tree', tree, '-p', head, '-m', `am-auto: the original folder before the ${stage} stage of ${task}`], 'the saving commit could not be made in the original folder');
+    return { mergeHead, snapshot: snap, saved };
+  } finally {
+    rmSync(index, { force: true });
+    rmSync(`${index}.lock`, { force: true });
+  }
+}
+
+/**
+ * After a Codex stage (agent-stage.mjs settle): whether the original folder is still as the record of agent-stage.mjs rules
+ * (codex-stage.json) left it, {ok, reason, files}. A stage in the worktree must not change files outside .am/; an open merge
+ * must still be open, or concluded by the commit stage (HEAD's parents exactly two, the second the recorded MERGE_HEAD).
+ * `files` names the paths outside .am/ whose status or content differs from the record. Reads only; a git failure throws.
+ */
+export async function settleState(cwd, task, record, { env = process.env, gitMs = GIT_MS } = {}) {
+  const g = gitTools({ env, gitMs });
+  const reasons = [];
+  const who = taskOwner(cwd, task);
+  const held = who.error ? null : readWorktree(path.join(cwd, '.am', who.owner))?.trial;
+  if (held) reasons.push(`the temporary merge of ${held.task} is open in the original folder: run worktree.mjs untrial ${held.task} first, then settle again`);
+  // .am/ 는 단계가 쓰는 곳이라 비교에서 뺀다.
+  const outside = (snap) => Object.fromEntries(Object.entries(snap ?? {}).filter(([f]) => !f.startsWith('.am/')));
+  const now = outside(snapshot(cwd, await g.changes(cwd)));
+  const was = outside(record.snapshot);
+  const files = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => now[f] !== was[f]).sort();
+  if (record.inWorktree === true && files.length) reasons.push(`files of the original folder outside .am/ appeared, changed or vanished during the ${record.stage} stage, which works in the worktree only`);
+  if (record.mergeHead) {
+    const open = await g.commitOf(cwd, 'MERGE_HEAD');
+    let lost = null;
+    if (!open) {
+      // 커밋 단계가 머지를 끝냈으면 HEAD 가 그 머지 커밋이다.
+      const parents = record.stage === 'commit' ? (await g.must(cwd, ['rev-list', '--parents', '-n', '1', 'HEAD'], 'git rev-list failed')).split(' ').slice(1) : [];
+      if (!(parents.length === 2 && parents[1] === record.mergeHead)) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage is gone`;
+    } else if (open !== record.mergeHead) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage was replaced by ${short(open)}`;
+    if (lost) reasons.push(record.saved ? `${lost}; the commit ${record.saved} holds the original folder from before the stage` : lost);
+  }
+  return { ok: !reasons.length, reason: reasons.length ? reasons.join('; ') : null, files: reasons.length ? files : [] };
 }
 
 /** Runs one command. Returns the exit code. */

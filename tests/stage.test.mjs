@@ -491,6 +491,32 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(!doneCheck.includes('`- Part <k> done:`'));
   assert.ok(!worktreeRule('check', 'demo', worktree).includes('.am/demo-p<k>/'));
   assert.ok(!worktreeRule('commit', 'demo', worktree).includes('HEAD..MERGE_HEAD'));
+  // Codex 하위 에이전트용 문구(agent-stage.mjs rules): 훅·거절·Write 도구·세션 말이 없고, 기본 문구는 그대로.
+  const branches = [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }];
+  const codexRule = (o) => {
+    const { stage, merge = worktree.merge, ...flags } = o;
+    return worktreeRule(stage, 'demo', { ...worktree, merge, ...flags, ownRoot: own, codex: true });
+  };
+  for (const o of branches) {
+    const rule = codexRule(o);
+    const name = `codex ${JSON.stringify(o)}`;
+    for (const s of ['am stage hook', 'refused', 'Write tool', 'Start every shell command with exactly']) assert.ok(!rule.includes(s), `${name}: ${s}`);
+    assert.doesNotMatch(rule, /session|AM_STAGE/i, name);
+    assert.ok(rule.endsWith('\n') && rule.split('\n').slice(0, -1).every((l) => l.startsWith('- ')), name);
+    const { stage, merge = worktree.merge, ...flags } = o;
+    const plain = worktreeRule(stage, 'demo', { ...worktree, merge, ...flags, ownRoot: own });
+    assert.equal(worktreeRule(stage, 'demo', { ...worktree, merge, ...flags, ownRoot: own, codex: false }), plain, name);
+    if (o.push || o.merge === false) assert.equal(rule, plain, name);
+  }
+  const codexDo = codexRule({ stage: 'do' });
+  for (const s of ['working directory', '`cd "C:/r/.claude/worktrees/demo" && `', 'file-editing tool', 'from the repository root C:/r']) assert.ok(codexDo.includes(s), s);
+  const codexCheck = codexRule({ stage: 'check', inWorktree: true });
+  for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', 'with the repository root C:/r as the working folder']) assert.ok(codexCheck.includes(s), s);
+  const codexFix = codexRule({ stage: 'do', fix: true, inWorktree: true });
+  for (const s of ['file-editing tool', 'Do not commit']) assert.ok(codexFix.includes(s), s);
+  const codexCommit = codexRule({ stage: 'commit' });
+  for (const s of ['git merge --abort', '`git commit <paths>`', 'Do not unstage anything']) assert.ok(codexCommit.includes(s), s);
+  assert.ok(!codexCommit.includes('Keep the merge open'), 'the commit stage concludes the merge');
   assert.throws(() => agentRules('handover', 'demo', { runId }), /unknown stage/);
   assert.throws(() => agentRules('compact', 'demo', { runId }), /unknown stage/);
   // A swap that does not match exactly once stops the rules: a changed sentence, or one that is there twice.

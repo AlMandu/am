@@ -15,7 +15,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 이 네 단계를 한 번에 맡기려면 am-auto 플러그인(따로 설치)의 `am-auto:agent` 를 씁니다. 요청 하나를 계획 → 구현 → 점검 → 커밋까지 중간 질문 없이 이어 가고, 대신 정한 것은 마지막 답에서 알려 줍니다. Claude Code 에서는 단계마다 이 세션의 서브에이전트(단계 에이전트)를 띄워 채팅에는 단계마다 한 줄(단계와 상태)만 남기고, Codex 에서는 세션 하나가 네 단계를 차례로 합니다. 큰 작업은 부분으로 나눠 차례로 돕니다.
 
-`am-auto:relay` 는 `am-auto:agent` 와 같되, 큰 작업의 부분을 부분마다 새 대화에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다. Claude Code 에서는 구현 2회 이상인 작업의 부분마다 백그라운드 Claude Code 세션을 새로 띄우고, 부분마다 새 브랜치의 워크트리에서 구현·점검해 그 브랜치에 커밋한 뒤, 끝에 실행한 폴더로 한 번 머지해 작업 전체를 점검·커밋합니다(구현 1회면 구현만 워크트리에서 하고 머지해 이어 갑니다). Codex 에서는 새 하위 에이전트가 지금 폴더에서 바로 구현하고 커밋합니다(아래 "am-auto:relay").
+`am-auto:relay` 는 `am-auto:agent` 와 같되, 큰 작업의 부분을 부분마다 새 대화에 차례로 맡기고, 이 세션에는 부분마다 한 줄만 남습니다. Claude Code 에서는 구현 2회 이상인 작업의 부분마다 백그라운드 Claude Code 세션을 새로 띄우고, 부분마다 새 브랜치의 워크트리에서 구현·점검해 그 브랜치에 커밋한 뒤, 끝에 실행한 폴더로 한 번 머지해 작업 전체를 점검·커밋합니다(구현 1회면 구현만 워크트리에서 하고 머지해 이어 갑니다). Codex 에서는 백그라운드 세션 대신 단계마다 새 하위 에이전트를 띄워 같은 워크트리 흐름으로 돕니다(아래 "am-auto:relay").
 
 그 밖의 명령 다섯은 필요할 때만 씁니다.
 
@@ -32,7 +32,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 작은 수정(파일 몇 개, 결과가 분명한 일)은 스킬 없이 그냥 요청하면 됩니다. 커밋 게이트는 그때도 동작합니다.
 
-0.1.67 부터 자동 실행 명령은 별도 플러그인 am-auto 로, land 는 am-util 로 옮겨 옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다. 새 이름은 `am-auto:agent`·`am-auto:sessions`·`am-util:land` 이고(그때 함께 옮긴 `am-auto:multi`·`am-auto:one` 은 am-auto 0.1.5 에서 없어졌습니다), 쓰려면 아래 "설치" 대로 am-auto 나 am-util 을 따로 설치합니다. Codex 에서는 am-auto 0.1.15 부터 `am-auto:agent` 를, 0.1.16 부터 `am-auto:relay` 를 쓸 수 있습니다. 진행 중이던 작업은 새 이름에 slug 를 주면 이어 갑니다.
+0.1.67 부터 자동 실행 명령은 별도 플러그인 am-auto 로, land 는 am-util 로 옮겨 옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다. 새 이름은 `am-auto:agent`·`am-auto:sessions`·`am-util:land` 이고(그때 함께 옮긴 `am-auto:multi`·`am-auto:one` 은 am-auto 0.1.5 에서 없어졌습니다), 쓰려면 아래 "설치" 대로 am-auto 나 am-util 을 따로 설치합니다. Codex 에서는 am-auto 0.1.15 부터 `am-auto:agent` 를, 0.1.16 부터 `am-auto:relay` 를 쓸 수 있고, 0.1.18 부터는 Codex 의 relay 도 Claude Code 처럼 워크트리에서 구현합니다. 진행 중이던 작업은 새 이름에 slug 를 주면 이어 갑니다.
 
 ## 용어 풀이
 
@@ -240,7 +240,7 @@ am-auto 플러그인의 명령입니다(위 "설치"). Claude Code 와 Codex 에
 
 am-auto 플러그인의 명령입니다(Claude Code·Codex).
 
-`am-auto:relay` 는 `am-auto:agent` 와 같은 규칙으로 돌고, 다음만 다릅니다. 아래 목록은 Claude Code 에서의 동작이고, Codex 에서의 동작은 끝의 "Codex 에서 relay 가 다른 점" 에 있습니다.
+`am-auto:relay` 는 `am-auto:agent` 와 같은 규칙으로 돌고, 다음만 다릅니다. 아래 목록은 Claude Code 에서의 동작입니다. "워크트리에서" 항목은 Codex 에서도 같고(0.1.18 부터), Codex 에서 다른 점은 끝의 "Codex 에서 relay 가 다른 점" 에 있습니다.
 
 - 규모가 1(구현 1회)이면 단계를 이 세션의 단계 에이전트로 돌립니다(`am-auto:agent` 와 같음). 구현 2회 이상이면 부분마다 전달 에이전트(`am-auto:relay-part`)가 `claude --bg` 로 새 백그라운드 세션을 띄워 첫 입력으로 부분을 맡기고, 그 부분이 끝날 때까지 기록을 보며 기다립니다. 이 세션에는 계획 단계와 부분마다 한 줄씩만 남습니다. 부분은 한 번에 하나씩 차례로 돕니다.
 - 워크트리에서(0.1.13 부터, 항상; 부분 흐름은 0.1.17 부터): 구현은 `.claude/worktrees/<slug>` 워크트리의 `<slug>` 브랜치에서 돌아, 구현하는 동안 relay 를 실행한 폴더(원래 폴더)의 코드는 바뀌지 않습니다.
@@ -273,15 +273,16 @@ am-auto 플러그인의 명령입니다(Claude Code·Codex).
 
 #### Codex 에서 relay 가 다른 점
 
-- 백그라운드 세션 대신 Codex 의 하위 에이전트를 이전 대화 없이 새로 띄웁니다. 전체 계획에 하나, 부분마다 둘(계획과 구현, 점검과 커밋)이고, 한 번에 하나씩만 돕니다. 하위 에이전트를 띄울 수 없는 환경이면 아무것도 바꾸지 않고 `am-auto:agent` 를 쓰라고 알립니다.
-- 워크트리와 머지 커밋을 쓰지 않습니다. 지금 폴더에서 바로 구현하고 부분마다 일반 커밋을 남깁니다. 도는 동안 그 폴더에서 다른 작업은 하지 않는 것이 좋습니다.
-- 구현 1회짜리 작은 작업도 하위 에이전트 셋을 띄워 사용량이 더 듭니다. 작은 작업은 `am-auto:agent` 를 권합니다.
-- 승인 설정은 부른 세션 것을 물려받습니다. 샌드박스를 켠 세션에서는 검토자와 커밋에서 승인을 요청할 수 있고, 답할 때까지 기다립니다.
-- 모델과 effort 도 부른 세션 것을 씁니다.
-- 세션을 닫으면 멈춥니다. `$am-auto:relay <slug>` 로 남은 곳부터 이어 갑니다. 문제로 멈추면 원인과 고칠 것을 알리고 끝나며, 대신 고쳐 주는 절차는 없습니다.
-- `push` 를 붙이면 모든 부분이 끝난 뒤 한 번만 push 합니다. 한 부분이라도 게이트를 돌리지 못했으면 push 하지 않습니다.
-- Claude Code 에서 하다 만 relay 작업은 이어 가지 않고, Claude Code 에서 이어 가라고 알립니다.
-- am 0.1.75 이상이 필요하고, 커밋 게이트는 am 의 훅을 신뢰해야 도는 것은 `am-auto:agent` 와 같습니다.
+- 백그라운드 세션 대신 Codex 의 하위 에이전트를 이전 대화 없이 단계마다 새로 띄웁니다. 계획, 작업마다 구현·점검·커밋, 맨 끝에 push 한 번이고, 한 번에 하나씩만 돌며 채팅에는 단계마다 한 줄만 남습니다. 하위 에이전트를 띄울 수 없는 환경이면 아무것도 바꾸지 않고 `am-auto:agent` 를 쓰라고 알립니다.
+- 워크트리 구현, 부분마다 브랜치 커밋, 끝에 한 번 머지와 머지 커밋 하나, 맨 끝 push 한 번은 위 "워크트리에서" 목록과 같습니다. 다만 부분의 단계와 브랜치 커밋은 따로 띄운 세션이 아니라 이 세션의 하위 에이전트와 이 세션이 합니다.
+- Codex 에는 단계를 지켜보는 훅이 없어, 워크트리 밖 파일 수정이나 원래 폴더의 git 조작은 단계에 주는 규칙 글로만 막습니다. 대신 단계가 끝날 때마다 원래 폴더(커밋하지 않은 변경, 열린 머지)가 그대로인지 확인해, 달라졌으면 멈춥니다. 열린 머지가 사라졌으면 되돌리는 데 쓸 보관 커밋을 알려 줍니다.
+- 점검이 BLOCK 이면 고치기를 한 번 돌리고 다시 점검합니다. 멈추면 원인과 고칠 방법을 결정 카드로 묻고, 승인하면 이 세션이 고친 뒤 이어 갑니다(Claude Code 와 같음). 검사 건너뛰기는 하지 않습니다.
+- 작업마다 하위 에이전트가 셋 이상이라 사용량이 더 듭니다. 작은 작업은 `am-auto:agent` 를 권합니다.
+- 승인 설정, 모델과 effort 는 부른 세션 것을 씁니다. 샌드박스를 켠 세션에서는 워크트리, 머지, 커밋, 검토자에서 승인 창이 뜰 수 있고 답할 때까지 기다리며, 거절하면 멈춥니다.
+- 세션을 닫으면 멈춥니다. `$am-auto:relay <slug>` 로 남은 곳부터 이어 가며, 구현이 끝나고 커밋 전이던 작업은 점검을 다시 합니다.
+- 업데이트 전(0.1.17 이하)에 Codex 로 시작한 작업은 이어 가면 원래 폴더에서 옛 방식대로 끝까지 갑니다.
+- Claude Code 에서 하다 만 relay 작업은 이어 가지 않고, Claude Code 에서 이어 가라고 알립니다. 같은 폴더에서 Claude Code 와 Codex 의 relay 를 동시에 돌리지 마세요. Codex 실행은 Claude Code 쪽이 보는 기록을 남기지 않아 Claude Code 가 알아채지 못합니다.
+- am 0.1.75 이상이 필요한 것, 커밋 게이트가 am 의 훅을 신뢰해야 도는 것은 `am-auto:agent` 와 같고, git 2.38 이상이 필요한 것은 위와 같습니다.
 
 ### `am-util:land`: 지금 브랜치를 대상 브랜치에 합쳐 push
 
@@ -754,7 +755,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 저장소 루트가 마켓플레이스이고, 플러그인 여섯이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
 - `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex·Antigravity 2차 의견 스크립트(`codex-opinion.mjs`·`antigravity-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), Codex 안에서 검토자를 부르는 절차 글(`opinion-in-codex.md`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
-- `auto/`(am-auto, am 필요): 스킬 셋(`agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
+- `auto/`(am-auto, am 필요): 스킬 셋(`agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`)과 relay 의 전달 에이전트(`agents/relay-part.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달, Codex relay 의 단계 규칙 준비·확인 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`, 두 도구 공용), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
 - `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - `board/`(am-board, Claude Code 전용, 파이썬 필요): 스킬 `board`, 게시판 앱(`app/`, 파이썬 서버·글쓰기 도구·전달), 설치·설정·켜기·끄기 스크립트(`scripts/board-setup.mjs`).
