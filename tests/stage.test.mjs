@@ -475,6 +475,12 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   const inFix = worktreeRule('do', 'demo', { ...worktree, fix: true, inWorktree: true });
   for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'Do not commit']) assert.ok(inFix.includes(s), s);
   assert.ok(!inFix.includes('Work in this folder, not in the worktree'));
+  // 워크트리 안 점검만 에디터 확인용 임시 merge(trial)와 그 되돌리기(untrial)를 쓴다.
+  const own = 'C:/p/auto';
+  const trialCheck = worktreeRule('check', 'demo', { ...worktree, inWorktree: true, ownRoot: own });
+  for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', '`node "C:/p/auto/scripts/worktree.mjs" untrial demo`', 'a Unity editor', 'also when it fails or you stop early', 'change no file outside .am/demo/', 'skip that check and write a line `Left to the end check:', 'end with BLOCKED: the temporary merge is still in C:/r']) assert.ok(trialCheck.includes(s), s);
+  assert.ok(agentRules('check', 'demo', { runId, ownRoot: own, worktree: { ...worktree, inWorktree: true } }).includes('`node "C:/p/auto/scripts/worktree.mjs" untrial demo`'), 'agentRules passes ownRoot');
+  for (const [stage, o] of [['check', {}], ['check', { parts: true }], ['do', {}], ['do', { fix: true, inWorktree: true }], ['do', { fix: true }], ['commit', {}], ['commit', { push: true }]]) assert.ok(!worktreeRule(stage, 'demo', { ...worktree, ...o, ownRoot: own }).includes('worktree.mjs" trial'), `${stage} ${JSON.stringify(o)}`);
   const endCheck = worktreeRule('check', 'demo', { ...worktree, parts: true });
   for (const s of ['Work in this folder, not in the worktree', '.am/demo-p<k>/', '`- Part <k> done:`', 'Left to the end check:']) assert.ok(endCheck.includes(s), s);
   assert.ok(worktreeRule('commit', 'demo', { ...worktree, parts: true }).includes('`git log --format=%s HEAD..MERGE_HEAD`'));

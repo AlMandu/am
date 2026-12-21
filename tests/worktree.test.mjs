@@ -1,8 +1,8 @@
 // Run: node --test tests/worktree.test.mjs
 // am-auto:relay's implementation worktree (auto/scripts/worktree.mjs) on real temporary repositories: open, merge, commit,
 // sync and close, parts committed on the branch and merged once at the end, records of the earlier way of merging each
-// part, run again after a stop, conflicts and refusals that leave the original folder as it was, and the user's own staged
-// and unstaged changes kept through every step.
+// part, run again after a stop, conflicts and refusals that leave the original folder as it was, the user's own staged
+// and unstaged changes kept through every step, and a part's temporary merge for an editor check (trial, untrial).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -608,4 +608,97 @@ test('stageWorktree: a part is checked and fixed in the worktree, and the end st
   assert.deepEqual(await at('demo', 'commit', { push: true }), { worktree: null, merge: false });
   git(dir, 'commit', '-q', '-m', 'feat: all');
   assert.deepEqual(await at('demo', 'check'), { worktree, merge: false, parts: true });
+});
+
+test('trial: a part\'s work shows in the original folder for an editor check, and untrial puts the folder back as it was', async (t) => {
+  const dir = makeRepo(t);
+  const wt = wtOf(dir);
+  const task = part(dir, 1);
+  await good(dir, 'open', task, 'open');
+  implement(dir, { 'a.txt': 'A1\n', 'new/c.txt': 'c\n' }, task);
+  // The user's own unstaged change and untracked file in the original folder.
+  put(dir, 'user.txt', 'mine\n');
+  put(dir, 'notes.txt', 'notes\n');
+  const before = [git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')];
+  const inside = [git(wt, 'rev-parse', 'HEAD'), git(wt, 'status', '--porcelain')];
+  assert.equal(record(dir).trial, undefined);
+  const tr = await good(dir, 'trial', task, 'trial');
+  assert.deepEqual(tr.files, ['a.txt', 'new/c.txt']);
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), tr.commit);
+  assert.deepEqual([read(dir, 'a.txt'), read(dir, 'new/c.txt'), read(dir, 'user.txt'), read(dir, 'notes.txt')], ['A1\n', 'c\n', 'mine\n', 'notes\n']);
+  assert.deepEqual([git(wt, 'rev-parse', 'HEAD'), git(wt, 'status', '--porcelain'), record(dir).tasks[task].state], [...inside, 'open'], 'the branch and the worktree stay');
+  assert.equal(record(dir).trial.task, task);
+  assert.equal((await good(dir, 'trial', task, 'trial')).commit, tr.commit, 'run again');
+  // Nothing else moves git while the temporary merge is open.
+  const p2 = part(dir, 2);
+  for (const [command, slug] of [['commit', task], ['open', p2], ['merge', 'demo'], ['sync', task], ['close', 'demo']]) assert.match((await run(dir, command, slug)).error, /temporary merge of demo-p1 is open in the original folder: run `untrial demo-p1` first/, command);
+  assert.match((await stageWorktree(dir, task, { stage: 'check' })).error, /run worktree\.mjs untrial demo-p1 first/);
+  assert.match((await run(dir, 'untrial', p2)).notice, /is demo-p1's, not demo-p2's/);
+  const back = await good(dir, 'untrial', task, 'reverted');
+  assert.deepEqual([back.files, back.notice], [[], null]);
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before, 'the original folder is as it was');
+  assert.deepEqual([read(dir, 'a.txt'), read(dir, 'user.txt'), read(dir, 'notes.txt'), existsSync(path.join(dir, 'new/c.txt'))], ['a\n', 'mine\n', 'notes\n', false]);
+  assert.equal(record(dir).trial, null);
+  await good(dir, 'untrial', task, 'reverted');
+  assert.deepEqual([git(wt, 'rev-parse', 'HEAD'), git(wt, 'status', '--porcelain')], inside);
+  await good(dir, 'commit', task, 'committed');
+});
+
+test('untrial: an interrupted check, files an editor left and merged files it saved again', async (t) => {
+  const dir = makeRepo(t);
+  const task = part(dir, 1);
+  await good(dir, 'open', task, 'open');
+  implement(dir, { 'a.txt': 'A1\n' }, task);
+  const head = git(dir, 'rev-parse', 'HEAD');
+  // The merge was undone by hand before untrial ran.
+  await good(dir, 'trial', task, 'trial');
+  git(dir, 'merge', '--abort');
+  await good(dir, 'untrial', task, 'reverted');
+  assert.equal(record(dir).trial, null);
+  // A file made during the check stays and is named.
+  await good(dir, 'trial', task, 'trial');
+  put(dir, 'a.txt.meta', 'meta\n');
+  let r = await good(dir, 'untrial', task, 'reverted');
+  assert.deepEqual(r.files, ['a.txt.meta']);
+  assert.match(r.notice, /outside the temporary merge of demo-p1 are left as they are/);
+  assert.deepEqual([read(dir, 'a.txt.meta'), read(dir, 'a.txt'), git(dir, 'rev-parse', 'HEAD')], ['meta\n', 'a\n', head]);
+  rmSync(path.join(dir, 'a.txt.meta'));
+  // A merged file saved again is not lost: untrial stops and keeps the record until it is put back.
+  await good(dir, 'trial', task, 'trial');
+  put(dir, 'a.txt', 'saved by the editor\n');
+  r = await run(dir, 'untrial', task);
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /were changed in the original folder/);
+  assert.deepEqual(r.files, ['a.txt']);
+  assert.equal(record(dir).trial.task, task);
+  assert.ok(existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  git(dir, 'checkout', '--', 'a.txt');
+  await good(dir, 'untrial', task, 'reverted');
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain'), read(dir, 'a.txt')], [head, '', 'a\n']);
+});
+
+test('trial: overlapping or staged changes, the whole task\'s slug and a committed part stop it with nothing merged', async (t) => {
+  const dir = makeRepo(t);
+  const task = part(dir, 1);
+  await good(dir, 'open', task, 'open');
+  implement(dir, { 'a.txt': 'A1\n' }, task);
+  put(dir, 'a.txt', 'mine\n');
+  let r = await run(dir, 'trial', task);
+  assert.match(r.error, /uncommitted changes in files this work changes; nothing was merged/);
+  assert.deepEqual(r.files, ['a.txt']);
+  assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  assert.equal(record(dir).trial, undefined);
+  put(dir, 'a.txt', 'a\n');
+  put(dir, 'user.txt', 'staged\n');
+  git(dir, 'add', 'user.txt');
+  r = await run(dir, 'trial', task);
+  assert.match(r.error, /staged changes/);
+  assert.deepEqual(r.files, ['user.txt']);
+  assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  git(dir, 'restore', '--staged', 'user.txt');
+  assert.match((await run(dir, 'trial', 'demo')).error, /trial takes a part's slug/);
+  assert.match((await run(dir, 'untrial', 'demo')).error, /untrial takes a part's slug/);
+  await good(dir, 'commit', task, 'committed');
+  assert.match((await run(dir, 'trial', task)).error, /demo-p1 is committed, and only an open part is merged for a trial/);
+  assert.equal(read(dir, 'user.txt'), 'staged\n');
 });

@@ -22,6 +22,6 @@ The request hands this session one part of a larger task: run its stages here as
    - a stage ends `NEEDS_DECISION`, or on resume `card` prints an open card: do not ask (the sender asks the user), and write `NEEDS_DECISION` with that stage; `card` ending with exit code 2 runs that stage again as that section says;
    - a stage ends `BLOCKED`, or `failed` after its one retry, or the check stage ends `BLOCK` after the run with `--fix`;
    - `start` prints an `error`: write `failed` with that stage;
-   - a worktree command prints `stopped`: write `failed` with the stage `do` for `open`, `check` for `merge`, `commit` for `commit`, and for `decide` the stage it came before;
+   - a worktree command prints `stopped`: write `failed` with the stage `do` for `open`, `check` for `merge`, `trial` and `untrial`, `commit` for `commit`, and for `decide` the stage it came before;
    - any other stop of that section: that stage and the status it last ended with.
    It prints one JSON line `{recorded, reason}`. Then end with one line: the part, the stage and the status, or, if `recorded` is false, its `reason`.
