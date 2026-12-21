@@ -205,35 +205,57 @@ test('am-auto:relay goes to flow/relay-codex.md in Codex and stops in any other 
 });
 
 // The Codex flow of am-auto:relay: the driver starts built-in subagents, and only text carries the rules, so its phrases are pinned.
+// relay-codex.md is the driver's, relay-codex-agents.md the subagents'.
 test('am-auto:relay in Codex drives fresh subagents one at a time and verifies them from the files and git', async () => {
-  const text = flowFile('relay-codex.md');
-  for (const h of ['Before anything', 'Request', 'Driver', 'Resume', 'End', 'Agents']) assert.ok(text.includes(`\n## ${h}\n`), h);
-  const [driver, agents] = text.split('\n## Agents\n');
+  const driver = flowFile('relay-codex.md');
+  const agents = flowFile('relay-codex-agents.md');
+  for (const h of ['Before anything', 'Request', 'Driver', 'Worktree', 'Resume', 'Stops', 'End']) assert.ok(driver.includes(`\n## ${h}\n`), h);
+  for (const t of [driver, agents]) assert.ok(!t.includes('\n## Agents\n'), 'no Agents section');
   // 도구가 없으면 아무것도 바꾸기 전에 멈춘다.
   for (const s of ['If you have no tool that starts a subagent', 'am-auto:agent does the same request in one session', 'stop before you create `.am/` or change any file', "is the user's explicit request to use subagents"]) assert.ok(driver.includes(s), s);
   // 이전 대화 없이, 한 번에 하나씩, 끝날 때까지 기다린다.
-  for (const s of ['`fork_turns: "none"`', '`fork_context: false`', 'set no model and no effort', 'only one agent at a time', 'does not mean the agent ended: wait again', 'Never start an agent before you have seen that the one before it ended']) assert.ok(driver.includes(s), s);
+  for (const s of ['`fork_turns: "none"`', '`fork_context: false`', 'set no model and no effort', 'only one agent at a time', 'does not mean the agent ended: wait again', 'Never start an agent before you have seen that the one before it ended', '`flow/relay-codex-agents.md`']) assert.ok(driver.includes(s), s);
   // 확인은 파일과 git 으로 한다.
-  for (const s of ['still the HEAD noted at its start', '`git rev-parse HEAD`', 'write that HEAD to `.am/<task>/relay-base.txt`; if the file exists, never change it', '`git rev-list <relay-base.txt>..HEAD`', '`git rev-list --count "@{u}..HEAD"`', 'they win; when they do not show that the stage is finished, stop']) assert.ok(driver.includes(s), s);
+  for (const s of ['still the HEAD noted at its start', '`git rev-parse HEAD`', '`git rev-list <the HEAD noted at its start>..HEAD`', '`git rev-list --count "@{u}..HEAD"`', 'they win; when they do not show that the stage is finished, stop']) assert.ok(driver.includes(s), s);
+  // 새 흐름은 relay-base.txt 를 쓰지 않고, 옛 Codex 작업의 표시로 커밋 단계만 읽는다.
+  assert.ok(!driver.includes('write that HEAD to `.am/<task>/relay-base.txt`') && driver.includes('Never write `relay-base.txt`'), 'relay-base.txt is never written');
+  assert.ok(agents.includes('only when `.am/<task>/relay-base.txt` exists') && agents.split('\n- `commit`: ')[1].split('\n')[0].includes('relay-base.txt'), 'only the commit stage reads it');
+  // 워크트리 단계: rules 파일로 시작하고, 끝나면 settle 로 원래 폴더를 확인한다.
+  for (const s of ['`relay-worktree.md`', '`untrial`', 'rules <stage> <task>', 'settle <task> --codex', '`ok` false goes to `## Stops`', '`open` or `merging`', '`## Stops with a worktree`']) assert.ok(driver.includes(s), s);
   // 끝나지 않은 Claude Code 작업은 이어 가지 않는다.
-  for (const s of ['`worktree.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code', '`Hand-over:`']) assert.ok(driver.includes(s), s);
-  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user']) assert.ok(agents.includes(s), s);
+  for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code', '`Hand-over:`']) assert.ok(driver.includes(s), s);
+  // 멈춤은 진단 → 수정 카드 → 승인된 수정 → 이어 가기.
+  for (const s of ['(`--no-verify`)', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'changed-files list of `.am/<task>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(driver.includes(s), s);
+  assert.ok(!driver.includes('Do not fix it yourself'), 'the driver applies an approved fix');
+  // rules 파일이 다른 글보다 먼저이고 이긴다: 메시지와 에이전트 글 두 곳.
+  for (const t of [driver, agents]) for (const s of ['Read it before anything else', 'Work from the repository root']) assert.ok(t.includes(s), s);
+  assert.ok(driver.includes('Rules file: <path>. Read it before anything else;'), 'the message line');
+  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user', '`git diff --name-only HEAD...MERGE_HEAD`']) assert.ok(agents.includes(s), s);
   // 마지막 줄과 상태: 에이전트가 쓰는 것과 진행 세션이 처리하는 것이 같다.
   const last = 'AM_RELAY_CODEX: <status> <stage> <task>';
   assert.ok(driver.includes(`Your last line is exactly: ${last}\n`) && driver.includes(`The last line \`${last}\``) && agents.includes(`as the very last line, \`${last}\``), 'the last line');
-  for (const s of ['READY', 'DONE', 'COMMITTED', 'NOTHING', 'BLOCK', 'PUSHED', 'NEEDS_DECISION', 'BLOCKED']) assert.ok(driver.includes(`\`${s}\``) && agents.includes(`\`${s}\``), s);
-  for (const s of ['plan', 'build', 'finish', 'push']) assert.ok(agents.includes(`\n- \`${s}\`: `) && agents.includes(`\`reply-${s}.md\``), s);
+  for (const s of ['READY', 'DONE', 'NOTE', 'BLOCK', 'COMMITTED', 'NOTHING', 'PUSHED', 'NEEDS_DECISION', 'BLOCKED']) assert.ok(driver.includes(`\`${s}\``) && agents.includes(`\`${s}\``), s);
+  for (const s of ['plan', 'do', 'check', 'commit', 'push']) assert.ok(agents.includes(`\n- \`${s}\`: `), s);
+  for (const s of ['plan', 'do', 'check', 'commit']) assert.ok(agents.includes(`\`reply-${s}.md\``), s);
   // 카드 표시와 명령은 스크립트의 것이다.
   const { CARD_OPEN, CARD_END } = await import('../auto/scripts/agent-stage.mjs');
   for (const s of [CARD_OPEN, CARD_END]) assert.ok(agents.includes(`\`${s}\``), s);
   const usageOf = (file) => /const USAGE = ([`'])([\s\S]*?)\1;/.exec(readFileSync(path.join(AUTO, 'scripts', file), 'utf8'))[2];
-  const commands = [...text.matchAll(/node "<root>\/scripts\/([a-z-]+\.mjs)" ([a-z]+)([^`]*)/g)];
-  assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>']);
+  for (const t of [driver, agents]) {
+    const commands = [...t.matchAll(/node "<root>\/scripts\/([a-z-]+\.mjs)" ([a-z]+)([^`]*)/g)];
+    assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), t === driver ? ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>', 'agent-stage.mjs rules <stage> <task> --codex', 'agent-stage.mjs rules commit <slug> --push --codex', 'agent-stage.mjs settle <task> --codex'] : []);
+  }
   for (const want of ['node stage.mjs core [--codex]']) assert.ok(usageOf('stage.mjs').includes(want), want);
-  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
+  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>', 'node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex', 'node agent-stage.mjs settle <task> --codex']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
+  // `<worktree> <command>` 는 worktree.mjs 의 명령이다.
+  assert.ok(driver.includes('`<worktree>` is `node "<root>/scripts/worktree.mjs"`'), 'the worktree command');
+  const tree = usageOf('worktree.mjs');
+  const used = [...driver.matchAll(/`<worktree> ([a-z]+)/g)].map((m) => m[1]);
+  assert.ok(used.length >= 2, 'worktree commands named');
+  for (const c of used) assert.ok(tree.includes(`node worktree.mjs ${c} `), c);
   // 부분 완료 줄은 parts.md 와 같은 글이고, Codex 에서는 명령이 아니라 편집 도구로 적는다.
   for (const s of ['file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'exactly once']) assert.ok(driver.includes(s), s);
-  assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), 'Codex does not replace it');
+  for (const t of [driver, agents]) assert.ok(!t.includes('${CLAUDE_PLUGIN_ROOT}'), 'Codex does not replace it');
   assert.ok(!read('agent').includes('relay-codex'), 'am-auto:agent stays as it is');
 });
 
@@ -597,7 +619,7 @@ test('auto/flow holds only flow files, no skill, and the skills name only flow f
   assert.ok(path.relative(path.join(AUTO, 'skills'), FLOW).startsWith('..'), 'auto/flow is outside auto/skills');
   // Plain files only: no SKILL.md and no folder that could be read as a skill.
   const names = readdirSync(FLOW);
-  assert.deepEqual(names.sort(), ['parts.md', 'relay-codex.md', 'relay-part.md', 'relay-worktree.md', 'run.md', 'stage-agents.md']);
+  assert.deepEqual(names.sort(), ['parts.md', 'relay-codex-agents.md', 'relay-codex.md', 'relay-part.md', 'relay-worktree.md', 'run.md', 'stage-agents.md']);
   for (const name of names) {
     const text = flowFile(name);
     assert.ok(!text.startsWith('---'), `${name}: no frontmatter`);
