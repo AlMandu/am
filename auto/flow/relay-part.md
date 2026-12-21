@@ -18,7 +18,7 @@ The request hands this session one part of a larger task: run its stages here as
    - Call the Agent tool in the foreground, never in the background, and wait for its result. If it still runs in the background, wait for its completion notice and do nothing else meanwhile.
    - Never switch to the parent slug, and never go on to another part or to a Parts loop.
 4. End: at the first of these, write the outcome once with `node "<plugin root>/scripts/agent-stage.mjs" outcome <part> <id> <status> <stage>`, with the stage and the status it ended with:
-   - the commit stage ends `COMMITTED` or `NOTHING`, or the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit` (in place of that section's step 7);
+   - the commit stage ends `COMMITTED` or `NOTHING`, or the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit` (in place of that section's step 7); `open` printing `committed` ends it the same way, with `COMMITTED`;
    - a stage ends `NEEDS_DECISION`, or on resume `card` prints an open card: do not ask (the sender asks the user), and write `NEEDS_DECISION` with that stage; `card` ending with exit code 2 runs that stage again as that section says;
    - a stage ends `BLOCKED`, or `failed` after its one retry, or the check stage ends `BLOCK` after the run with `--fix`;
    - `start` prints an `error`: write `failed` with that stage;

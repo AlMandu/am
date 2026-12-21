@@ -508,7 +508,8 @@ class Run {
     const { rec, g, task } = this;
     if (t.state === 'committed') return this.line('committed', { commit: t.branchCommit });
     if (t.state === 'synced') return this.line('synced', { commit: rec.merges.find((m) => m.task === task)?.commit ?? null });
-    if (t.state !== 'merged' && t.state !== 'nothing') throw new Stop(`${task} is not merged yet (${t.state}): run \`merge ${task}\` first`);
+    // 새 흐름의 열린 부분은 머지하지 않고 브랜치에 커밋한다.
+    if (t.state !== 'merged' && t.state !== 'nothing') throw new Stop(`${task} is not merged yet (${t.state}): run \`${this.isPart && t.state === 'open' ? 'commit' : 'merge'} ${task}\` first`);
     if (await g.commitOf(this.cwd, 'MERGE_HEAD')) throw new Stop('the merge is still open in the original folder: the commit stage has not committed it');
     await this.originalReady();
     await this.worktreeReady();

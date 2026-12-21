@@ -458,10 +458,12 @@ export const submoduleRule = (slug) => `- Changes inside a git submodule of this
 /**
  * The extra rules of an am-auto:relay stage started with --worktree (agent-stage.mjs): do implements in the worktree `dir`;
  * do --fix, check and commit work in the repository folder `root`, where the branch is merged and not committed (`merge`:
- * still open); commit with push only pushes what the earlier stages committed. With `inWorktree` the check stage and do
- * --fix work in the worktree too (a part's check before its branch commit). With `parts` (the parent's end check and commit
- * over the merge of all its parts) the check also runs what the parts left to the end check, and the commit message covers
- * the whole task. The stage guard enforces what it can.
+ * still open); commit with push only pushes what the earlier stages committed, judging the gate by the task's check.md and
+ * reply-commit.md and by those of each part folder that has a reply-commit.md (a part checked and committed in `root`).
+ * With `inWorktree` the check stage and do --fix work in the worktree too (a part's check before its branch commit). With
+ * `parts` (the parent's end check and commit over the merge of all its parts) the check also runs what the parts left to
+ * the end check, also when the merge is not open (`merge` false), and the commit message covers the whole task. The stage
+ * guard enforces what it can.
  */
 export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false } = {}) {
   // 워크트리에서 일하는 단계(do, inWorktree 인 check 와 do --fix)가 함께 쓰는 줄들.
@@ -478,17 +480,18 @@ ${files}- Before you end with DONE, write .am/${slug}/branch-message.txt with th
 ${files}- When your fixes change what the commit of this task should say, rewrite .am/${slug}/branch-message.txt with the Write tool, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. Do not commit: a script commits the worktree with it later.
 `;
   if (stage === 'commit' && push) return `- This stage only pushes: earlier stages committed everything this task made. Commit nothing and stage nothing; leave uncommitted changes as they are.
-- Before you push, read check.md and reply-commit.md in .am/${slug}/ and in each part folder .am/${slug}-p<k>/ that exists. If one of them says that the gate could not run (status \`error\`, or \`node\` missing), do not push, and say why.
+- Before you push, read check.md and reply-commit.md in .am/${slug}/, and also check.md and reply-commit.md in each part folder .am/${slug}-p<k>/ that has a reply-commit.md (a part whose check and commit ran in the repository folder). Skip a part folder without reply-commit.md: that part was checked in the worktree, and the end check covers it. If one of the files you read says that the gate could not run (status \`error\`, or \`node\` missing), do not push, and say why.
 - .am/${slug}/reply-commit.md may already hold the report of this task's commit: keep its text when you write the file, and add what was pushed and where, or why not.
 `;
+  // 부분 묶음의 끝 점검: 부분이 넘긴 확인을 돌리는 줄과, 부모 Steps 를 diff 로 판단하라는 줄.
+  const leftChecks = `- This check covers all parts of this task at once: in each part folder .am/${slug}-p<k>/ that exists, read do-result.md and check.md, and run here every check they left to the end check (their \`Left to the end check:\` lines and the checks do-result.md left to the check stage).\n`;
+  const byDiff = `- The parts implemented the Steps of .am/${slug}/plan.md (its Change log has a \`- Part <k> done:\` line for each part), so judge those Steps by the diff, not by their done marks.\n`;
   if (!merge) return stage === 'commit'
     ? '- This task\'s merge is already committed, or its implementation changed nothing: commit only what a later stage of this task changed, if anything.\n'
-    : '- This task\'s merge is already committed, or its implementation changed nothing, so there may be no uncommitted change of it here.\n';
+    : `- This task's merge is already committed, or its implementation changed nothing, so there may be no uncommitted change of it here.\n${parts ? leftChecks : ''}`;
   const open = `- This task was implemented on a branch, and that branch is merged into this repository folder without a commit yet: its files are staged, the merge is open, and \`git diff HEAD\` shows them. That is the expected state. Work in this folder, not in the worktree ${dir}. Keep the merge open: git merge, restore, rebase and clean are refused.\n`;
   if (stage === 'do') return open;
-  if (stage === 'check') return `${open}- .am/${slug}/do-result.md may name checks left to this stage because the worktree had no installed dependencies or build caches: run them here.\n${parts ? `- This check covers all parts of this task at once: in each part folder .am/${slug}-p<k>/ that exists, read do-result.md and check.md, and run here every check they left to the end check (their \`Left to the end check:\` lines and the checks do-result.md left to the check stage).
-- The parts implemented the Steps of .am/${slug}/plan.md (its Change log has a \`- Part <k> done:\` line for each part), so judge those Steps by the diff, not by their done marks.
-` : ''}`;
+  if (stage === 'check') return `${open}- .am/${slug}/do-result.md may name checks left to this stage because the worktree had no installed dependencies or build caches: run them here.\n${parts ? `${leftChecks}${byDiff}` : ''}`;
   return `- This repository folder holds this task's open merge, with the files of its branch already staged. Conclude it with exactly one commit, also when the skill would split the changes: first \`git add\` the files of this task that a later stage changed and that are not staged yet (a script has just unstaged every file the merge did not bring, so also a file an earlier try had staged), then commit. That commit is the merge commit, so its message describes this task's whole change.
 - Do not unstage anything, whatever the rules above say: taking a merged file out of this commit would record it as undone. \`git restore\` is refused while the merge is open.
 ${parts ? '- The branch holds one commit per part: the message describes the whole task, not one part; read the parts\' commits with `git log --format=%s HEAD..MERGE_HEAD` for reference.\n' : ''}`;
