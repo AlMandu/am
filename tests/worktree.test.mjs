@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -136,6 +136,8 @@ test('one implementation run: the original folder stays clean while it runs, the
   assert.equal(synced.commit, git(dir, 'rev-parse', 'HEAD'));
   assert.equal(git(dir, 'rev-parse', 'demo'), synced.commit);
   await good(dir, 'sync', 'demo', 'synced');
+  noRelayBase(dir);
+  assert.equal(record(dir).mode, 'worktree');
   await good(dir, 'close', 'demo', 'closed');
   assert.ok(!existsSync(wtOf(dir)), 'removed although it held an ignored file');
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
@@ -256,6 +258,44 @@ test('the original folder is used when the implementation started there before, 
   assert.ok(!existsSync(path.join(sub, '.claude')));
 });
 
+test('a task the earlier Codex way of relay started in this folder (relay-base.txt) goes on there', async (t) => {
+  const dir = makeRepo(t);
+  put(dir, '.am/demo/relay-base.txt', `${git(dir, 'rev-parse', 'HEAD')}\n`);
+  const decided = await good(dir, 'decide', 'demo', 'decided');
+  assert.equal(decided.mode, 'original');
+  assert.match(decided.notice, /earlier Codex way of am-auto:relay \(\.am\/demo\/relay-base\.txt\)/);
+  await good(dir, 'open', 'demo', 'original');
+  assert.ok(!existsSync(path.join(dir, '.claude')));
+  // Only a part folder of this task has it.
+  const fromPart = makeRepo(t);
+  put(fromPart, `.am/${part(fromPart, 1)}/relay-base.txt`, 'x\n');
+  await good(fromPart, 'open', 'demo-p1', 'original');
+  assert.equal(record(fromPart).mode, 'original');
+  assert.match(record(fromPart).reason, /\(\.am\/demo-p1\/relay-base\.txt\)/);
+  // A folder named like a part that is not one of this task does not count.
+  const named = makeRepo(t);
+  put(named, '.am/demo-p3/relay-base.txt', 'x\n');
+  assert.equal((await good(named, 'decide', 'demo', 'decided')).mode, 'worktree');
+  // A checked-out submodule keeps its own reason.
+  const sub = makeRepo(t);
+  put(sub, '.gitmodules', '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n');
+  put(sub, 'lib/.git', 'gitdir: x\n');
+  put(sub, '.am/demo/relay-base.txt', 'x\n');
+  assert.match((await good(sub, 'decide', 'demo', 'decided')).notice, /^the repository has a checked-out submodule \(lib\)$/);
+  // An open record of a worktree is not changed by a mark that appears later.
+  const later = makeRepo(t);
+  await good(later, 'open', 'demo', 'open');
+  put(later, '.am/demo/relay-base.txt', 'x\n');
+  assert.equal((await good(later, 'decide', 'demo', 'decided')).mode, 'worktree');
+  assert.equal(record(later).mode, 'worktree');
+});
+
+/** No relay-base.txt anywhere under .am/: the new flow's commands never write that mark. */
+function noRelayBase(dir) {
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [e.name]));
+  assert.ok(!walk(path.join(dir, '.am')).includes('relay-base.txt'));
+}
+
 test('merge: a conflict leaves the original folder as it was; the branch takes the other side and it goes on', async (t) => {
   const dir = makeRepo(t);
   await good(dir, 'open', 'demo', 'open');
@@ -363,6 +403,8 @@ test('two parts are committed on the branch while the original folder stays as i
   assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before, 'the original folder is untouched');
   assert.ok(!existsSync(path.join(dir, 'c.txt')));
   assert.equal((await good(dir, 'sync', task, 'committed')).commit, p2);
+  noRelayBase(dir);
+  assert.equal(record(dir).mode, 'worktree');
   assert.match((await good(dir, 'close', 'demo', 'left')).notice, /demo-p1, demo-p2 are committed on the branch demo only/);
   // git merges only with nothing staged.
   const staged = await run(dir, 'merge', 'demo');

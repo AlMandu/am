@@ -368,6 +368,113 @@ test('rules --codex: refusals write nothing; bad arguments print the usage', asy
   noStageFiles(dir);
 });
 
+/** settle 을 돌리고, .am/demo/ 의 파일 목록과 git status 가 그대로인지 본다. */
+async function settled({ repo, dir, git }) {
+  const seen = () => [readdirSync(path.join(dir, '.am', 'demo')).sort().join(','), git(dir, 'status', '--porcelain')];
+  const before = seen();
+  const r = await codexRun(repo, ['settle', 'demo', '--codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.split('\n').length, 2, 'one line');
+  assert.deepEqual(Object.keys(r.json), ['ok', 'reason', 'files', 'saved']);
+  assert.deepEqual(seen(), before, 'settle changes no file');
+  noStageFiles(dir);
+  return r.json;
+}
+
+test('settle --codex: a stage in the worktree leaves the original folder outside .am/ as it was', async (t) => {
+  const g = gitRepo(t);
+  const { repo, dir, tree } = g;
+  const { worktree } = await tree('open');
+  writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
+  assert.equal((await codexRun(repo, ['rules', 'do', 'demo', '--codex'])).json.error, null);
+  writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+  writeFileSync(path.join(worktree, 'new.txt'), 'n\n');
+  writeFileSync(path.join(dir, '.am', 'demo', 'do-result.md'), 'Status: done\n');
+  assert.deepEqual(await settled(g), { ok: true, reason: null, files: [], saved: null });
+  writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  const changed = await settled(g);
+  assert.equal(changed.ok, false);
+  assert.deepEqual(changed.files, ['a.txt']);
+  assert.match(changed.reason, /appeared, changed or vanished during the do stage, which works in the worktree only/);
+  assert.equal(changed.saved, null);
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  writeFileSync(path.join(dir, 'user.txt'), 'other\n');
+  writeFileSync(path.join(dir, 'c.txt'), 'c\n');
+  assert.deepEqual((await settled(g)).files, ['c.txt', 'user.txt']);
+  rmSync(path.join(dir, 'user.txt'));
+  assert.ok((await settled(g)).files.includes('user.txt'));
+  // The temporary merge of trial open.
+  rmSync(path.join(dir, 'c.txt'));
+  writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
+  assert.equal((await settled(g)).ok, true);
+  const recFile = path.join(dir, '.am', 'demo', 'worktree.json');
+  const rec = read(dir, '.am/demo/worktree.json');
+  writeFileSync(recFile, JSON.stringify({ ...JSON.parse(rec), trial: { task: 'demo' } }));
+  const held = await settled(g);
+  assert.equal(held.ok, false);
+  assert.match(held.reason, /temporary merge of demo is open in the original folder: run worktree\.mjs untrial demo first/);
+  writeFileSync(recFile, rec);
+});
+
+test('settle --codex: the merge open before a check or commit stage must stay open, or be concluded by the commit stage', async (t) => {
+  /** A fresh repository whose task's merge is open in the original folder, and the rules of `stage` made over it. */
+  const mergedRepo = async (stage) => {
+    const g = gitRepo(t);
+    const { worktree } = await g.tree('open');
+    writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+    g.git(worktree, 'commit', '-q', '-am', 'feat: x');
+    assert.equal((await g.tree('merge')).state, 'merged');
+    assert.equal((await codexRun(g.repo, ['rules', stage, 'demo', '--codex'])).json.error, null);
+    const rec = JSON.parse(read(g.dir, '.am/demo/codex-stage.json'));
+    assert.match(rec.saved, /^[0-9a-f]{40}$/);
+    return { ...g, rec, branch: 'demo' };
+  };
+  const check = await mergedRepo('check');
+  assert.deepEqual(await settled(check), { ok: true, reason: null, files: [], saved: null });
+  // The check stage may not conclude the merge.
+  check.git(check.dir, 'commit', '-q', '--no-edit');
+  const gone = await settled(check);
+  assert.equal(gone.ok, false);
+  assert.match(gone.reason, new RegExp(`the merge of ${check.rec.mergeHead.slice(0, 10)} that was open before the check stage is gone; the commit ${check.rec.saved} holds the original folder from before the stage`));
+  assert.equal(gone.saved, check.rec.saved);
+  // The commit stage concludes it.
+  const done = await mergedRepo('commit');
+  done.git(done.dir, 'commit', '-q', '--no-edit');
+  assert.deepEqual(await settled(done), { ok: true, reason: null, files: [], saved: null });
+  // An aborted merge: the file it brought is named.
+  const aborted = await mergedRepo('commit');
+  aborted.git(aborted.dir, 'merge', '--abort');
+  const lost = await settled(aborted);
+  assert.equal(lost.ok, false);
+  assert.match(lost.reason, /is gone/);
+  assert.deepEqual(lost.files, ['a.txt']);
+  assert.equal(lost.saved, aborted.rec.saved);
+  // A fast-forward after the abort has one parent, not the merge commit.
+  const forward = await mergedRepo('commit');
+  forward.git(forward.dir, 'merge', '--abort');
+  forward.git(forward.dir, 'merge', '-q', '--ff-only', forward.branch);
+  const ff = await settled(forward);
+  assert.equal(ff.ok, false);
+  assert.match(ff.reason, /is gone/);
+});
+
+test('settle --codex: no usable record; bad arguments print the usage', async (t) => {
+  const g = gitRepo(t);
+  const { repo, dir } = g;
+  const none = await settled(g);
+  assert.deepEqual(none, { ok: false, reason: 'no usable .am/demo/codex-stage.json: run agent-stage.mjs rules for the stage first', files: [], saved: null });
+  for (const text of [JSON.stringify({ stage: 'do', task: 'other', snapshot: {} }), '[]', 'broken']) {
+    writeFileSync(path.join(dir, '.am', 'demo', 'codex-stage.json'), text);
+    assert.match((await settled(g)).reason, /^no usable/, text);
+  }
+  for (const bad of [['settle', 'demo'], ['settle', 'demo', '--codex', '--codex'], ['settle', 'demo', '--codex', 'x'], ['settle', 'Demo', '--codex']]) {
+    const r = await codexRun(repo, bad);
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.match(r.err, /^usage:/);
+    assert.equal(r.out, '');
+  }
+});
+
 test('start: an open stage of this task holds a new one, even with the same pid, until stage.json goes stale', async (t) => {
   const repo = makeRepo(t);
   const first = await run(repo, ['start', 'plan', 'demo']);

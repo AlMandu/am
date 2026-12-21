@@ -1,4 +1,4 @@
-// am-auto:agent stage starter and ender (Claude Code; only the `rules` command is for Codex).
+// am-auto:agent stage starter and ender (Claude Code; only the `rules` and `settle` commands are for Codex).
 // The am-auto:agent driver runs each stage as a subagent of the user's session and calls this script around it, so that it
 // starts, ends and relays nothing by its own judgment:
 //   start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
@@ -24,6 +24,13 @@
 //     MERGE_HEAD or null, saved a commit on no branch of the folder while that merge is open, snapshot {path: "<status>
 //     <sha256>"} of its uncommitted changes) and .am/<task>/rules-<stage>.md (worktreeRule with `codex`). Prints one JSON
 //     line {rules, note, error}. It never writes stage.json, progress.jsonl or a skill file, and needs no CLAUDE_PID.
+//   settle <task> --codex
+//     For Codex's relay driver after that stage: settleState of worktree.mjs compares the original folder with
+//     codex-stage.json. Not ok when a temporary merge (trial) is open, when a stage in the worktree (`inWorktree`) left
+//     files outside .am/ that appeared, changed or vanished, or when the recorded open merge is gone or replaced (a commit
+//     stage may conclude it: HEAD's second parent is the recorded MERGE_HEAD). Prints one JSON line {ok, reason, files,
+//     saved} (saved: the record's saving commit when not ok); a missing record or a git failure is ok false with the
+//     reason. It takes no lock, writes no file and needs no CLAUDE_PID.
 //   end <slug> <runId> <status>
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
@@ -80,6 +87,7 @@ import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
        node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex
+       node agent-stage.mjs settle <task> --codex
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
        node agent-stage.mjs mode <part>
@@ -456,6 +464,34 @@ async function rules(argv, o) {
     return { rules: rel, note: tree.note };
   });
   return line(got.busy ? { error: got.busy } : got.value);
+}
+
+/** The arguments of `settle`, or null: exactly <task> --codex. */
+export function settleArgs(argv) {
+  const [task, ...flags] = argv;
+  if (!SLUG.test(task || '') || flags.length !== 1 || flags[0] !== '--codex') return null;
+  return { task };
+}
+
+/** `settle`: after a Codex stage, whether the original folder is still as `rules` recorded it. Reads only, takes no lock. */
+async function settle(argv, o) {
+  const args = settleArgs(argv);
+  if (!args) {
+    o.err.write(USAGE);
+    return 1;
+  }
+  const { task } = args;
+  const line = (fields) => result(o.out, { ok: fields.ok === true, reason: fields.reason ?? null, files: fields.files ?? [], saved: fields.saved ?? null });
+  const record = readJson(path.join(o.cwd, '.am', task, 'codex-stage.json'));
+  if (!record || typeof record !== 'object' || Array.isArray(record) || record.task !== task) return line({ ok: false, reason: `no usable .am/${task}/codex-stage.json: run agent-stage.mjs rules for the stage first` });
+  let got;
+  try {
+    const wt = await import('./worktree.mjs');
+    got = await wt.settleState(o.cwd, task, record, { env: o.env });
+  } catch (err) {
+    return line({ ok: false, reason: `the original folder's state cannot be read: ${err?.message || err}`, saved: record.saved ?? null });
+  }
+  return line(got.ok ? { ok: true } : { ok: false, reason: got.reason, files: got.files, saved: record.saved ?? null });
 }
 
 async function start(argv, o) {
@@ -1102,6 +1138,7 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, ownRo
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'rules') return rules(rest, o);
+  if (command === 'settle') return settle(rest, o);
   if (command === 'end') return end(rest, o);
   if (command === 'dispatch') return dispatch(rest, o);
   if (command === 'mode') return mode(rest, o);
