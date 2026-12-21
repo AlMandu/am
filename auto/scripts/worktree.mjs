@@ -1,28 +1,35 @@
 // The git work of am-auto:relay's implementation worktree (Claude Code only).
-// Only the do stage of a relay task runs in the worktree <repository root>/.claude/worktrees/<owner> on the branch <owner>;
-// from the check stage on the work goes on in the folder relay runs in (the original folder), where `merge` leaves the
-// branch as an open merge that the commit stage concludes. <owner> is the task's slug, for a part <owner>-p<k> the parent's.
+// The worktree is <repository root>/.claude/worktrees/<owner> on the branch <owner>; <owner> is the task's slug, for a part
+// <owner>-p<k> the parent's. A task of one implementation run is implemented there only, and `merge` brings it into the folder
+// relay runs in (the original folder) as an open merge that its check and commit stages conclude. A part is implemented,
+// checked and fixed there, and `commit` commits it on the branch; after the last part `merge <owner>` brings all of them
+// into the original folder at once, and the parent's check and commit stages conclude that merge.
 //   decide <task>   Decides once whether this task implements in a worktree (`mode` worktree) or in the original folder
 //                   (`original`: the repository has a checked-out submodule) and records it. Changes nothing in git.
-//   open <task>     Makes the worktree and its branch at the original folder's HEAD, or, for the next part, fast-forwards
-//                   them to it. A task whose do stage already ran in the original folder stays there (mode original). For a
-//                   task that is merged already it prints merged or nothing: the do stage to run again is a --fix run.
+//   open <task>     Makes the worktree and its branch at the original folder's HEAD; the next part goes on from the branch as
+//                   it is, without looking at the original folder. A task whose do stage already ran in the original folder
+//                   stays there (mode original). For a task that is merged already it prints merged or nothing: the do stage
+//                   to run again is a --fix run. For a part committed already it prints committed.
 //   merge <task>    Commits what the do stage left in the worktree (message .am/<task>/branch-message.txt), looks for
 //                   conflicts without touching anything, then merges the branch into the original folder without a commit.
-//                   Conflicts resolved and staged in the worktree are committed there first.
+//                   Conflicts resolved and staged in the worktree are committed there first. For the owner of parts that are
+//                   all committed it is the one merge of the whole branch; it stops at uncommitted changes of the original
+//                   folder in files the branch changes. A part of the new way is not merged on its own.
+//   commit <part>   Commits what the part's do and fix stages left in the worktree on the branch: committed, or nothing when
+//                   the branch did not move. A part merged the earlier way prints merged: its commit stage concludes it.
 //   sync <task>     After the commit stage: checks the merge commit's two parents, records it and fast-forwards the branch.
-//   finish <owner>  With two or more recorded merges and nothing in between, makes one merge commit of them in the
-//                   worktree (message .am/<owner>/merge-message.txt) and moves the original folder to it with
-//                   `git reset --soft`. Otherwise, or when anything fails, the merges stay as they are (`kept`, with why).
+//                   A committed part needs nothing.
 //   close <owner>   Removes the worktree and the branch name, never by force; what could not be removed is a notice.
 // Each prints one JSON line {state, mode, worktree, branch, commit, files, notice, error}; state is decided, open, merged,
-// nothing, original, synced, collapsed, kept, closed, left, or stopped with `error`. A command run again goes on from the
+// nothing, original, committed, synced, closed, left, or stopped with `error`. A command run again goes on from the
 // record. Nothing here resolves a conflict, aborts a merge in the original folder, forces, pushes or skips a git hook.
 // The am gate is a Claude Code hook, so it does not run on the commits made here: the check stage and the commit that
-// concludes the merge run it, and `finish` proves that its tree is the one of the last such commit.
+// concludes the merge run it.
 // The record .am/<owner>/worktree.json: {slug, mode, reason, original, worktree, branch, startBranch, created, op,
-// tasks: {<task>: {mode, state: open|merging|merged|nothing|synced, branchCommit, base}}, merges: [{task, commit, base,
-// branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], finished: {commit, reason}, closed, error: {command, task, text, t}}. `op` names a git step under way.
+// tasks: {<task>: {mode, state: open|merging|merged|nothing|committed|synced, branchCommit, base}}, merges: [{task, commit,
+// base, branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], closed, error: {command,
+// task, text, t}}. A part's `base` is the branch's commit when it opened. `op` names a git step under way; an `op` named
+// finish, left by an earlier version that stopped halfway, is undone by merge and close.
 // Exit codes: 0 one JSON line printed (failures too), 1 bad arguments.
 // Node only, no dependencies.
 
@@ -37,16 +44,19 @@ import { WORKTREE_FILE, ensureIgnored, exec, readWorktree, takeLock } from './st
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
        node worktree.mjs merge <slug|part>
+       node worktree.mjs commit <part>
        node worktree.mjs sync <slug|part>
-       node worktree.mjs finish <slug>
        node worktree.mjs close <slug>
 `;
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
-const COMMANDS = ['decide', 'open', 'merge', 'sync', 'finish', 'close'];
+const COMMANDS = ['decide', 'open', 'merge', 'commit', 'sync', 'close'];
 const KEYS = ['state', 'mode', 'worktree', 'branch', 'commit', 'files', 'notice', 'error'];
+// 부분이 다 끝났다고 보는 상태: 브랜치에 커밋됨, 또는 옛 방식으로 머지된 것.
+const PART_DONE = ['committed', 'synced', 'nothing'];
+// 옛 방식(부분마다 머지)으로 머지된 부분의 상태.
+const MERGED_BEFORE = ['merging', 'merged', 'nothing', 'synced'];
 export const WORKTREE_DIR = '.claude/worktrees';
 export const BRANCH_MESSAGE = 'branch-message.txt';
-export const MERGE_MESSAGE = 'merge-message.txt';
 const LOCK = '.worktree.lock';
 // git 명령 하나의 제한 시간: 호출한 쪽 Bash 의 10분 안에 끝나야 한다 (저장소의 git 훅이 오래 걸릴 수 있다).
 export const GIT_MS = 8 * 60000;
@@ -147,7 +157,6 @@ function gitTools({ env, gitMs }) {
     const paths = (await must(dir, ['rev-parse', ...IN_PROGRESS.flatMap((n) => ['--git-path', n])], 'git rev-parse failed')).split(/\r?\n/);
     return IN_PROGRESS.filter((n, i) => existsSync(path.resolve(dir, paths[i])));
   };
-  const parents = async (dir, commit) => (await must(dir, ['rev-list', '--parents', '-1', commit], 'git rev-list failed')).split(' ').slice(1);
   const ancestor = (dir, a, b) => ok(dir, ['merge-base', '--is-ancestor', a, b]);
   /** The merge commit of base and branchCommit on HEAD's first-parent line after base, or null. */
   const findMerge = async (dir, base, branchCommit) => {
@@ -156,7 +165,7 @@ function gitTools({ env, gitMs }) {
     const row = r.stdout.trim().split(/\r?\n/).map((l) => l.split(' ')).find((l) => l.length === 3 && l[1] === base && l[2] === branchCommit);
     return row ? row[0] : null;
   };
-  return { git, said, must, ok, commitOf, branchOf, changes, inProgress, parents, ancestor, findMerge };
+  return { git, said, must, ok, commitOf, branchOf, changes, inProgress, ancestor, findMerge };
 }
 
 /** One command's work on the owner's record. */
@@ -181,6 +190,16 @@ class Run {
 
   get wt() {
     return this.rec.worktree;
+  }
+
+  /** Whether this task is a part of its owner. */
+  get isPart() {
+    return this.owner !== this.task;
+  }
+
+  /** For the owner's slug: whether parts of it are recorded in the worktree (the end of a task of parts). */
+  get hasParts() {
+    return !this.isPart && Object.entries(this.rec?.tasks ?? {}).some(([name, t]) => name !== this.task && t.mode === 'worktree');
   }
 
   line(state, fields = {}) {
@@ -208,7 +227,6 @@ class Run {
       tasks: {},
       before,
       merges: [],
-      finished: null,
       closed: null,
       error: null,
     };
@@ -267,9 +285,21 @@ class Run {
     if (known) {
       // 머지한 뒤의 do 단계는 점검이 막은 것을 고치는 --fix 실행뿐이다: 부른 쪽이 그렇게 다시 시작한다.
       if (known.state === 'merged' || known.state === 'merging' || known.state === 'nothing') return this.line(known.state === 'nothing' ? 'nothing' : 'merged', { commit: known.branchCommit });
+      if (known.state === 'committed') return this.line('committed', { commit: known.branchCommit });
       if (known.state !== 'open') throw new Stop(`${task} is already merged and committed (${known.state}): go on with what comes after its commit stage`);
       await this.worktreeReady();
       return this.line('open');
+    }
+    if (rec.created && this.isPart) {
+      // 다음 부분은 브랜치를 그대로 이어 간다: 원래 폴더는 끝 머지까지 보지 않는다.
+      const left = Object.entries(rec.tasks).find(([, t]) => t.mode === 'worktree' && t.state !== 'synced' && t.state !== 'committed');
+      if (left) throw new Stop(`${left[0]} is not finished (${left[1].state}): finish it first`);
+      await this.worktreeReady();
+      await this.worktreeClean();
+      const base = await g.commitOf(this.wt, 'HEAD');
+      rec.tasks[task] = { mode: 'worktree', state: 'open', branchCommit: null, base };
+      this.save();
+      return this.line('open', { commit: base });
     }
     const branch = await this.originalReady();
     const head = await g.commitOf(this.cwd, 'HEAD');
@@ -287,7 +317,8 @@ class Run {
       await this.worktreeClean();
       await g.must(this.wt, ['merge', '--ff-only', head], `the branch ${rec.branch} cannot be fast-forwarded to the original folder's HEAD`);
     }
-    rec.tasks[task] = { mode: 'worktree', state: 'open', branchCommit: null, base: null };
+    // 부분의 base 는 연 때의 브랜치 커밋이다 (막 만든 워크트리면 원래 폴더의 HEAD).
+    rec.tasks[task] = { mode: 'worktree', state: 'open', branchCommit: null, base: this.isPart ? await g.commitOf(this.wt, 'HEAD') : null };
     this.save();
     return this.line('open', { commit: head });
   }
@@ -361,10 +392,36 @@ class Run {
     if (left.length) throw new Stop(`a git hook left changes in ${this.wt} after the branch commit: commit or undo them there, then run this again`, left);
   }
 
+  /** An earlier version's collapse that stopped halfway (`op` finish): the worktree goes back on its branch. */
+  async undoFinish() {
+    const { rec } = this;
+    if (rec?.op?.name !== 'finish') return;
+    const back = await this.backToBranch();
+    if (back) throw new Stop(`the worktree ${this.wt} cannot go back to its branch ${rec.branch}: ${back}`);
+    rec.op = null;
+    this.save();
+  }
+
+  /** The owner's entry for the one merge after its parts, made once every part is done. */
+  async endEntry() {
+    if (!this.rec) await this.decide();
+    else this.settleOld();
+    const { rec, task } = this;
+    if (rec.mode === 'original' || rec.tasks[task] || !this.hasParts) return;
+    const left = Object.entries(rec.tasks).filter(([name, t]) => name !== task && t.mode === 'worktree' && !PART_DONE.includes(t.state));
+    if (left.length) throw new Stop(`parts of ${task} are not finished: ${left.map(([name, t]) => `${name} (${t.state})`).join(', ')}. Finish them first, then run this again`);
+    rec.tasks[task] = { mode: 'worktree', state: 'open', branchCommit: null, base: null };
+    this.save();
+  }
+
   async merge() {
+    await this.undoFinish();
+    if (!this.isPart) await this.endEntry();
     const t = await this.entry();
     if (!t) return this.line('original');
     const { rec, g, task } = this;
+    if (this.isPart && (t.state === 'open' || t.state === 'committed')) throw new Stop(`${task} is a part, and a part is not merged on its own: run \`commit ${task}\` for it, and \`merge ${this.owner}\` once after the last part`);
+    const end = this.hasParts;
     if (t.state === 'synced') return this.line('merged', { commit: t.branchCommit, notice: 'this task is already merged and committed' });
     const open = await g.commitOf(this.cwd, 'MERGE_HEAD');
     if (open && open === t.branchCommit) {
@@ -382,7 +439,9 @@ class Run {
       return this.line('merged', { commit: t.branchCommit, notice: 'the merge is already committed' });
     }
     await this.worktreeReady();
-    await this.commitBranch();
+    // 끝 머지: 부분들은 이미 브랜치에 커밋됐다. 워크트리에서 푼 충돌만 여기서 커밋한다.
+    if (!end || (await g.commitOf(this.wt, 'MERGE_HEAD'))) await this.commitBranch();
+    else await this.worktreeClean();
     const head = await g.commitOf(this.cwd, 'HEAD');
     const tip = await g.commitOf(this.wt, 'HEAD');
     if (await g.ancestor(this.cwd, tip, head)) {
@@ -390,7 +449,15 @@ class Run {
       this.save();
       return this.line('nothing', { notice: 'the implementation changed no file' });
     }
-    this.noStaged(await g.changes(this.cwd));
+    const changes = await g.changes(this.cwd);
+    this.noStaged(changes);
+    if (end) {
+      // 부분이 도는 동안 사용자가 원래 폴더에서 고친 파일을 브랜치도 바꾸면 머지 전에 멈춘다.
+      const from = await g.must(this.cwd, ['merge-base', 'HEAD', tip], 'git merge-base failed');
+      const touched = new Set((await g.must(this.cwd, ['diff', '--name-only', '--no-renames', '-z', from, tip], 'git diff failed')).split('\0').filter(Boolean));
+      const overlap = changes.map((c) => c.path).filter((p) => touched.has(p));
+      if (overlap.length) throw new Stop(`the original folder has uncommitted changes in files the branch ${rec.branch} changes; nothing was merged: commit them or put them aside, then run this again`, overlap);
+    }
     const test = await g.git(this.cwd, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, tip]);
     if (test.code === 1) {
       const files = [...new Set(test.stdout.split('\0').slice(1).filter(Boolean))];
@@ -414,10 +481,32 @@ class Run {
     return this.line('merged', { commit: tip });
   }
 
+  /** A part's do and fix stages end on the branch: commits what they left in the worktree there. */
+  async commit() {
+    const t = await this.entry();
+    if (!t) return this.line('original');
+    const { g } = this;
+    if (MERGED_BEFORE.includes(t.state)) return this.line('merged', { commit: t.branchCommit, notice: 'this part was merged into the original folder the earlier way, so its commit stage concludes it' });
+    if (t.state === 'open') {
+      await this.worktreeReady();
+      const before = await g.commitOf(this.wt, 'HEAD');
+      await this.commitBranch();
+      // 옛 기록의 부분에는 base 가 없다: 커밋 전 브랜치 커밋으로 둔다.
+      t.base ??= before;
+      t.branchCommit = await g.commitOf(this.wt, 'HEAD');
+      t.state = 'committed';
+      this.save();
+    }
+    if (t.state !== 'committed') throw new Stop(`${this.task} cannot be committed in its state ${t.state}`);
+    if (t.branchCommit === t.base) return this.line('nothing', { commit: t.branchCommit, notice: 'the implementation changed no file' });
+    return this.line('committed', { commit: t.branchCommit });
+  }
+
   async sync() {
     const t = await this.entry();
     if (!t) return this.line('original');
     const { rec, g, task } = this;
+    if (t.state === 'committed') return this.line('committed', { commit: t.branchCommit });
     if (t.state === 'synced') return this.line('synced', { commit: rec.merges.find((m) => m.task === task)?.commit ?? null });
     if (t.state !== 'merged' && t.state !== 'nothing') throw new Stop(`${task} is not merged yet (${t.state}): run \`merge ${task}\` first`);
     if (await g.commitOf(this.cwd, 'MERGE_HEAD')) throw new Stop('the merge is still open in the original folder: the commit stage has not committed it');
@@ -436,86 +525,13 @@ class Run {
     return this.line('synced', { commit });
   }
 
-  /** Why the recorded merges may not become one, or null. */
-  async keepReason() {
-    const { rec, g } = this;
-    const { merges } = rec;
-    const open = Object.entries(rec.tasks).find(([, t]) => t.mode === 'worktree' && t.state !== 'synced');
-    if (open) return `${open[0]} is not finished (${open[1].state})`;
-    if (merges.length < 2) return 'there is only one merge or none, so there is nothing to put together';
-    if ((await g.branchOf(this.cwd)) !== rec.startBranch) return `the original folder is not on ${rec.startBranch}`;
-    if ((await g.inProgress(this.cwd)).length) return 'the original folder is in the middle of a git operation';
-    if (merges.some((m, i) => i > 0 && m.base !== merges[i - 1].commit) || (await g.commitOf(this.cwd, 'HEAD')) !== merges.at(-1).commit) return 'other commits were made in between or after the merges';
-    const remote = await g.git(this.cwd, ['branch', '-r', '--contains', merges[0].commit]);
-    if (remote.code !== 0 || remote.stdout.trim()) return 'a merge is already on a remote branch';
-    return null;
-  }
-
-  /** Puts the worktree back on its branch after a collapse that stopped halfway; an error text, or null. */
+  /** Puts the worktree back on its branch after an earlier version's collapse that stopped halfway; an error text, or null. */
   async backToBranch() {
     const { rec, g } = this;
     if ((await g.branchOf(this.wt)) === rec.branch) return null;
     if (await g.commitOf(this.wt, 'MERGE_HEAD')) await g.git(this.wt, ['merge', '--abort']);
     const r = await g.git(this.wt, ['switch', rec.branch]);
     return r.code === 0 ? null : g.said(r);
-  }
-
-  async finish() {
-    if (!this.rec) await this.decide();
-    const { rec, g } = this;
-    const head = await g.commitOf(this.cwd, 'HEAD');
-    const collapsed = async (commit) => {
-      let notice = await this.backToBranch();
-      if (!notice) {
-        const r = await g.git(this.wt, ['merge', '--ff-only', commit]);
-        if (r.code !== 0) notice = g.said(r);
-      }
-      Object.assign(rec, { finished: { commit, reason: null }, op: null });
-      this.save();
-      return this.line('collapsed', { commit, notice });
-    };
-    const kept = (reason) => {
-      Object.assign(rec, { finished: { commit: null, reason }, op: null });
-      this.save();
-      return this.line(rec.mode === 'original' ? 'original' : 'kept', { commit: head, notice: reason });
-    };
-    if (rec.finished?.commit) return this.line('collapsed', { commit: rec.finished.commit });
-    // 새 커밋으로 옮긴 직후에 멈춘 경우.
-    if (rec.op?.name === 'finish' && rec.op.commit && rec.op.commit === head) return collapsed(head);
-    if (rec.mode === 'original') return kept(rec.reason);
-    const why = await this.keepReason();
-    if (why) return kept(why);
-    const start = rec.merges[0].base;
-    const last = rec.merges.at(-1).commit;
-    try {
-      const back = rec.op?.name === 'finish' ? await this.backToBranch() : null;
-      if (back) throw new Stop(`the worktree cannot go back to its branch: ${back}`);
-      await this.worktreeReady();
-      await this.worktreeClean();
-      if ((await g.commitOf(this.wt, 'HEAD')) !== last) throw new Stop(`the branch ${rec.branch} is not at the last merge`);
-      const message = path.join(this.dir, MERGE_MESSAGE);
-      if (!readText(message).trim()) throw new Stop(`no message in .am/${this.owner}/${MERGE_MESSAGE}`);
-      rec.op = { name: 'finish', commit: null };
-      this.save();
-      await g.must(this.wt, ['switch', '--detach', start], 'the worktree could not go to the start commit');
-      await g.must(this.wt, ['merge', '--no-ff', '--no-commit', '--no-autostash', '--no-squash', rec.branch], 'the merge in the worktree failed');
-      await g.must(this.wt, ['commit', '-F', message], 'the merge commit in the worktree failed (a git hook of the repository may have refused it)');
-      const made = await g.commitOf(this.wt, 'HEAD');
-      if ((await g.parents(this.wt, made)).join(' ') !== `${start} ${last}`) throw new Stop('the new commit does not have the expected two parents');
-      const tree = (c) => g.must(this.wt, ['rev-parse', `${c}^{tree}`], 'git rev-parse failed');
-      if ((await tree(made)) !== (await tree(last))) throw new Stop('the new commit does not hold the same files as the last merge (a git hook may have changed them)');
-      rec.op.commit = made;
-      this.save();
-      // 원래 폴더를 건드리는 유일한 단계라서 바로 앞에서 한 번 더 확인한다.
-      const again = await this.keepReason();
-      if (again) throw new Stop(again);
-      await g.must(this.cwd, ['reset', '--soft', made], 'the original folder could not be moved to the new commit');
-      return await collapsed(made);
-    } catch (err) {
-      if (!(err instanceof Stop)) throw err;
-      const back = await this.backToBranch();
-      return kept(`${err.message}${back ? `; the worktree could not go back to its branch: ${back}` : ''}`);
-    }
   }
 
   async close() {
@@ -527,8 +543,12 @@ class Run {
       return this.line('closed');
     };
     if (rec.closed || !rec.created) return closed();
-    const open = Object.entries(rec.tasks).find(([, t]) => t.mode === 'worktree' && t.state !== 'synced');
+    await this.undoFinish();
+    const open = Object.entries(rec.tasks).find(([, t]) => t.mode === 'worktree' && t.state !== 'synced' && t.state !== 'committed');
     if (open) return this.line('left', { notice: `${open[0]} is not finished (${open[1].state}), so the worktree and its branch stay` });
+    // 브랜치에만 커밋된 부분은 끝 머지가 원래 폴더에 커밋하기 전까지 브랜치에만 있다.
+    const committed = Object.entries(rec.tasks).filter(([, t]) => t.mode === 'worktree' && t.state === 'committed').map(([name]) => name);
+    if (committed.length && rec.tasks[this.owner]?.state !== 'synced') return this.line('left', { notice: `${committed.join(', ')} ${committed.length > 1 ? 'are' : 'is'} committed on the branch ${rec.branch} only, and the merge of ${this.owner} is not committed yet, so the worktree and its branch stay` });
     const listed = async () => (await g.must(this.cwd, ['worktree', 'list', '--porcelain'], 'git worktree list failed')).split(/\r?\n/).some((l) => l.startsWith('worktree ') && sameFolder(l.slice(9), this.wt));
     if (!existsSync(this.wt)) await g.git(this.cwd, ['worktree', 'prune']);
     else if (await listed()) {
@@ -564,9 +584,12 @@ async function unstageForeign(g, cwd, t) {
 }
 
 /**
- * What a relay stage started with --worktree works on: {worktree, merge, note (commit stage)} or {error}. The do stage (no fix) needs the open
- * worktree; the check stage, `do --fix` and the commit stage need this task's merge, open or already committed (`merge`:
- * whether it is open). The last push (commit with push) needs only the record.
+ * What a relay stage started with --worktree works on: {worktree, merge, inWorktree, parts, note (commit stage)} or
+ * {error}. The do stage (no fix) works in the open worktree (`inWorktree`). A part of the new way is checked and fixed in
+ * the worktree while it is open (`inWorktree`); `worktree.mjs commit <part>` commits it, never a commit stage. Otherwise
+ * the check stage, `do --fix` and the commit stage need this task's merge, open or already committed (`merge`: whether it
+ * is open); for the owner of parts that is the one merge of all of them (`parts`). The last push (commit with push) needs
+ * only the record.
  */
 export async function stageWorktree(cwd, task, { stage, fix = false, push = false, env = process.env, gitMs = GIT_MS }) {
   const who = taskOwner(cwd, task);
@@ -575,12 +598,28 @@ export async function stageWorktree(cwd, task, { stage, fix = false, push = fals
   if (!rec) return { error: `--worktree: no .am/${who.owner}/${WORKTREE_FILE}; run worktree.mjs open ${task} first` };
   if (stage === 'commit' && push) return { worktree: null, merge: false };
   const t = rec.tasks?.[task];
+  const isPart = who.owner !== task;
+  const end = !isPart && Object.entries(rec.tasks ?? {}).some(([name, x]) => name !== task && x?.mode === 'worktree');
+  if (end && !t && rec.mode === 'worktree') return { error: `--worktree: the parts of ${task} are not merged into the original folder yet; run worktree.mjs merge ${task} first` };
   if (rec.mode !== 'worktree' || t?.mode !== 'worktree') return { error: `--worktree: ${task} is not implemented in a worktree, so start its stages without --worktree` };
+  const gone = () => !existsSync(path.join(rec.worktree, '.git'));
   if (stage === 'do' && !fix) {
-    if (t.state !== 'open') return { error: `--worktree: the implementation of ${task} is already merged (${t.state})` };
-    if (!existsSync(path.join(rec.worktree, '.git'))) return { error: `--worktree: the worktree ${rec.worktree} is gone` };
-    return { worktree: rec.worktree, merge: false };
+    if (t.state !== 'open') return { error: `--worktree: the implementation of ${task} is already ${t.state === 'committed' ? 'committed on the branch' : 'merged'} (${t.state})` };
+    if (gone()) return { error: `--worktree: the worktree ${rec.worktree} is gone` };
+    return { worktree: rec.worktree, merge: false, inWorktree: true };
   }
+  if (isPart && (t.state === 'open' || t.state === 'committed')) {
+    if (stage === 'commit') return { error: `--worktree: a part is committed with worktree.mjs commit ${task}, not by a commit stage` };
+    if (t.state === 'committed') return { error: `--worktree: ${task} is already committed on the branch ${rec.branch}, so it is not checked or fixed again` };
+    if (gone()) return { error: `--worktree: the worktree ${rec.worktree} is gone` };
+    return { worktree: rec.worktree, merge: false, inWorktree: true };
+  }
+  const r = await mergedStage(cwd, task, t, rec, { stage, env, gitMs });
+  return end && !r.error ? { ...r, parts: true } : r;
+}
+
+/** The check stage, `do --fix` or the commit stage of a task whose merge is open or committed in the original folder. */
+async function mergedStage(cwd, task, t, rec, { stage, env, gitMs }) {
   if (t.state === 'nothing' || t.state === 'synced') return { worktree: rec.worktree, merge: false };
   if (t.state !== 'merged') return { error: `--worktree: ${task} is not merged into the original folder (${t.state}); run worktree.mjs merge ${task} first` };
   const g = gitTools({ env, gitMs });
@@ -612,7 +651,8 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, out =
   const stopped = (error, files = []) => print({ state: 'stopped', files, error });
   const who = taskOwner(cwd, task);
   if (who.error) return stopped(who.error);
-  if ((command === 'finish' || command === 'close') && who.owner !== task) return stopped(`${command} takes the whole task's slug ${who.owner}, not a part`);
+  if (command === 'close' && who.owner !== task) return stopped(`${command} takes the whole task's slug ${who.owner}, not a part`);
+  if (command === 'commit' && who.owner === task) return stopped(`commit takes a part's slug, not the whole task's ${task}: the whole task is merged with \`merge ${task}\` and committed by its commit stage`);
   if (!existsSync(path.join(cwd, '.am', who.owner, 'plan.md'))) return stopped(`no .am/${who.owner}/plan.md`);
   try {
     ensureIgnored(cwd);

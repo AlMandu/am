@@ -643,20 +643,24 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and am-a
   const script = readFileSync(path.join(AUTO, 'scripts', 'worktree.mjs'), 'utf8');
   const usage = script.split('const USAGE = `')[1].split('`;')[0];
   const commands = [...usage.matchAll(/worktree\.mjs ([a-z]+) /g)].map((m) => m[1]);
-  assert.deepEqual(commands, ['decide', 'open', 'merge', 'sync', 'finish', 'close']);
+  assert.deepEqual(commands, ['decide', 'open', 'merge', 'commit', 'sync', 'close']);
   for (const c of commands) assert.match(text, new RegExp(`\`<worktree> ${c} <(task|slug)>\``), c);
   const keys = /const KEYS = \[([^\]]+)\]/.exec(script)[1].replace(/'/g, '');
   assert.ok(text.includes(`{${keys}}`), 'the keys of the result line');
-  for (const s of ['stopped', 'open', 'merged', 'nothing', 'original', 'collapsed', 'kept', 'left']) {
+  for (const s of ['stopped', 'open', 'merged', 'nothing', 'original', 'committed', 'left']) {
     assert.ok(text.includes(`\`${s}\``), s);
     assert.ok(script.includes(`'${s}'`), `${s} in the script`);
   }
-  const { BRANCH_MESSAGE, MERGE_MESSAGE } = await import('../auto/scripts/worktree.mjs');
+  const { BRANCH_MESSAGE } = await import('../auto/scripts/worktree.mjs');
   const { worktreeRule, WORKTREE_FILE } = await import('../auto/scripts/stage.mjs');
-  assert.ok(text.includes(`.am/<slug>/${MERGE_MESSAGE}`) && text.includes(`.am/<slug>/${WORKTREE_FILE}`));
+  assert.ok(text.includes(`.am/<slug>/${WORKTREE_FILE}`));
   assert.ok(worktreeRule('do', 'x').includes(`.am/x/${BRANCH_MESSAGE}`));
   for (const s of ['`--push --worktree`', 'No stage of a `<task>` ever gets `--push`', 'Never undo the open merge', 'start it with `--fix --worktree` instead', 'Before each `start commit <task>`: run `<worktree> decide <task>`', 'but do not commit: `merge <task>` run again commits it there', 'for a part before loop step 4', 'holds an open merge', 'nothing is pushed yet', 'checked-out submodules']) assert.ok(text.includes(s), s);
+  // 부분은 브랜치에 커밋되고, 끝 머지는 계획 단계 뒤 한 번만 한다.
+  for (const s of ['run `<worktree> commit <task>` instead', '`committed` and `nothing` end the part as the commit stage\'s `COMMITTED` and `NOTHING` would', 'Only while the last `"ev":"end"` line of `.am/<slug>/progress.jsonl` is still the plan stage\'s: run `<worktree> merge <slug>`', 'A part that is `committed` is never opened again']) assert.ok(text.includes(s), s);
+  for (const s of ['`<worktree> finish', '`collapsed`', '`kept`', 'merge-message.txt']) assert.ok(!text.includes(s), `no ${s}`);
   assert.ok(flowFile('relay-part.md').includes('`flow/relay-worktree.md`') && flowFile('relay-part.md').includes('`## Worktree stages`'));
+  assert.ok(flowFile('relay-part.md').includes('the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit`'), 'a part ends at its branch commit');
   assert.ok(withoutCommon(read('relay')).includes('`sync` the part as `flow/relay-worktree.md` says'));
   assert.ok(!readFlow('agent').includes('--worktree') && !read('agent').includes('relay-worktree'), 'am-auto:agent stays as it is');
 });

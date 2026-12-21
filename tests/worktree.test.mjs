@@ -1,7 +1,8 @@
 // Run: node --test tests/worktree.test.mjs
-// am-auto:relay's implementation worktree (auto/scripts/worktree.mjs) on real temporary repositories: open, merge, sync,
-// finish and close, run again after a stop, conflicts and refusals that leave the original folder as it was, and the
-// user's own staged and unstaged changes kept through every step.
+// am-auto:relay's implementation worktree (auto/scripts/worktree.mjs) on real temporary repositories: open, merge, commit,
+// sync and close, parts committed on the branch and merged once at the end, records of the earlier way of merging each
+// part, run again after a stop, conflicts and refusals that leave the original folder as it was, and the user's own staged
+// and unstaged changes kept through every step.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -69,14 +70,20 @@ function part(dir, k, n = 2) {
   put(dir, `.am/demo-p${k}/plan.md`, `# demo-p${k}\n`);
   return `demo-p${k}`;
 }
-/** One whole part: open, implement, merge, the commit stage's commit, sync. Returns the merge commit. */
+/** One whole part: open, implement (and check) in the worktree, commit on the branch. Returns the branch commit. */
 async function runPart(dir, k, files) {
   const task = part(dir, k);
   await good(dir, 'open', task, 'open');
   implement(dir, files, task);
-  await good(dir, 'merge', task, 'merged');
-  git(dir, 'commit', '-q', '-m', `feat: part ${k}`);
-  return (await good(dir, 'sync', task, 'synced')).commit;
+  return (await good(dir, 'commit', task, 'committed')).commit;
+}
+/** One implementation run: open, implement, merge, the commit stage's commit, sync. Returns the merge commit. */
+async function runWhole(dir, files) {
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, files);
+  await good(dir, 'merge', 'demo', 'merged');
+  git(dir, 'commit', '-q', '-m', 'feat: all');
+  return (await good(dir, 'sync', 'demo', 'synced')).commit;
 }
 const firstParents = (dir) => git(dir, 'log', '--first-parent', '--format=%s').split('\n');
 
@@ -95,7 +102,8 @@ test('arguments, names and owners', async (t) => {
   part(dir, 1);
   assert.deepEqual(taskOwner(dir, 'demo-p1'), { task: 'demo-p1', owner: 'demo' });
   assert.deepEqual(taskOwner(dir, 'demo'), { task: 'demo', owner: 'demo' });
-  assert.match((await run(dir, 'finish', 'demo-p1')).error, /takes the whole task's slug demo/);
+  assert.match((await run(dir, 'close', 'demo-p1')).error, /takes the whole task's slug demo/);
+  assert.match((await run(dir, 'commit', 'demo')).error, /takes a part's slug/);
 });
 
 test('one implementation run: the original folder stays clean while it runs, then one merge commit, and nothing is left', async (t) => {
@@ -128,7 +136,6 @@ test('one implementation run: the original folder stays clean while it runs, the
   assert.equal(synced.commit, git(dir, 'rev-parse', 'HEAD'));
   assert.equal(git(dir, 'rev-parse', 'demo'), synced.commit);
   await good(dir, 'sync', 'demo', 'synced');
-  assert.match((await good(dir, 'finish', 'demo', 'kept')).notice, /only one merge/);
   await good(dir, 'close', 'demo', 'closed');
   assert.ok(!existsSync(wtOf(dir)), 'removed although it held an ignored file');
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
@@ -207,7 +214,7 @@ test('open: a worktree whose files were not all written is never used', async (t
 });
 
 test('a task implemented before any record goes on in the original folder from every later stage', async (t) => {
-  for (const command of ['merge', 'sync', 'finish', 'decide']) {
+  for (const command of ['merge', 'sync', 'decide']) {
     const dir = makeRepo(t);
     put(dir, '.am/demo/progress.jsonl', `${JSON.stringify({ t: new Date().toISOString(), ev: 'start', text: 's', stage: 'do', pid: 1 })}\n`);
     const r = await run(dir, command, 'demo');
@@ -245,7 +252,7 @@ test('the original folder is used when the implementation started there before, 
   // The decision stays, also for a part in another session.
   rmSync(path.join(sub, 'lib'), { recursive: true });
   await good(sub, 'open', part(sub, 1), 'original');
-  assert.equal((await good(sub, 'finish', 'demo', 'original')).mode, 'original');
+  assert.equal((await good(sub, 'merge', 'demo', 'original')).mode, 'original');
   assert.ok(!existsSync(path.join(sub, '.claude')));
 });
 
@@ -332,114 +339,165 @@ test('an implementation that changed nothing needs no merge', async (t) => {
   assert.match((await run(dir, 'sync', 'demo')).error, /not merged yet \(open\)/);
   await good(dir, 'merge', 'demo', 'nothing');
   assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, null);
-  await good(dir, 'finish', 'demo', 'kept');
   await good(dir, 'close', 'demo', 'closed');
   assert.deepEqual(firstParents(dir), ['start']);
 });
 
-test('two parts end as one merge commit on the first-parent line, with the user\'s staged and unstaged changes untouched', async (t) => {
+test('two parts are committed on the branch while the original folder stays as it is, then one merge and one commit', async (t) => {
   const dir = makeRepo(t);
   const start = git(dir, 'rev-parse', 'HEAD');
   const p1 = await runPart(dir, 1, { 'a.txt': 'A1\n' });
-  // A fix of the check stage of part 2 goes in with its merge; part 2 sees part 1.
-  const task = part(dir, 2);
-  await good(dir, 'open', task, 'open');
-  assert.equal(read(wtOf(dir), 'a.txt'), 'A1\n');
-  implement(dir, { 'a.txt': 'A2\n', 'c.txt': 'c\n' }, task);
-  assert.match((await good(dir, 'finish', 'demo', 'kept')).notice, /demo-p2 is not finished/);
-  assert.match((await good(dir, 'close', 'demo', 'left')).notice, /demo-p2 is not finished/);
-  await good(dir, 'merge', task, 'merged');
-  put(dir, 'c.txt', 'fixed\n');
-  git(dir, 'add', 'c.txt');
-  git(dir, 'commit', '-q', '-m', 'feat: part 2');
-  const p2 = (await good(dir, 'sync', task, 'synced')).commit;
-  assert.deepEqual(firstParents(dir), ['feat: part 2', 'feat: part 1', 'start']);
+  // The user's staged and unstaged changes while the parts run.
   put(dir, 'user.txt', 'staged\n');
   git(dir, 'add', 'user.txt');
   put(dir, 'user.txt', 'unstaged\n');
   put(dir, 'b.txt', 'unstaged\n');
-  const before = git(dir, 'status', '--porcelain');
-  // No message: the merges stay, and the same command works once there is one.
-  assert.match((await good(dir, 'finish', 'demo', 'kept')).notice, /no message in \.am\/demo\/merge-message\.txt/);
-  put(dir, '.am/demo/merge-message.txt', 'feat: the whole task\n\nboth parts\n');
-  const done = await good(dir, 'finish', 'demo', 'collapsed');
-  assert.equal(done.notice, null);
-  assert.equal(done.commit, git(dir, 'rev-parse', 'HEAD'));
+  const before = [git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')];
+  const task = part(dir, 2);
+  const opened = await good(dir, 'open', task, 'open');
+  assert.equal(opened.commit, p1, 'part 2 starts from the branch');
+  assert.equal(read(wtOf(dir), 'a.txt'), 'A1\n');
+  implement(dir, { 'a.txt': 'A2\n', 'c.txt': 'c\n' }, task);
+  const p2 = (await good(dir, 'commit', task, 'committed')).commit;
+  assert.equal(git(dir, 'rev-parse', 'demo'), p2);
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before, 'the original folder is untouched');
+  assert.ok(!existsSync(path.join(dir, 'c.txt')));
+  assert.equal((await good(dir, 'sync', task, 'committed')).commit, p2);
+  assert.match((await good(dir, 'close', 'demo', 'left')).notice, /demo-p1, demo-p2 are committed on the branch demo only/);
+  // git merges only with nothing staged.
+  const staged = await run(dir, 'merge', 'demo');
+  assert.match(staged.error, /staged changes/);
+  assert.deepEqual(staged.files, ['user.txt']);
+  assert.equal(record(dir).tasks.demo.state, 'open');
+  git(dir, 'restore', '--staged', 'user.txt');
+  const merged = await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(merged.commit, p2);
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), p2);
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt\nc.txt');
+  assert.deepEqual([read(dir, 'a.txt'), read(dir, 'user.txt'), read(dir, 'b.txt')], ['A2\n', 'unstaged\n', 'unstaged\n']);
+  assert.equal((await good(dir, 'merge', 'demo', 'merged')).commit, p2, 'run again');
+  git(dir, 'commit', '-q', '-m', 'feat: the whole task');
+  const synced = await good(dir, 'sync', 'demo', 'synced');
+  assert.equal(synced.commit, git(dir, 'rev-parse', 'HEAD'));
   assert.deepEqual(firstParents(dir), ['feat: the whole task', 'start']);
-  assert.equal(git(dir, 'rev-list', '--parents', '-1', 'HEAD'), `${done.commit} ${start} ${p2}`);
-  assert.equal(git(dir, 'rev-parse', 'HEAD^{tree}'), git(dir, 'rev-parse', `${p2}^{tree}`));
+  assert.equal(git(dir, 'rev-list', '--parents', '-1', 'HEAD'), `${synced.commit} ${start} ${p2}`);
+  assert.deepEqual(git(dir, 'log', '--format=%s', `${start}..${p2}`).split('\n'), ['feat: work of demo-p2', 'feat: work of demo-p1']);
   assert.ok(git(dir, 'rev-list', 'HEAD').includes(p1), 'the parts stay in the inner history');
-  assert.equal(git(dir, 'symbolic-ref', '--short', 'HEAD'), 'main');
-  assert.equal(git(dir, 'status', '--porcelain'), before);
-  assert.equal(git(dir, 'show', ':user.txt'), 'staged');
-  assert.equal(read(dir, 'user.txt'), 'unstaged\n');
-  assert.equal((await good(dir, 'finish', 'demo', 'collapsed')).commit, done.commit, 'run again');
+  assert.deepEqual([read(dir, 'user.txt'), read(dir, 'b.txt'), git(dir, 'diff', '--cached', '--name-only')], ['unstaged\n', 'unstaged\n', '']);
   await good(dir, 'close', 'demo', 'closed');
   assert.ok(!existsSync(wtOf(dir)));
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
 });
 
-/** Two finished parts with a message for finish. */
-async function twoParts(t) {
+test('commit: a part is committed on the branch once; secrets, unnamed new files, no message and a part that changed nothing', async (t) => {
   const dir = makeRepo(t);
-  await runPart(dir, 1, { 'a.txt': 'A1\n' });
-  await runPart(dir, 2, { 'a.txt': 'A2\n' });
-  put(dir, '.am/demo/merge-message.txt', 'feat: the whole task\n');
-  return dir;
-}
-async function keeps(dir, pattern) {
-  const before = [git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')];
-  assert.match((await good(dir, 'finish', 'demo', 'kept')).notice, pattern);
-  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before);
-  assert.equal(git(wtOf(dir), 'symbolic-ref', '--short', 'HEAD'), 'demo', 'the worktree is back on its branch');
-  await good(dir, 'close', 'demo', 'closed');
-}
-
-test('finish: a refusing or changing git hook, another commit and a pushed merge leave the merges of the parts', async (t) => {
-  const refused = await twoParts(t);
-  put(refused, '.git/hooks/commit-msg', '#!/bin/sh\necho "bad message" >&2\nexit 1\n');
-  chmodSync(path.join(refused, '.git/hooks/commit-msg'), 0o755);
-  await keeps(refused, /merge commit in the worktree failed[\s\S]*bad message/);
-
-  const changed = await twoParts(t);
-  put(changed, '.git/hooks/pre-commit', '#!/bin/sh\necho x > hooked.txt\ngit add hooked.txt\n');
-  chmodSync(path.join(changed, '.git/hooks/pre-commit'), 0o755);
-  await keeps(changed, /does not hold the same files/);
-
-  const after = await twoParts(t);
-  git(after, 'commit', '-q', '--allow-empty', '-m', 'user');
-  await keeps(after, /other commits were made/);
-
-  const between = makeRepo(t);
-  await runPart(between, 1, { 'a.txt': 'A1\n' });
-  git(between, 'commit', '-q', '--allow-empty', '-m', 'user');
-  await runPart(between, 2, { 'a.txt': 'A2\n' });
-  put(between, '.am/demo/merge-message.txt', 'feat: x\n');
-  await keeps(between, /other commits were made/);
-
-  const pushed = await twoParts(t);
-  git(pushed, 'update-ref', 'refs/remotes/origin/main', 'HEAD~1');
-  await keeps(pushed, /already on a remote branch/);
+  const wt = wtOf(dir);
+  const task = part(dir, 1);
+  const opened = await good(dir, 'open', task, 'open');
+  assert.match((await run(dir, 'merge', task)).error, /a part is not merged on its own: run `commit demo-p1`/);
+  implement(dir, { 'a.txt': 'A\n' }, task);
+  put(wt, '.env', 'KEY=1\n');
+  let r = await run(dir, 'commit', task);
+  assert.match(r.error, /look secret/);
+  assert.deepEqual(r.files, ['.env']);
+  rmSync(path.join(wt, '.env'));
+  put(wt, 'out/build.log', 'x');
+  r = await run(dir, 'commit', task);
+  assert.match(r.error, /do-result\.md does not name/);
+  assert.deepEqual(r.files, ['out/build.log']);
+  rmSync(path.join(wt, 'out'), { recursive: true });
+  rmSync(path.join(dir, '.am/demo-p1/branch-message.txt'));
+  assert.match((await run(dir, 'commit', task)).error, /no commit message/);
+  assert.equal(record(dir).tasks[task].state, 'open');
+  implement(dir, { 'a.txt': 'A\n' }, task);
+  const done = await good(dir, 'commit', task, 'committed');
+  assert.equal(done.commit, git(wt, 'rev-parse', 'HEAD'));
+  assert.notEqual(done.commit, opened.commit);
+  assert.deepEqual(record(dir).tasks[task], { mode: 'worktree', state: 'committed', branchCommit: done.commit, base: opened.commit });
+  assert.equal((await good(dir, 'commit', task, 'committed')).commit, done.commit, 'run again');
+  assert.equal((await good(dir, 'open', task, 'committed')).commit, done.commit);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+  // A part that changed no file.
+  const empty = part(dir, 2);
+  await good(dir, 'open', empty, 'open');
+  const none = await good(dir, 'commit', empty, 'nothing');
+  assert.match(none.notice, /changed no file/);
+  assert.deepEqual(record(dir).tasks[empty], { mode: 'worktree', state: 'committed', branchCommit: done.commit, base: done.commit });
+  await good(dir, 'commit', empty, 'nothing');
 });
 
-test('finish: a run that stopped halfway goes on', async (t) => {
-  // In the worktree, before the original folder was touched.
-  const early = await twoParts(t);
-  const rec = record(early);
-  git(wtOf(early), 'switch', '-q', '--detach', rec.merges[0].base);
-  git(wtOf(early), 'merge', '-q', '--no-ff', '--no-commit', 'demo');
-  put(early, '.am/demo/worktree.json', JSON.stringify({ ...rec, op: { name: 'finish', commit: null } }));
-  await good(early, 'finish', 'demo', 'collapsed');
-  assert.deepEqual(firstParents(early), ['feat: the whole task', 'start']);
-  // Right after the original folder was moved.
-  const late = await twoParts(t);
-  const lateRec = record(late);
-  const { commit } = await good(late, 'finish', 'demo', 'collapsed');
-  git(wtOf(late), 'switch', '-q', '--detach', commit);
-  git(wtOf(late), 'branch', '-f', 'demo', lateRec.merges[1].commit);
-  put(late, '.am/demo/worktree.json', JSON.stringify({ ...lateRec, op: { name: 'finish', commit } }));
-  assert.equal((await good(late, 'finish', 'demo', 'collapsed')).commit, commit);
-  await good(late, 'close', 'demo', 'closed');
+test('merge after the parts: unfinished parts and uncommitted changes in files the branch changes stop it', async (t) => {
+  const dir = makeRepo(t);
+  await runPart(dir, 1, { 'a.txt': 'A1\n' });
+  const task = part(dir, 2);
+  await good(dir, 'open', task, 'open');
+  implement(dir, { 'b.txt': 'B2\n' }, task);
+  assert.match((await run(dir, 'merge', 'demo')).error, /parts of demo are not finished: demo-p2 \(open\)/);
+  assert.equal(record(dir).tasks.demo, undefined);
+  await good(dir, 'commit', task, 'committed');
+  put(dir, 'a.txt', 'mine\n');
+  put(dir, 'user.txt', 'mine\n');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const r = await run(dir, 'merge', 'demo');
+  assert.match(r.error, /uncommitted changes in files the branch demo changes; nothing was merged/);
+  assert.deepEqual(r.files, ['a.txt']);
+  assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), read(dir, 'a.txt')], [head, 'mine\n']);
+  put(dir, 'a.txt', 'a\n');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt\nb.txt');
+  assert.equal(read(dir, 'user.txt'), 'mine\n');
+});
+
+test('a task begun the earlier way goes on: merged parts stay, and the end merge brings only the rest', async (t) => {
+  const dir = makeRepo(t);
+  const wt = wtOf(dir);
+  const start = git(dir, 'rev-parse', 'HEAD');
+  // Part 1 as the earlier version left it: merged into the original folder, committed and synced.
+  const p1 = part(dir, 1);
+  await good(dir, 'open', p1, 'open');
+  put(wt, 'a.txt', 'A1\n');
+  git(wt, 'commit', '-qam', 'feat: work of demo-p1');
+  const tip1 = git(wt, 'rev-parse', 'HEAD');
+  git(dir, 'merge', '-q', '--no-ff', '-m', 'feat: part 1', tip1);
+  const m1 = git(dir, 'rev-parse', 'HEAD');
+  git(wt, 'merge', '-q', '--ff-only', m1);
+  const rec = record(dir);
+  rec.tasks[p1] = { mode: 'worktree', state: 'synced', branchCommit: tip1, base: start };
+  rec.merges = [{ task: p1, commit: m1, base: start, branchCommit: tip1 }];
+  put(dir, '.am/demo/worktree.json', JSON.stringify(rec));
+  assert.match((await good(dir, 'commit', p1, 'merged')).notice, /the earlier way/);
+  const p2 = part(dir, 2);
+  assert.equal((await good(dir, 'open', p2, 'open')).commit, m1);
+  implement(dir, { 'b.txt': 'B2\n' }, p2);
+  await good(dir, 'commit', p2, 'committed');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'b.txt');
+  git(dir, 'commit', '-q', '-m', 'feat: the rest');
+  await good(dir, 'sync', 'demo', 'synced');
+  assert.deepEqual(firstParents(dir), ['feat: the rest', 'feat: part 1', 'start']);
+  await good(dir, 'close', 'demo', 'closed');
+});
+
+test('a collapse of an earlier version that stopped halfway is undone by merge and close', async (t) => {
+  const dir = makeRepo(t);
+  const wt = wtOf(dir);
+  const start = git(dir, 'rev-parse', 'HEAD');
+  await runPart(dir, 1, { 'a.txt': 'A1\n' });
+  await runPart(dir, 2, { 'b.txt': 'B2\n' });
+  const halfway = () => {
+    git(wt, 'switch', '-q', '--detach', start);
+    put(dir, '.am/demo/worktree.json', JSON.stringify({ ...record(dir), op: { name: 'finish', commit: null } }));
+  };
+  halfway();
+  await good(dir, 'close', 'demo', 'left');
+  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), 'demo');
+  assert.equal(record(dir).op, null);
+  halfway();
+  git(wt, 'merge', '-q', '--no-ff', '--no-commit', 'demo');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), 'demo');
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt\nb.txt');
 });
 
 test('the commit stage keeps a file the merge moved by a rename on the other side', async (t) => {
@@ -461,7 +519,7 @@ test('a record of another folder with a worktree is neither used nor replaced', 
   await good(dir, 'open', 'demo', 'open');
   const moved = { ...record(dir), original: `${slash(dir)}-before` };
   put(dir, '.am/demo/worktree.json', JSON.stringify(moved));
-  for (const c of ['decide', 'open', 'merge', 'sync', 'finish', 'close']) assert.match((await run(dir, c, 'demo')).error, /belongs to the folder/, c);
+  for (const c of ['decide', 'open', 'merge', 'sync', 'close']) assert.match((await run(dir, c, 'demo')).error, /belongs to the folder/, c);
   assert.equal(record(dir).original, moved.original);
   // Without a worktree of its own (nothing to lose) the record starts over.
   put(dir, '.am/demo/worktree.json', JSON.stringify({ ...moved, created: false, tasks: {} }));
@@ -471,7 +529,7 @@ test('a record of another folder with a worktree is neither used nor replaced', 
 
 test('close: leftover work in the worktree is never forced away', async (t) => {
   const dir = makeRepo(t);
-  await runPart(dir, 1, { 'a.txt': 'A1\n' });
+  await runWhole(dir, { 'a.txt': 'A1\n' });
   put(wtOf(dir), 'left.txt', 'x');
   assert.match((await good(dir, 'close', 'demo', 'left')).notice, /could not be removed/);
   assert.ok(existsSync(path.join(wtOf(dir), 'left.txt')));
@@ -481,7 +539,7 @@ test('close: leftover work in the worktree is never forced away', async (t) => {
 
 test('close: a folder git no longer knows does not keep the branch', async (t) => {
   const dir = makeRepo(t);
-  await runPart(dir, 1, { 'a.txt': 'A1\n' });
+  await runWhole(dir, { 'a.txt': 'A1\n' });
   // As a locked file leaves it on Windows: unregistered, some files still there.
   git(dir, 'worktree', 'remove', wtOf(dir));
   put(wtOf(dir), 'locked.bin', 'x');
@@ -496,7 +554,7 @@ test('stageWorktree: each stage started with --worktree gets its folder only in 
   assert.match((await at('do')).error, /no \.am\/demo\/worktree\.json/);
   await good(dir, 'open', 'demo', 'open');
   const worktree = slash(wtOf(dir));
-  assert.deepEqual(await at('do'), { worktree, merge: false });
+  assert.deepEqual(await at('do'), { worktree, merge: false, inWorktree: true });
   assert.match((await at('check')).error, /not merged into the original folder \(open\)/);
   implement(dir, { 'a.txt': 'A\n' });
   await good(dir, 'merge', 'demo', 'merged');
@@ -529,4 +587,25 @@ test('stageWorktree: each stage started with --worktree gets its folder only in 
   git(dir, 'reset', '-q', '--hard', 'HEAD~1');
   assert.match((await at('check')).error, /no longer open/);
   assert.deepEqual(await at('commit', { push: true }), { worktree: null, merge: false });
+});
+
+test('stageWorktree: a part is checked and fixed in the worktree, and the end stages work on the one merge of all parts', async (t) => {
+  const dir = makeRepo(t);
+  const at = (task, stage, o = {}) => stageWorktree(dir, task, { stage, ...o });
+  const worktree = slash(wtOf(dir));
+  const p1 = part(dir, 1);
+  await good(dir, 'open', p1, 'open');
+  for (const [stage, o] of [['do'], ['do', { fix: true }], ['check']]) assert.deepEqual(await at(p1, stage, o), { worktree, merge: false, inWorktree: true }, stage);
+  assert.match((await at(p1, 'commit')).error, /a part is committed with worktree\.mjs commit demo-p1/);
+  implement(dir, { 'a.txt': 'A1\n' }, p1);
+  await good(dir, 'commit', p1, 'committed');
+  for (const [stage, o] of [['check'], ['do', { fix: true }], ['do']]) assert.match((await at(p1, stage, o)).error, /already committed on the branch/, stage);
+  assert.match((await at(p1, 'commit')).error, /a part is committed with worktree\.mjs commit/);
+  assert.match((await at('demo', 'check')).error, /run worktree\.mjs merge demo first/);
+  await good(dir, 'merge', 'demo', 'merged');
+  for (const [stage, o] of [['do', { fix: true }], ['check']]) assert.deepEqual(await at('demo', stage, o), { worktree, merge: true, parts: true }, stage);
+  assert.deepEqual(await at('demo', 'commit'), { worktree, merge: true, note: null, parts: true });
+  assert.deepEqual(await at('demo', 'commit', { push: true }), { worktree: null, merge: false });
+  git(dir, 'commit', '-q', '-m', 'feat: all');
+  assert.deepEqual(await at('demo', 'check'), { worktree, merge: false, parts: true });
 });
