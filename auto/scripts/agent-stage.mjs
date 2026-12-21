@@ -1,4 +1,4 @@
-// am-auto:agent stage starter and ender (Claude Code only).
+// am-auto:agent stage starter and ender (Claude Code; only the `rules` command is for Codex).
 // The am-auto:agent driver runs each stage as a subagent of the user's session and calls this script around it, so that it
 // starts, ends and relays nothing by its own judgment:
 //   start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
@@ -14,6 +14,16 @@
 //     its merge is open in this folder (`merge`), and the rules get worktreeRule; a record in another state is an error.
 //     When the stage works in the worktree too (`inWorktree`: a part's check or do --fix), stage.json holds
 //     `inWorktree: true` for the stage hook; `parts` (the parent's end check and commit over its parts) goes to the rules.
+//   rules <do|check|commit> <task> [--fix] [--push] --codex
+//     For Codex's relay driver, which runs a worktree stage as its own subagent with no stage record or hook. Under the
+//     start lock it refuses while a live claim holds the task, a stage of the task is live in its progress.jsonl, or
+//     otherRuns finds another run (stale records not trusted); then stageWorktree of worktree.mjs decides the stage
+//     (its error refuses) and originalState of worktree.mjs reads the original folder. It writes
+//     .am/<task>/codex-stage.json {stage, task, fix, push, worktree, merge, inWorktree, parts, mergeHead, saved, snapshot,
+//     t} (rewritten by every successful run; part 2's settle compares the folder with it: mergeHead the open merge's
+//     MERGE_HEAD or null, saved a commit on no branch of the folder while that merge is open, snapshot {path: "<status>
+//     <sha256>"} of its uncommitted changes) and .am/<task>/rules-<stage>.md (worktreeRule with `codex`). Prints one JSON
+//     line {rules, note, error}. It never writes stage.json, progress.jsonl or a skill file, and needs no CLAUDE_PID.
 //   end <slug> <runId> <status>
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
@@ -62,13 +72,14 @@ import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, w
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState } from './stage.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState, worktreeRule } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore, installedPaths, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
+       node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
        node agent-stage.mjs mode <part>
@@ -380,6 +391,73 @@ export function staleSessionNote(ownRoot, env, plugins, platform = process.platf
   return `this session runs am-auto from ${ownRoot}, but the installed am-auto is ${installed.join(', ')}: the plugin was updated after this session started, so open a new Claude Code session to use the update`;
 }
 
+/** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts}) from what stageWorktree returned. */
+const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true });
+
+/** The arguments of `rules`, or null: --codex is required, each flag once. */
+export function rulesArgs(argv) {
+  const [stage, task, ...flags] = argv;
+  if (!['do', 'check', 'commit'].includes(stage) || !SLUG.test(task || '')) return null;
+  if (flags.some((f) => !['--fix', '--push', '--codex'].includes(f)) || new Set(flags).size !== flags.length || !flags.includes('--codex')) return null;
+  return { stage, task, fix: flags.includes('--fix'), push: flags.includes('--push') };
+}
+
+/** `rules`: the Codex rules file of a worktree stage and the original folder's state before it, with no stage record. */
+async function rules(argv, o) {
+  const args = rulesArgs(argv);
+  if (!args) {
+    o.err.write(USAGE);
+    return 1;
+  }
+  const { stage, task, fix, push } = args;
+  const { cwd, env, now, alive, ownRoot } = o;
+  const line = (fields) => result(o.out, { rules: fields.rules ?? null, note: fields.note ?? null, error: fields.error ?? null });
+  const dir = path.join(cwd, '.am', task);
+  if (!existsSync(path.join(dir, 'plan.md'))) return line({ error: `no .am/${task}/plan.md: run the plan stage first` });
+  try {
+    ensureIgnored(cwd);
+  } catch {
+    // As in start: a missing .gitignore never stops the stage.
+  }
+  const got = await withLock(o, async () => {
+    const claim = liveClaim(dir, { now, alive, staleMs: o.agentStaleMs });
+    if (claim) return { error: claimedText(task, claim) };
+    const own = taskState(readFrom(path.join(dir, 'progress.jsonl'), 0).events, { now, alive, graceMs: o.graceMs });
+    if (own.live) return { error: `the ${own.stage || 'open'} stage of this task (pid ${own.pid}) has not ended` };
+    // worktree.mjs 가 이 파일을 가져다 쓰므로 쓸 때만 읽는다. 시험은 o.stageWorktree·o.originalState 로 가짜를 넘긴다.
+    const wt = await import('./worktree.mjs');
+    const who = wt.taskOwner(cwd, task);
+    if (who.error) return { error: who.error };
+    const other = otherRuns(cwd, task, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: false, owner: who.owner });
+    if (other.runs.length) return { error: `another run of this repository: ${other.text}` };
+    let tree;
+    let state;
+    try {
+      tree = await (o.stageWorktree ?? wt.stageWorktree)(cwd, task, { stage, fix, push, env });
+      if (tree.error) return { error: tree.error };
+      state = await (o.originalState ?? wt.originalState)(cwd, { stage, task, env });
+    } catch (err) {
+      return { error: `the original folder's state cannot be read: ${err?.message || err}`, note: tree?.note };
+    }
+    const record = path.join(dir, 'codex-stage.json');
+    const recErr = writeAtomic(record, `${JSON.stringify({ stage, task, fix, push, worktree: tree.worktree ?? null, merge: tree.merge === true, inWorktree: tree.inWorktree === true, parts: tree.parts === true, mergeHead: state.mergeHead ?? null, saved: state.saved ?? null, snapshot: state.snapshot ?? {}, t: now() })}\n`);
+    if (recErr) return { error: `could not write .am/${task}/codex-stage.json: ${recErr}`, note: tree.note };
+    const rel = `.am/${task}/rules-${stage}.md`;
+    let ruleErr;
+    try {
+      ruleErr = writeAtomic(path.join(dir, `rules-${stage}.md`), worktreeRule(stage, task, { ...treeRuleArgs(cwd, tree), fix, push, ownRoot, codex: true }));
+    } catch (err) {
+      ruleErr = String(err?.message || err);
+    }
+    if (ruleErr) {
+      rmSync(record, { force: true });
+      return { error: `could not write ${rel}: ${ruleErr}`, note: tree.note };
+    }
+    return { rules: rel, note: tree.note };
+  });
+  return line(got.busy ? { error: got.busy } : got.value);
+}
+
 async function start(argv, o) {
   const args = startArgs(argv);
   if (!args) {
@@ -470,7 +548,7 @@ async function start(argv, o) {
     try {
       const sc = skillCall(stage, slug, { push });
       writeFileSync(path.join(dir, `skill-${stage}.md`), inlineSkill(readFileSync(path.join(coreRoot, 'skills', sc.skill, 'SKILL.md'), 'utf8'), sc.args, coreRoot));
-      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && { dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true } }));
+      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && treeRuleArgs(cwd, tree) }));
       if (!event({ ev: 'start', text: `stage ${stage} started`, pid, stage })) throw new Error(`could not write ${rel('progress.jsonl')}`);
     } catch (err) {
       rmSync(record, { force: true });
@@ -1016,13 +1094,14 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS, stageWorktree = null } = {}) {
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS, stageWorktree = null, originalState = null } = {}) {
   // `claude plugin list --json` 는 한 번만 읽고 core 찾기와 옛 세션 확인이 같이 쓴다.
   let listed;
   const listOnce = () => (listed === undefined ? (listed = plugins() ?? null) : listed);
-  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs, stageWorktree };
+  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs, stageWorktree, originalState };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
+  if (command === 'rules') return rules(rest, o);
   if (command === 'end') return end(rest, o);
   if (command === 'dispatch') return dispatch(rest, o);
   if (command === 'mode') return mode(rest, o);

@@ -5,13 +5,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, RELAY_SETTINGS, parseAgents, parseLaunched, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
-import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill } from '../auto/scripts/stage.mjs';
+import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill, worktreeRule } from '../auto/scripts/stage.mjs';
 import { main as worktreeMain } from '../auto/scripts/worktree.mjs';
 import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
@@ -254,6 +254,118 @@ test('start --worktree: inWorktree goes to stage.json and the rules, parts to th
   // Only `true` counts.
   const loose = await go('check', { merge: false, inWorktree: 'yes' });
   assert.ok(!('inWorktree' in loose.rec));
+});
+
+/** A git repository with a committed a.txt and b.txt, .am/ ignored, and a worktree.mjs runner. */
+function gitRepo(t) {
+  const repo = makeRepo(t, { plan: SMALL });
+  const { dir } = repo;
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(dir, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+  writeFileSync(path.join(dir, '.gitignore'), '.am/\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'start');
+  const tree = async (command) => {
+    let out = '';
+    await worktreeMain([command, 'demo'], { cwd: dir, out: { write: (s) => (out += s) } });
+    return JSON.parse(out);
+  };
+  return { repo, dir, git, tree, root: path.resolve(dir).split(path.sep).join('/') };
+}
+
+// rules 는 CLAUDE_PID 없이 돌고 stage.json·progress.jsonl·skill 파일을 만들지 않는다.
+const codexRun = (repo, argv, opts = {}) => run(repo, argv, { ...opts, env: { CLAUDE_PID: undefined, ...(opts.env || {}) } });
+const noStageFiles = (dir) => {
+  for (const name of readdirSync(path.join(dir, '.am', 'demo'))) assert.ok(name !== AGENT_RECORD && name !== 'progress.jsonl' && !name.startsWith('skill-'), name);
+};
+
+test('rules --codex: the Codex rules file and the original folder before the stage, with no stage record', async (t) => {
+  const { repo, dir, git, tree, root } = gitRepo(t);
+  const { worktree } = await tree('open');
+  writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
+  const r = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json, { rules: '.am/demo/rules-do.md', note: null, error: null });
+  assert.equal(r.out.split('\n').length, 2, 'one line');
+  assert.equal(read(dir, '.am/demo/rules-do.md'), worktreeRule('do', 'demo', { dir: worktree, root, merge: false, inWorktree: true, parts: false, ownRoot: OWN, codex: true }));
+  const rec = JSON.parse(read(dir, '.am/demo/codex-stage.json'));
+  assert.deepEqual({ ...rec, snapshot: null, t: 0 }, { stage: 'do', task: 'demo', fix: false, push: false, worktree, merge: false, inWorktree: true, parts: false, mergeHead: null, saved: null, snapshot: null, t: 0 });
+  assert.match(rec.snapshot['user.txt'], /^\?\? [0-9a-f]{64}$/);
+  noStageFiles(dir);
+  // The merge open: mergeHead is the branch commit, saved a commit on HEAD alone with the folder as it is; the index stays.
+  rmSync(path.join(dir, 'user.txt'));
+  writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+  git(worktree, 'commit', '-q', '-am', 'feat: x');
+  const branchCommit = git(worktree, 'rev-parse', 'HEAD');
+  assert.equal((await tree('merge')).state, 'merged');
+  writeFileSync(path.join(dir, 'b.txt'), 'B\n');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const staged = git(dir, 'diff', '--cached', '--name-only');
+  const c = await codexRun(repo, ['rules', 'commit', 'demo', '--codex']);
+  assert.deepEqual(c.json, { rules: '.am/demo/rules-commit.md', note: null, error: null });
+  assert.equal(read(dir, '.am/demo/rules-commit.md'), worktreeRule('commit', 'demo', { dir: worktree, root, merge: true, inWorktree: false, parts: false, ownRoot: OWN, codex: true }));
+  const merged = JSON.parse(read(dir, '.am/demo/codex-stage.json'));
+  assert.equal(merged.stage, 'commit');
+  assert.equal(merged.mergeHead, branchCommit);
+  assert.match(merged.saved, /^[0-9a-f]{40}$/);
+  assert.equal(git(dir, 'rev-list', '--parents', '-n', '1', merged.saved), `${merged.saved} ${head}`);
+  assert.equal(git(dir, 'diff', merged.saved), '');
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), staged);
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), branchCommit);
+  assert.ok(!existsSync(path.join(dir, '.git', 'am-stage-index')), 'the temporary index is removed');
+  noStageFiles(dir);
+});
+
+test('rules --codex: refusals write nothing; bad arguments print the usage', async (t) => {
+  const { repo, dir, tree } = gitRepo(t);
+  const nothing = () => {
+    for (const name of ['codex-stage.json', 'rules-do.md']) assert.ok(!existsSync(path.join(dir, '.am', 'demo', name)), name);
+    noStageFiles(dir);
+  };
+  const refused = async (re) => {
+    const r = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json.rules, null);
+    assert.match(r.json.error, re);
+    nothing();
+  };
+  await refused(/no \.am\/demo\/worktree\.json/);
+  await tree('open');
+  // The start lock held by a live pid.
+  const lock = path.join(dir, '.am', '.admission.lock');
+  writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }));
+  await refused(/^busy: the start lock is held \(pid 103\)/);
+  rmSync(lock);
+  // A live stage of another task.
+  taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  await refused(/^another run of this repository: a \(do stage running\)/);
+  rmSync(path.join(dir, '.am', 'a'), { recursive: true });
+  // A live claim on the task.
+  const claim = path.join(dir, '.am', 'demo', 'dispatch.json');
+  writeFileSync(claim, JSON.stringify({ id: 'x1-abcdef', part: 'demo', target: { bgId: 'b-A', name: 'A' }, state: 'claimed', claimedBy: OTHER, claimedAt: Date.now(), t: Date.now() }));
+  await refused(/is being run by session A/);
+  rmSync(claim);
+  // The temporary merge of trial open.
+  const recFile = path.join(dir, '.am', 'demo', 'worktree.json');
+  const rec = JSON.parse(read(dir, '.am/demo/worktree.json'));
+  writeFileSync(recFile, JSON.stringify({ ...rec, trial: { task: 'demo' } }));
+  await refused(/temporary merge of demo is open/);
+  writeFileSync(recFile, JSON.stringify(rec));
+  const ok = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
+  assert.equal(ok.json.error, null);
+  for (const bad of [['rules', 'plan', 'demo', '--codex'], ['rules', 'do', 'demo'], ['rules', 'do', 'demo', '--codex', '--codex'], ['rules', 'do', 'demo', '--codex', '--part']]) {
+    const r = await codexRun(repo, bad);
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.match(r.err, /^usage:/);
+  }
+  assert.match((await codexRun(makeRepo(t), ['rules', 'do', 'demo', '--codex'])).json.error, /no \.am\/demo\/plan\.md/);
+  noStageFiles(dir);
 });
 
 test('start: an open stage of this task holds a new one, even with the same pid, until stage.json goes stale', async (t) => {

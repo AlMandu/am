@@ -29,6 +29,7 @@
 //                   record, then compares the original folder's changes with those before the merge: reverted, and files
 //                   that appeared or changed outside the merge are named in `files` and `notice`, never removed. While a
 //                   temporary merge is open, open, merge, commit, sync, close and stageWorktree refuse.
+// The export originalState gives agent-stage.mjs rules (Codex) the original folder's MERGE_HEAD, changes and saving commit.
 // Each prints one JSON line {state, mode, worktree, branch, commit, files, notice, error}; state is decided, open, merged,
 // nothing, original, committed, synced, closed, left, trial, reverted, or stopped with `error`. A command run again goes on
 // from the record. Nothing here resolves a conflict, aborts a merge in the original folder other than its own temporary
@@ -784,6 +785,34 @@ async function mergedStage(cwd, task, t, rec, { stage, env, gitMs }) {
   }
   if (await g.findMerge(cwd, t.base, t.branchCommit)) return { worktree: rec.worktree, merge: false };
   return { error: `--worktree: the merge of ${task} is no longer open in the original folder and was not committed; run worktree.mjs merge ${task} to merge it again` };
+}
+
+/**
+ * The original folder's state before a Codex stage (agent-stage.mjs rules): {mergeHead, snapshot, saved}. `mergeHead` is the
+ * open merge's MERGE_HEAD or null; `snapshot` is {path: "<status> <sha256>"} of its uncommitted changes; `saved` is, only
+ * while a merge is open, a commit object on no branch of HEAD plus every change of the folder (a temporary index; HEAD when
+ * nothing differs), else null. A git failure throws.
+ */
+export async function originalState(cwd, { stage, task, env = process.env, gitMs = GIT_MS }) {
+  const g = gitTools({ env, gitMs });
+  const mergeHead = await g.commitOf(cwd, 'MERGE_HEAD');
+  const snap = snapshot(cwd, await g.changes(cwd));
+  if (!mergeHead) return { mergeHead: null, snapshot: snap, saved: null };
+  // 열린 머지의 작업을 실제 인덱스에 손대지 않고 보관 커밋으로 남긴다(trialCommit 과 같은 임시 인덱스 방식).
+  const index = path.resolve(cwd, await g.must(cwd, ['rev-parse', '--git-path', 'am-stage-index'], 'git rev-parse failed'));
+  const extra = { GIT_INDEX_FILE: index };
+  try {
+    await g.must(cwd, ['read-tree', 'HEAD'], 'git read-tree failed in the original folder', extra);
+    await g.must(cwd, ['add', '-A'], 'git add failed in the original folder', extra);
+    const tree = await g.must(cwd, ['write-tree'], 'git write-tree failed in the original folder', extra);
+    const head = await g.must(cwd, ['rev-parse', 'HEAD'], 'git rev-parse failed');
+    if (tree === (await g.must(cwd, ['rev-parse', 'HEAD^{tree}'], 'git rev-parse failed'))) return { mergeHead, snapshot: snap, saved: head };
+    const saved = await g.must(cwd, ['commit-tree', tree, '-p', head, '-m', `am-auto: the original folder before the ${stage} stage of ${task}`], 'the saving commit could not be made in the original folder');
+    return { mergeHead, snapshot: snap, saved };
+  } finally {
+    rmSync(index, { force: true });
+    rmSync(`${index}.lock`, { force: true });
+  }
 }
 
 /** Runs one command. Returns the exit code. */
