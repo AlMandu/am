@@ -659,7 +659,7 @@ test('a receiving session claims the dispatch, runs one part with stage agents a
 
 // The worktree flow of am-auto:relay: its commands, states and flags are worktree.mjs's and agent-stage.mjs's, and only
 // am-auto:relay and the session it launches read it.
-test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and am-auto:agent does not', async () => {
+test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in Codex, through relay-codex.md, and am-auto:agent does not', async () => {
   const text = flowFile('relay-worktree.md');
   for (const h of ['Worktree stages', 'Driver steps', 'Stops with a worktree']) assert.ok(text.includes(`\n## ${h}\n`), h);
   const script = readFileSync(path.join(AUTO, 'scripts', 'worktree.mjs'), 'utf8');
@@ -688,6 +688,10 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and am-a
   assert.ok(flowFile('relay-part.md').includes('the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit`'), 'a part ends at its branch commit');
   assert.ok(withoutCommon(read('relay')).includes('`sync` the part as `flow/relay-worktree.md` says'));
   assert.ok(!readFlow('agent').includes('--worktree') && !read('agent').includes('relay-worktree'), 'am-auto:agent stays as it is');
+  // Codex 의 relay 도 relay-codex.md 의 `## Worktree` 대응으로 이 글을 읽고, Claude Code 전용 문장에는 범위가 붙어 있다.
+  const head = text.split('\n')[0];
+  for (const s of ['In Codex, am-auto:relay reads it through `flow/relay-codex.md`', '`## Worktree`', '`agent-stage.mjs rules <stage> <task> --codex`']) assert.ok(head.includes(s), `first line: ${s}`);
+  for (const s of ['for a part the `AM_RELAY: ended` line in Claude Code and the end of its branch commit in Codex', 'into the original folder (in Codex, while the condition that `## Worktree` of `flow/relay-codex.md` gives holds instead)', 'by that section\'s resume rule (in Codex, by the `## Resume` of `flow/relay-codex.md`)', 'These add to the `## Stops` section of the am-auto:relay skill (in Codex, of `flow/relay-codex.md`)', '(in Claude Code, a launched part ends it as `failed`']) assert.ok(text.includes(s), s);
 });
 
 test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the parts.md loop', () => {

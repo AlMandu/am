@@ -30,8 +30,8 @@ Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep 
 - `models.json`, `scripts/models.mjs`, skill frontmatter -> Rules, `Model and effort:` and `One source for model and effort:`
 - `plugin/scripts/user-files.mjs`, `user-models.mjs`, `user-settings.mjs`, `plugin/hooks/hook.mjs` -> Rules, `User files:`
 - The hand-over hook code (`auto/hooks/handover.mjs` `main`/`decide`; no skill declares it now) -> Rules, `Hand-over hook:`
-- am-auto:relay (`auto/skills/relay/`, `auto/flow/relay-codex.md`, `auto/flow/relay-part.md`, `auto/agents/relay-part.md`), `dispatch.json` and the dispatch commands of `auto/scripts/agent-stage.mjs` -> Rules, `Relay:`
-- `auto/scripts/worktree.mjs`, `auto/flow/relay-worktree.md`, `worktree.json`, `worktreeRule` of `stage.mjs`, `--worktree` of `agent-stage.mjs` -> Rules, `Relay worktree:`; what the guard does with them -> also `Stage guard:`
+- am-auto:relay (`auto/skills/relay/`, `auto/flow/relay-codex.md`, `auto/flow/relay-codex-agents.md`, `auto/flow/relay-part.md`, `auto/agents/relay-part.md`), `dispatch.json` and the dispatch commands of `auto/scripts/agent-stage.mjs` -> Rules, `Relay:`
+- `auto/scripts/worktree.mjs`, `auto/flow/relay-worktree.md`, `worktree.json`, `worktreeRule` of `stage.mjs`, `--worktree` of `agent-stage.mjs`, `rules`/`settle --codex` of `agent-stage.mjs`, `codex-stage.json` -> Rules, `Relay worktree:`; what the guard does with them -> also `Stage guard:`
 - `auto/scripts/stage.mjs`, `memory-guard.mjs`, `proc-tree.mjs`, its solo mode -> Rules, `Stage sessions:`
 - `progress.jsonl`, `auto/scripts/progress.mjs` -> Rules, `Progress news:`
 - `auto/scripts/sessions.mjs`, the am-auto:sessions skill -> Rules, `Sessions report:`
