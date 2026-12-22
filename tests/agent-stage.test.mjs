@@ -291,11 +291,11 @@ test('rules --codex: the Codex rules file and the original folder before the sta
   writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
   const r = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.json, { rules: '.am/demo/rules-do.md', note: null, error: null });
+  assert.deepEqual(r.json, { rules: '.am/demo/rules-do.md', wait: null, note: null, error: null });
   assert.equal(r.out.split('\n').length, 2, 'one line');
   assert.equal(read(dir, '.am/demo/rules-do.md'), worktreeRule('do', 'demo', { dir: worktree, root, merge: false, inWorktree: true, parts: false, ownRoot: OWN, codex: true }));
   const rec = JSON.parse(read(dir, '.am/demo/codex-stage.json'));
-  assert.deepEqual({ ...rec, snapshot: null, t: 0 }, { stage: 'do', task: 'demo', fix: false, push: false, worktree, merge: false, inWorktree: true, parts: false, mergeHead: null, saved: null, snapshot: null, t: 0 });
+  assert.deepEqual({ ...rec, snapshot: null, t: 0 }, { stage: 'do', task: 'demo', fix: false, push: false, worktree, merge: false, inWorktree: true, parts: false, head: git(dir, 'rev-parse', 'HEAD'), mergeHead: null, saved: null, snapshot: null, t: 0 });
   assert.match(rec.snapshot['user.txt'], /^\?\? [0-9a-f]{64}$/);
   noStageFiles(dir);
   // The merge open: mergeHead is the branch commit, saved a commit on HEAD alone with the folder as it is; the index stays.
@@ -308,10 +308,11 @@ test('rules --codex: the Codex rules file and the original folder before the sta
   const head = git(dir, 'rev-parse', 'HEAD');
   const staged = git(dir, 'diff', '--cached', '--name-only');
   const c = await codexRun(repo, ['rules', 'commit', 'demo', '--codex']);
-  assert.deepEqual(c.json, { rules: '.am/demo/rules-commit.md', note: null, error: null });
+  assert.deepEqual(c.json, { rules: '.am/demo/rules-commit.md', wait: null, note: null, error: null });
   assert.equal(read(dir, '.am/demo/rules-commit.md'), worktreeRule('commit', 'demo', { dir: worktree, root, merge: true, inWorktree: false, parts: false, ownRoot: OWN, codex: true }));
   const merged = JSON.parse(read(dir, '.am/demo/codex-stage.json'));
   assert.equal(merged.stage, 'commit');
+  assert.equal(merged.head, head);
   assert.equal(merged.mergeHead, branchCommit);
   assert.match(merged.saved, /^[0-9a-f]{40}$/);
   assert.equal(git(dir, 'rev-list', '--parents', '-n', '1', merged.saved), `${merged.saved} ${head}`);
@@ -322,7 +323,7 @@ test('rules --codex: the Codex rules file and the original folder before the sta
   noStageFiles(dir);
 });
 
-test('rules --codex: refusals write nothing; bad arguments print the usage', async (t) => {
+test('rules --codex: refusals and waits write nothing; bad arguments print the usage', async (t) => {
   const { repo, dir, tree } = gitRepo(t);
   const nothing = () => {
     for (const name of ['codex-stage.json', 'rules-do.md']) assert.ok(!existsSync(path.join(dir, '.am', 'demo', name)), name);
@@ -331,8 +332,15 @@ test('rules --codex: refusals write nothing; bad arguments print the usage', asy
   const refused = async (re) => {
     const r = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
     assert.equal(r.code, 0, r.err);
-    assert.equal(r.json.rules, null);
+    assert.deepEqual([r.json.rules, r.json.wait], [null, null]);
     assert.match(r.json.error, re);
+    nothing();
+  };
+  const waits = async (re) => {
+    const r = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([r.json.rules, r.json.note, r.json.error], [null, null, null]);
+    assert.match(r.json.wait, re);
     nothing();
   };
   await refused(/no \.am\/demo\/worktree\.json/);
@@ -340,17 +348,24 @@ test('rules --codex: refusals write nothing; bad arguments print the usage', asy
   // The start lock held by a live pid.
   const lock = path.join(dir, '.am', '.admission.lock');
   writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }));
-  await refused(/^busy: the start lock is held \(pid 103\)/);
+  await waits(/^waiting for another run of this repository: another stage of this repository is starting \(pid 103\)$/);
   rmSync(lock);
   // A live stage of another task.
   taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
-  await refused(/^another run of this repository: a \(do stage running\)/);
+  await waits(/^waiting for another run of this repository: a \(do stage running\)$/);
   rmSync(path.join(dir, '.am', 'a'), { recursive: true });
   // A live claim on the task.
   const claim = path.join(dir, '.am', 'demo', 'dispatch.json');
   writeFileSync(claim, JSON.stringify({ id: 'x1-abcdef', part: 'demo', target: { bgId: 'b-A', name: 'A' }, state: 'claimed', claimedBy: OTHER, claimedAt: Date.now(), t: Date.now() }));
   await refused(/is being run by session A/);
   rmSync(claim);
+  // A live Claude Code stage of the task.
+  taskEvents(dir, 'demo', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  const own = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
+  assert.deepEqual([own.json.rules, own.json.wait], [null, null]);
+  assert.match(own.json.error, /^the do stage of this task \(pid 103\) has not ended$/);
+  rmSync(path.join(dir, '.am', 'demo', 'progress.jsonl'));
+  nothing();
   // The temporary merge of trial open.
   const recFile = path.join(dir, '.am', 'demo', 'worktree.json');
   const rec = JSON.parse(read(dir, '.am/demo/worktree.json'));
@@ -359,13 +374,106 @@ test('rules --codex: refusals write nothing; bad arguments print the usage', asy
   writeFileSync(recFile, JSON.stringify(rec));
   const ok = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
   assert.equal(ok.json.error, null);
-  for (const bad of [['rules', 'plan', 'demo', '--codex'], ['rules', 'do', 'demo'], ['rules', 'do', 'demo', '--codex', '--codex'], ['rules', 'do', 'demo', '--codex', '--part']]) {
+  for (const bad of [['rules', 'plan', 'demo', '--codex'], ['rules', 'do', 'demo'], ['rules', 'do', 'demo', '--codex', '--codex'], ['rules', 'do', 'demo', '--codex', '--part'], ['rules', 'merge', 'demo'], ['rules', 'merge', 'demo', '--codex', '--fix'], ['rules', 'merge', 'demo', '--push', '--codex']]) {
     const r = await codexRun(repo, bad);
     assert.equal(r.code, 1, bad.join(' '));
     assert.match(r.err, /^usage:/);
   }
   assert.match((await codexRun(makeRepo(t), ['rules', 'do', 'demo', '--codex'])).json.error, /no \.am\/demo\/plan\.md/);
   noStageFiles(dir);
+});
+
+const until = async (check) => {
+  for (const began = Date.now(); !check(); ) {
+    assert.ok(Date.now() - began < 20000, 'not reached in time');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+test('rules --codex: it waits without holding the lock and goes on once the other run ends', async (t) => {
+  const { repo, dir, tree } = gitRepo(t);
+  await tree('open');
+  const lock = path.join(dir, '.am', '.admission.lock');
+  taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  let ended = false;
+  const going = codexRun(repo, ['rules', 'do', 'demo', '--codex'], { waitMs: 60000, pollMs: 50 }).finally(() => (ended = true));
+  // 기다리는 동안 다른 쪽이 시작 잠금을 잡을 수 있다.
+  await until(() => {
+    try {
+      writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }), { flag: 'wx' });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(ended, false);
+  assert.ok(!existsSync(path.join(dir, '.am', 'demo', 'codex-stage.json')));
+  rmSync(path.join(dir, '.am', 'a'), { recursive: true });
+  rmSync(lock);
+  const r = await going;
+  assert.deepEqual(r.json, { rules: '.am/demo/rules-do.md', wait: null, note: null, error: null });
+  assert.ok(existsSync(path.join(dir, '.am', 'demo', 'codex-stage.json')));
+  assert.ok(!existsSync(lock), 'the lock is released');
+  noStageFiles(dir);
+});
+
+test('rules --codex: a record that went stale is trusted for the settle time only', async (t) => {
+  const { repo, dir, tree } = gitRepo(t);
+  await tree('open');
+  taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  const rec = path.join(dir, '.am', 'a', AGENT_RECORD);
+  writeFileSync(rec, JSON.stringify({ pid: OTHER }));
+  const old = new Date(Date.now() - AGENT_STALE_MS - 60000);
+  utimesSync(rec, old, old);
+  assert.match((await codexRun(repo, ['rules', 'do', 'demo', '--codex'], { settleMs: 60000 })).json.wait, /a \(do stage running\)/);
+  assert.equal((await codexRun(repo, ['rules', 'do', 'demo', '--codex'])).json.rules, '.am/demo/rules-do.md');
+});
+
+test('rules --codex and rules merge: the wait before a merge, and no wait while a merge of this task is open', async (t) => {
+  const { repo, dir, git, tree } = gitRepo(t);
+  const { worktree } = await tree('open');
+  const demo = path.join(dir, '.am', 'demo');
+  const free = { rules: null, wait: null, note: null, error: null };
+  /** Runs argv, and checks that .am/demo/ keeps its files and their text. */
+  const kept = async (argv, opts) => {
+    const seen = () => readdirSync(demo).sort().map((n) => [n, readFileSync(path.join(demo, n), 'utf8')]);
+    const before = seen();
+    const r = await codexRun(repo, argv, opts);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(seen(), before, argv.join(' '));
+    return r.json;
+  };
+  const mergeCmd = ['rules', 'merge', 'demo', '--codex'];
+  const doCmd = ['rules', 'do', 'demo', '--codex'];
+  const checkCmd = ['rules', 'check', 'demo', '--codex'];
+  const other = () => taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  const noOther = () => rmSync(path.join(dir, '.am', 'a'), { recursive: true });
+  // 기다리지 않는다는 것은 waitMs 를 시험 제한보다 길게 주어 본다.
+  const long = { waitMs: 10 * 60000 };
+  const lock = path.join(dir, '.am', '.admission.lock');
+  assert.deepEqual(await kept(mergeCmd), free);
+  other();
+  assert.deepEqual(await kept(mergeCmd), { ...free, wait: 'waiting for another run of this repository: a (do stage running)' });
+  // The temporary merge of trial.
+  const recFile = path.join(demo, 'worktree.json');
+  const text = readFileSync(recFile, 'utf8');
+  writeFileSync(recFile, JSON.stringify({ ...JSON.parse(text), trial: { task: 'demo' } }));
+  for (const cmd of [mergeCmd, doCmd]) assert.deepEqual(await kept(cmd, long), { ...free, error: 'another run of this repository: a (do stage running)' });
+  writeFileSync(recFile, text);
+  noOther();
+  writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+  git(worktree, 'commit', '-q', '-am', 'feat: x');
+  assert.equal((await tree('merge')).state, 'merged');
+  // The merge open: fine alone, an error with another run or a held lock.
+  assert.deepEqual(await kept(mergeCmd), free);
+  other();
+  for (const cmd of [mergeCmd, checkCmd]) assert.deepEqual(await kept(cmd, long), { ...free, error: 'another run of this repository: a (do stage running)' });
+  noOther();
+  writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }));
+  for (const cmd of [mergeCmd, checkCmd]) assert.match((await kept(cmd, long)).error, /^busy: the start lock is held \(pid 103\)/);
+  rmSync(lock);
+  assert.equal((await codexRun(repo, checkCmd)).json.rules, '.am/demo/rules-check.md');
+  assert.match((await codexRun(makeRepo(t), mergeCmd)).json.error, /no \.am\/demo\/plan\.md/);
 });
 
 /** settle 을 돌리고, .am/demo/ 의 파일 목록과 git status 가 그대로인지 본다. */
@@ -375,34 +483,47 @@ async function settled({ repo, dir, git }) {
   const r = await codexRun(repo, ['settle', 'demo', '--codex']);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out.split('\n').length, 2, 'one line');
-  assert.deepEqual(Object.keys(r.json), ['ok', 'reason', 'files', 'saved']);
+  assert.deepEqual(Object.keys(r.json), ['ok', 'reason', 'files', 'saved', 'notice']);
   assert.deepEqual(seen(), before, 'settle changes no file');
   noStageFiles(dir);
   return r.json;
 }
 
-test('settle --codex: a stage in the worktree leaves the original folder outside .am/ as it was', async (t) => {
+test('settle --codex: during a stage in the worktree the files the task names stay as they were; others are a notice', async (t) => {
   const g = gitRepo(t);
   const { repo, dir, tree } = g;
+  writeFileSync(path.join(dir, '.am', 'demo', 'plan.md'), `${SMALL}Files: a.txt\n`);
   const { worktree } = await tree('open');
   writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
   assert.equal((await codexRun(repo, ['rules', 'do', 'demo', '--codex'])).json.error, null);
   writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
   writeFileSync(path.join(worktree, 'new.txt'), 'n\n');
   writeFileSync(path.join(dir, '.am', 'demo', 'do-result.md'), 'Status: done\n');
-  assert.deepEqual(await settled(g), { ok: true, reason: null, files: [], saved: null });
+  assert.deepEqual(await settled(g), { ok: true, reason: null, files: [], saved: null, notice: null });
   writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
   const changed = await settled(g);
   assert.equal(changed.ok, false);
   assert.deepEqual(changed.files, ['a.txt']);
-  assert.match(changed.reason, /appeared, changed or vanished during the do stage, which works in the worktree only/);
+  assert.match(changed.reason, /appeared, changed or vanished during the do stage, which works in the worktree only: a\.txt$/);
   assert.equal(changed.saved, null);
+  assert.equal(changed.notice, null);
   writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   writeFileSync(path.join(dir, 'user.txt'), 'other\n');
   writeFileSync(path.join(dir, 'c.txt'), 'c\n');
-  assert.deepEqual((await settled(g)).files, ['c.txt', 'user.txt']);
+  const others = await settled(g);
+  assert.deepEqual({ ...others, notice: null }, { ok: true, reason: null, files: [], saved: null, notice: null });
+  assert.match(others.notice, /does not name .* during the do stage, .*: c\.txt, user\.txt$/);
+  // The user's change from before the stage is gone.
   rmSync(path.join(dir, 'user.txt'));
-  assert.ok((await settled(g)).files.includes('user.txt'));
+  const undone = await settled(g);
+  assert.equal(undone.ok, true);
+  assert.match(undone.notice, /may have been reverted: user\.txt$/);
+  // With a file of the task changed too, all of it is the reason and `files` holds every changed path.
+  writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  const both = await settled(g);
+  assert.deepEqual([both.ok, both.files, both.notice], [false, ['a.txt', 'c.txt', 'user.txt'], null]);
+  assert.match(both.reason, /worktree only: a\.txt; .*may have been reverted: user\.txt$/);
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   // The temporary merge of trial open.
   rmSync(path.join(dir, 'c.txt'));
   writeFileSync(path.join(dir, 'user.txt'), 'mine\n');
@@ -414,6 +535,103 @@ test('settle --codex: a stage in the worktree leaves the original folder outside
   assert.equal(held.ok, false);
   assert.match(held.reason, /temporary merge of demo is open in the original folder: run worktree\.mjs untrial demo first/);
   writeFileSync(recFile, rec);
+});
+
+/** An open worktree, a user.txt from before the do stage, the plan naming `named`, and the do rules made over it. */
+async function duringDo(t, named = 'a.txt') {
+  const g = gitRepo(t);
+  await g.tree('open');
+  writeFileSync(path.join(g.dir, '.am', 'demo', 'plan.md'), `${SMALL}Files: ${named}\n`);
+  writeFileSync(path.join(g.dir, 'user.txt'), 'mine\n');
+  assert.equal((await codexRun(g.repo, ['rules', 'do', 'demo', '--codex'])).json.error, null);
+  const put = (name, text = 'x\n') => {
+    mkdirSync(path.dirname(path.join(g.dir, name)), { recursive: true });
+    writeFileSync(path.join(g.dir, name), text);
+  };
+  const commit = (...names) => {
+    g.git(g.dir, 'add', '--', ...names);
+    g.git(g.dir, 'commit', '-q', '-m', 'user');
+  };
+  return { ...g, put, commit };
+}
+
+test('settle --codex: commits during a stage in the worktree count like uncommitted changes', async (t) => {
+  // The user commits the change from before the stage and another file: a notice, and nothing was reverted.
+  const user = await duringDo(t);
+  user.put('b.txt');
+  user.commit('user.txt', 'b.txt');
+  const ok = await settled(user);
+  assert.equal(ok.ok, true);
+  assert.match(ok.notice, /: b\.txt, user\.txt$/);
+  // A file the plan names, committed.
+  user.put('a.txt');
+  user.commit('a.txt');
+  const named = await settled(user);
+  assert.deepEqual([named.ok, named.files], [false, ['a.txt', 'b.txt', 'user.txt']]);
+  assert.match(named.reason, /worktree only: a\.txt$/);
+  // A record without `head` (an earlier version's) looks at uncommitted changes only.
+  const file = path.join(user.dir, '.am', 'demo', 'codex-stage.json');
+  const { head, ...old } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.match(head, /^[0-9a-f]{40}$/);
+  writeFileSync(file, JSON.stringify(old));
+  const headless = await settled(user);
+  assert.equal(headless.ok, true);
+  assert.match(headless.notice, /: user\.txt$/);
+  // HEAD moved off the recorded commit's line.
+  const amended = await duringDo(t);
+  const before = amended.git(amended.dir, 'rev-parse', 'HEAD');
+  amended.git(amended.dir, 'commit', '-q', '--amend', '-m', 'other');
+  const off = await settled(amended);
+  assert.deepEqual([off.ok, off.files, off.notice], [false, [], null]);
+  assert.ok(off.reason.includes(before) && off.reason.includes(amended.git(amended.dir, 'rev-parse', 'HEAD')), off.reason);
+  const reset = await duringDo(t);
+  reset.commit('user.txt');
+  assert.equal((await codexRun(reset.repo, ['rules', 'do', 'demo', '--codex'])).json.error, null);
+  reset.git(reset.dir, 'reset', '-q', '--hard', 'HEAD~1');
+  const back = await settled(reset);
+  assert.deepEqual([back.ok, back.files], [false, ['user.txt']]);
+  assert.match(back.reason, /does not follow it/);
+});
+
+test('settle --codex: how a file is named, and what a missing plan or a gone change means', async (t) => {
+  // Backslashes in the plan, a file only do-result.md names, and both paths of a staged move.
+  const slashes = await duringDo(t, 'src\\deep\\x.txt');
+  slashes.put('src/deep/x.txt');
+  assert.match((await settled(slashes)).reason, /worktree only: src\/deep\/x\.txt$/);
+  const result = await duringDo(t);
+  result.put('b.txt');
+  assert.equal((await settled(result)).ok, true);
+  writeFileSync(path.join(result.dir, '.am', 'demo', 'do-result.md'), 'Status: done\n- b.txt: modified\n');
+  assert.match((await settled(result)).reason, /worktree only: b\.txt$/);
+  const moved = await duringDo(t);
+  moved.git(moved.dir, 'mv', 'a.txt', 'z.txt');
+  assert.match((await settled(moved)).reason, /worktree only: a\.txt$/);
+  // A Korean name as it is, and at most 20 names.
+  const many = await duringDo(t);
+  many.put('메모.txt');
+  assert.match((await settled(many)).notice, /: 메모\.txt$/);
+  for (let i = 10; i < 32; i++) many.put(`m${i}.txt`);
+  assert.match((await settled(many)).notice, /m29\.txt and 3 more$/);
+  // No plan to judge by: any change stops; none does not.
+  const bare = await duringDo(t);
+  rmSync(path.join(bare.dir, '.am', 'demo', 'plan.md'));
+  assert.equal((await settled(bare)).ok, true);
+  bare.put('b.txt');
+  const unknown = await settled(bare);
+  assert.deepEqual([unknown.ok, unknown.files], [false, ['b.txt']]);
+  assert.match(unknown.reason, /plan\.md cannot be read or is empty/);
+  // A change that is no longer listed but has the same content (newly ignored) was not reverted; a restored file was.
+  const ignored = await duringDo(t);
+  ignored.put('.git/info/exclude', `${read(ignored.dir, '.git/info/exclude')}/user.txt\n`);
+  const same = await settled(ignored);
+  assert.equal(same.ok, true);
+  assert.match(same.notice, /: user\.txt$/);
+  assert.doesNotMatch(same.notice, /reverted/);
+  const restored = await duringDo(t);
+  restored.put('b.txt', 'mine\n');
+  assert.equal((await codexRun(restored.repo, ['rules', 'do', 'demo', '--codex'])).json.error, null);
+  restored.git(restored.dir, 'checkout', '--', 'b.txt');
+  assert.match((await settled(restored)).notice, /may have been reverted: b\.txt$/);
 });
 
 test('settle --codex: the merge open before a check or commit stage must stay open, or be concluded by the commit stage', async (t) => {
@@ -430,7 +648,7 @@ test('settle --codex: the merge open before a check or commit stage must stay op
     return { ...g, rec, branch: 'demo' };
   };
   const check = await mergedRepo('check');
-  assert.deepEqual(await settled(check), { ok: true, reason: null, files: [], saved: null });
+  assert.deepEqual(await settled(check), { ok: true, reason: null, files: [], saved: null, notice: null });
   // The check stage may not conclude the merge.
   check.git(check.dir, 'commit', '-q', '--no-edit');
   const gone = await settled(check);
@@ -440,7 +658,7 @@ test('settle --codex: the merge open before a check or commit stage must stay op
   // The commit stage concludes it.
   const done = await mergedRepo('commit');
   done.git(done.dir, 'commit', '-q', '--no-edit');
-  assert.deepEqual(await settled(done), { ok: true, reason: null, files: [], saved: null });
+  assert.deepEqual(await settled(done), { ok: true, reason: null, files: [], saved: null, notice: null });
   // An aborted merge: the file it brought is named.
   const aborted = await mergedRepo('commit');
   aborted.git(aborted.dir, 'merge', '--abort');
@@ -462,7 +680,7 @@ test('settle --codex: no usable record; bad arguments print the usage', async (t
   const g = gitRepo(t);
   const { repo, dir } = g;
   const none = await settled(g);
-  assert.deepEqual(none, { ok: false, reason: 'no usable .am/demo/codex-stage.json: run agent-stage.mjs rules for the stage first', files: [], saved: null });
+  assert.deepEqual(none, { ok: false, reason: 'no usable .am/demo/codex-stage.json: run agent-stage.mjs rules for the stage first', files: [], saved: null, notice: null });
   for (const text of [JSON.stringify({ stage: 'do', task: 'other', snapshot: {} }), '[]', 'broken']) {
     writeFileSync(path.join(dir, '.am', 'demo', 'codex-stage.json'), text);
     assert.match((await settled(g)).reason, /^no usable/, text);
