@@ -217,6 +217,13 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   for (const s of ['`fork_turns: "none"`', '`fork_context: false`', 'set no model and no effort', 'only one agent at a time', 'does not mean the agent ended: wait again', 'Never start an agent before you have seen that the one before it ended', '`flow/relay-codex-agents.md`']) assert.ok(driver.includes(s), s);
   // 확인은 파일과 git 으로 한다.
   for (const s of ['still the HEAD noted at its start', '`git rev-parse HEAD`', '`git rev-list <the HEAD noted at its start>..HEAD`', '`git rev-list --count "@{u}..HEAD"`', 'they win; when they do not show that the stage is finished, stop']) assert.ok(driver.includes(s), s);
+  // 저장소 확인은 첫 단계 전에 카드로 묻고, 첫 커밋이 없다고 바로 멈추지 않는다.
+  for (const s of ['Follow `## Before the first stage` of `relay-worktree.md` once', 'before its `request.md` is written', 'the card of `## Before the first stage`']) assert.ok(driver.includes(s), s);
+  assert.ok(!driver.includes('needs a first commit'), 'no stop for a missing first commit');
+  // 마지막 줄이 없으면 새로 쓴 보고 파일만 믿고, 한 번만 다시 돌린다.
+  for (const s of ['the modification time of the stage\'s report `.am/<task>/reply-<stage>.md`', 'When the stage\'s report was written after the start', 'start the same stage once more with a new agent', 'only when its `settle` printed `ok` true', 'or the line is missing again: `## Stops`', 'there `settle` checks HEAD, not you']) assert.ok(driver.includes(s), s);
+  // 다른 실행은 기다리고, 상관없는 변경은 알리기만 한다.
+  for (const s of ['Before every `<worktree> merge`, also when it runs again', '`wait` from any `rules` command', 'run the same command again, as often as needed', 'never start a second one', '`{ok, reason, files, saved, notice}`', 'tell the user in one line and go on']) assert.ok(driver.includes(s), s);
   // 새 흐름은 relay-base.txt 를 쓰지 않고, 옛 Codex 작업의 표시로 커밋 단계만 읽는다.
   assert.ok(!driver.includes('write that HEAD to `.am/<task>/relay-base.txt`') && driver.includes('Never write `relay-base.txt`'), 'relay-base.txt is never written');
   assert.ok(agents.includes('only when `.am/<task>/relay-base.txt` exists') && agents.split('\n- `commit`: ')[1].split('\n')[0].includes('relay-base.txt'), 'only the commit stage reads it');
@@ -243,10 +250,10 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   const usageOf = (file) => /const USAGE = ([`'])([\s\S]*?)\1;/.exec(readFileSync(path.join(AUTO, 'scripts', file), 'utf8'))[2];
   for (const t of [driver, agents]) {
     const commands = [...t.matchAll(/node "<root>\/scripts\/([a-z-]+\.mjs)" ([a-z]+)([^`]*)/g)];
-    assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), t === driver ? ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>', 'agent-stage.mjs rules <stage> <task> --codex', 'agent-stage.mjs rules commit <slug> --push --codex', 'agent-stage.mjs settle <task> --codex'] : []);
+    assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), t === driver ? ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>', 'agent-stage.mjs rules <stage> <task> --codex', 'agent-stage.mjs rules commit <slug> --push --codex', 'agent-stage.mjs rules merge <task> --codex', 'agent-stage.mjs settle <task> --codex'] : []);
   }
   for (const want of ['node stage.mjs core [--codex]']) assert.ok(usageOf('stage.mjs').includes(want), want);
-  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>', 'node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex', 'node agent-stage.mjs settle <task> --codex']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
+  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>', 'node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex', 'node agent-stage.mjs rules merge <task> --codex', 'node agent-stage.mjs settle <task> --codex']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
   // `<worktree> <command>` 는 worktree.mjs 의 명령이다.
   assert.ok(driver.includes('`<worktree>` is `node "<root>/scripts/worktree.mjs"`'), 'the worktree command');
   const tree = usageOf('worktree.mjs');
@@ -661,7 +668,11 @@ test('a receiving session claims the dispatch, runs one part with stage agents a
 // am-auto:relay and the session it launches read it.
 test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in Codex, through relay-codex.md, and am-auto:agent does not', async () => {
   const text = flowFile('relay-worktree.md');
-  for (const h of ['Worktree stages', 'Driver steps', 'Stops with a worktree']) assert.ok(text.includes(`\n## ${h}\n`), h);
+  for (const h of ['Before the first stage', 'Worktree stages', 'Driver steps', 'Stops with a worktree']) assert.ok(text.includes(`\n## ${h}\n`), h);
+  // 저장소나 첫 커밋이 없으면 첫 단계 전에 묻고, 승인된 목록만 첫 커밋에 넣는다.
+  const first = text.split('\n## Before the first stage\n')[1].split('\n## ')[0];
+  for (const s of ['a launched session never does', 'before `request.md` is written', 'before `decide`', '`git rev-parse HEAD`', '`git rev-parse --show-toplevel`', '`git rev-list --all -n 1`', 'never offer `git init`', 'Create no file before the approval, `.am/` included', '`git --literal-pathspecs add --pathspec-from-file=.am/<slug>/first-commit.txt` only, never with `git add -A`', '`git commit --allow-empty`', 'Never skip a hook (`--no-verify`)', 'Never write an allow list', 'in `.am/<slug>/request.md`, after the user\'s words', '`Repository created before the plan`', 'go on here from the step that failed', 'the same request run again continues, not the slug']) assert.ok(first.includes(s), `before the first stage: ${s}`);
+  assert.ok(withoutCommon(read('relay')).includes('Do its `## Before the first stage` before the first stage (on resume, before `decide`).'), 'the relay skill points at it');
   const script = readFileSync(path.join(AUTO, 'scripts', 'worktree.mjs'), 'utf8');
   const usage = script.split('const USAGE = `')[1].split('`;')[0];
   const commands = [...usage.matchAll(/worktree\.mjs ([a-z]+) /g)].map((m) => m[1]);
