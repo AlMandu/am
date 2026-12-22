@@ -16,21 +16,29 @@
 //     `inWorktree: true` for the stage hook; `parts` (the parent's end check and commit over its parts) goes to the rules.
 //   rules <do|check|commit> <task> [--fix] [--push] --codex
 //     For Codex's relay driver, which runs a worktree stage as its own subagent with no stage record or hook. Under the
-//     start lock it refuses while a live claim holds the task, a stage of the task is live in its progress.jsonl, or
-//     otherRuns finds another run (stale records not trusted); then stageWorktree of worktree.mjs decides the stage
-//     (its error refuses) and originalState of worktree.mjs reads the original folder. It writes
-//     .am/<task>/codex-stage.json {stage, task, fix, push, worktree, merge, inWorktree, parts, mergeHead, saved, snapshot,
-//     t} (rewritten by every successful run; part 2's settle compares the folder with it: mergeHead the open merge's
-//     MERGE_HEAD or null, saved a commit on no branch of the folder while that merge is open, snapshot {path: "<status>
-//     <sha256>"} of its uncommitted changes) and .am/<task>/rules-<stage>.md (worktreeRule with `codex`). Prints one JSON
-//     line {rules, note, error}. It never writes stage.json, progress.jsonl or a skill file, and needs no CLAUDE_PID.
+//     start lock it refuses at once while a live claim holds the task or a stage of the task is live in its
+//     progress.jsonl. While the lock is held or otherRuns finds another run it waits as start does, up to WAIT_MS and
+//     without the lock while it sleeps, then prints `wait`; but while a merge of this task is open in the original folder
+//     (ownMergeOpen of worktree.mjs) it does not wait, since the other run's commit could conclude that merge: the lock is
+//     tried for LOCK_WAIT_MS and another run is an error. Then stageWorktree of worktree.mjs decides the stage (its error
+//     refuses) and originalState of worktree.mjs reads the original folder. It writes .am/<task>/codex-stage.json {stage,
+//     task, fix, push, worktree, merge, inWorktree, parts, head, mergeHead, saved, snapshot, t} (rewritten by every
+//     successful run; settle compares the folder with it: head its HEAD commit, mergeHead the open merge's MERGE_HEAD or
+//     null, saved a commit on no branch of the folder while that merge is open, snapshot {path: "<status> <sha256>"} of
+//     its uncommitted changes) and .am/<task>/rules-<stage>.md (worktreeRule with `codex`). Prints one JSON line {rules,
+//     wait, note, error}; after a wait or an error neither file is written. It never writes stage.json, progress.jsonl or
+//     a skill file, and needs no CLAUDE_PID.
+//   rules merge <task> --codex
+//     Before Codex's relay driver opens a merge: only the refusals and the wait of `rules`, writing nothing. All four keys
+//     are null when no other run is in the way, also while the merge is open already.
 //   settle <task> --codex
 //     For Codex's relay driver after that stage: settleState of worktree.mjs compares the original folder with
-//     codex-stage.json. Not ok when a temporary merge (trial) is open, when a stage in the worktree (`inWorktree`) left
-//     files outside .am/ that appeared, changed or vanished, or when the recorded open merge is gone or replaced (a commit
-//     stage may conclude it: HEAD's second parent is the recorded MERGE_HEAD). Prints one JSON line {ok, reason, files,
-//     saved} (saved: the record's saving commit when not ok); a missing record or a git failure is ok false with the
-//     reason. It takes no lock, writes no file and needs no CLAUDE_PID.
+//     codex-stage.json. Not ok when a temporary merge (trial) is open, when during a stage in the worktree (`inWorktree`)
+//     files outside .am/ that the task's plan.md or do-result.md names appeared, changed, vanished or were committed, or
+//     HEAD no longer follows the recorded one, or when the recorded open merge is gone or replaced (a commit stage may
+//     conclude it: HEAD's second parent is the recorded MERGE_HEAD). Files the task does not name are ok, with a `notice`.
+//     Prints one JSON line {ok, reason, files, saved, notice} (saved: the record's saving commit when not ok); a missing
+//     record or a git failure is ok false with the reason. It takes no lock, writes no file and needs no CLAUDE_PID.
 //   end <slug> <runId> <status>
 //     Under the start lock, ends the stage stage.json names when the runId matches and it is still open: an `end`
 //     event and stage.json's status and ended. A status the stage cannot give becomes `failed`. Prints {ended, status, reason}.
@@ -87,6 +95,7 @@ import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
        node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex
+       node agent-stage.mjs rules merge <task> --codex
        node agent-stage.mjs settle <task> --codex
        node agent-stage.mjs end <slug> <runId> <status>
        node agent-stage.mjs dispatch <part> [--push]
@@ -402,15 +411,75 @@ export function staleSessionNote(ownRoot, env, plugins, platform = process.platf
 /** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts}) from what stageWorktree returned. */
 const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true });
 
-/** The arguments of `rules`, or null: --codex is required, each flag once. */
+/** The arguments of `rules`, or null: --codex is required, each flag once; `merge` takes no other flag. */
 export function rulesArgs(argv) {
   const [stage, task, ...flags] = argv;
-  if (!['do', 'check', 'commit'].includes(stage) || !SLUG.test(task || '')) return null;
+  if (!['do', 'check', 'commit', 'merge'].includes(stage) || !SLUG.test(task || '')) return null;
   if (flags.some((f) => !['--fix', '--push', '--codex'].includes(f)) || new Set(flags).size !== flags.length || !flags.includes('--codex')) return null;
+  if (stage === 'merge' && flags.length !== 1) return null;
   return { stage, task, fix: flags.includes('--fix'), push: flags.includes('--push') };
 }
 
-/** `rules`: the Codex rules file of a worktree stage and the original folder's state before it, with no stage record. */
+/**
+ * Runs fn(worktree.mjs) under the start lock once no other run of this working tree goes on, for `rules`: fn's result, or
+ * {wait} after waitMs, or {error} at once for what waiting does not end. While a merge of this task is open in the original
+ * folder nothing is waited for but the lock (lockWaitMs): another run's commit could conclude that merge.
+ */
+async function whenFree(o, task, fn) {
+  const { cwd, env, now, alive } = o;
+  const dir = path.join(cwd, '.am', task);
+  // worktree.mjs 가 이 파일을 가져다 쓰므로 쓸 때만 읽는다.
+  const wt = await import('./worktree.mjs');
+  const who = wt.taskOwner(cwd, task);
+  // 잠금 안에서 부른다. {other}: 다른 실행이 있어 fn 을 부르지 않았다.
+  const attempt = async (trust) => {
+    const claim = liveClaim(dir, { now, alive, staleMs: o.agentStaleMs });
+    if (claim) return { error: claimedText(task, claim) };
+    const own = taskState(readFrom(path.join(dir, 'progress.jsonl'), 0).events, { now, alive, graceMs: o.graceMs });
+    if (own.live) return { error: `the ${own.stage || 'open'} stage of this task (pid ${own.pid}) has not ended` };
+    if (who.error) return { error: who.error };
+    const other = otherRuns(cwd, task, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: trust, owner: who.owner });
+    return other.runs.length ? { other: other.text } : fn(wt);
+  };
+  let open;
+  try {
+    open = !who.error && (await wt.ownMergeOpen(cwd, who.owner, { env }));
+  } catch (err) {
+    return { error: `the original folder's state cannot be read: ${err?.message || err}` };
+  }
+  if (open) {
+    const got = await withLock(o, () => attempt(false));
+    if (got.busy) return { error: got.busy };
+    return got.value.other ? { error: `another run of this repository: ${got.value.other}` } : got.value;
+  }
+  // start 와 같은 기다리기: 볼 때마다 잠금을 잡고, 자기 전에 놓는다.
+  const lockFile = path.join(cwd, '.am', '.admission.lock');
+  const waitBegan = Date.now();
+  let settleUntil = Date.now() + o.settleMs;
+  let looked = Date.now();
+  for (;;) {
+    if (Date.now() - looked > o.pollMs * 2 + o.settleMs) settleUntil = Date.now() + o.settleMs;
+    looked = Date.now();
+    const lock = takeLock(lockFile, { now, alive });
+    if (!lock) return { error: 'busy: the start lock cannot be made; nothing was written' };
+    let blocked;
+    if (lock.busy !== undefined) blocked = `another stage of this repository is starting (pid ${lock.busy ?? '?'})`;
+    else {
+      try {
+        const got = await attempt(Date.now() < settleUntil);
+        if (!got.other) return got;
+        blocked = got.other;
+      } finally {
+        lock.release();
+      }
+    }
+    const left = o.waitMs - (Date.now() - waitBegan);
+    if (left <= 0) return { wait: `waiting for another run of this repository: ${blocked}` };
+    await sleep(Math.min(o.pollMs * (1 + Math.random() * 0.5), left));
+  }
+}
+
+/** `rules`: the Codex rules file of a worktree stage and the original folder's state before it, with no stage record; `merge`: only the wait. */
 async function rules(argv, o) {
   const args = rulesArgs(argv);
   if (!args) {
@@ -418,29 +487,21 @@ async function rules(argv, o) {
     return 1;
   }
   const { stage, task, fix, push } = args;
-  const { cwd, env, now, alive, ownRoot } = o;
-  const line = (fields) => result(o.out, { rules: fields.rules ?? null, note: fields.note ?? null, error: fields.error ?? null });
+  const { cwd, env, now, ownRoot } = o;
+  const line = (fields) => result(o.out, { rules: fields.rules ?? null, wait: fields.wait ?? null, note: fields.note ?? null, error: fields.error ?? null });
   const dir = path.join(cwd, '.am', task);
   if (!existsSync(path.join(dir, 'plan.md'))) return line({ error: `no .am/${task}/plan.md: run the plan stage first` });
+  if (stage === 'merge') return line(await whenFree(o, task, () => ({})));
   try {
     ensureIgnored(cwd);
   } catch {
     // As in start: a missing .gitignore never stops the stage.
   }
-  const got = await withLock(o, async () => {
-    const claim = liveClaim(dir, { now, alive, staleMs: o.agentStaleMs });
-    if (claim) return { error: claimedText(task, claim) };
-    const own = taskState(readFrom(path.join(dir, 'progress.jsonl'), 0).events, { now, alive, graceMs: o.graceMs });
-    if (own.live) return { error: `the ${own.stage || 'open'} stage of this task (pid ${own.pid}) has not ended` };
-    // worktree.mjs 가 이 파일을 가져다 쓰므로 쓸 때만 읽는다. 시험은 o.stageWorktree·o.originalState 로 가짜를 넘긴다.
-    const wt = await import('./worktree.mjs');
-    const who = wt.taskOwner(cwd, task);
-    if (who.error) return { error: who.error };
-    const other = otherRuns(cwd, task, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: false, owner: who.owner });
-    if (other.runs.length) return { error: `another run of this repository: ${other.text}` };
+  return line(await whenFree(o, task, async (wt) => {
     let tree;
     let state;
     try {
+      // 시험은 o.stageWorktree·o.originalState 로 가짜를 넘긴다.
       tree = await (o.stageWorktree ?? wt.stageWorktree)(cwd, task, { stage, fix, push, env });
       if (tree.error) return { error: tree.error };
       state = await (o.originalState ?? wt.originalState)(cwd, { stage, task, env });
@@ -448,7 +509,7 @@ async function rules(argv, o) {
       return { error: `the original folder's state cannot be read: ${err?.message || err}`, note: tree?.note };
     }
     const record = path.join(dir, 'codex-stage.json');
-    const recErr = writeAtomic(record, `${JSON.stringify({ stage, task, fix, push, worktree: tree.worktree ?? null, merge: tree.merge === true, inWorktree: tree.inWorktree === true, parts: tree.parts === true, mergeHead: state.mergeHead ?? null, saved: state.saved ?? null, snapshot: state.snapshot ?? {}, t: now() })}\n`);
+    const recErr = writeAtomic(record, `${JSON.stringify({ stage, task, fix, push, worktree: tree.worktree ?? null, merge: tree.merge === true, inWorktree: tree.inWorktree === true, parts: tree.parts === true, head: state.head ?? null, mergeHead: state.mergeHead ?? null, saved: state.saved ?? null, snapshot: state.snapshot ?? {}, t: now() })}\n`);
     if (recErr) return { error: `could not write .am/${task}/codex-stage.json: ${recErr}`, note: tree.note };
     const rel = `.am/${task}/rules-${stage}.md`;
     let ruleErr;
@@ -462,8 +523,7 @@ async function rules(argv, o) {
       return { error: `could not write ${rel}: ${ruleErr}`, note: tree.note };
     }
     return { rules: rel, note: tree.note };
-  });
-  return line(got.busy ? { error: got.busy } : got.value);
+  }));
 }
 
 /** The arguments of `settle`, or null: exactly <task> --codex. */
@@ -473,7 +533,7 @@ export function settleArgs(argv) {
   return { task };
 }
 
-/** `settle`: after a Codex stage, whether the original folder is still as `rules` recorded it. Reads only, takes no lock. */
+/** `settle`: after a Codex stage, whether the original folder is still as `rules` recorded it, but for files not the task's. Reads only, takes no lock. */
 async function settle(argv, o) {
   const args = settleArgs(argv);
   if (!args) {
@@ -481,7 +541,7 @@ async function settle(argv, o) {
     return 1;
   }
   const { task } = args;
-  const line = (fields) => result(o.out, { ok: fields.ok === true, reason: fields.reason ?? null, files: fields.files ?? [], saved: fields.saved ?? null });
+  const line = (fields) => result(o.out, { ok: fields.ok === true, reason: fields.reason ?? null, files: fields.files ?? [], saved: fields.saved ?? null, notice: fields.notice ?? null });
   const record = readJson(path.join(o.cwd, '.am', task, 'codex-stage.json'));
   if (!record || typeof record !== 'object' || Array.isArray(record) || record.task !== task) return line({ ok: false, reason: `no usable .am/${task}/codex-stage.json: run agent-stage.mjs rules for the stage first` });
   let got;
@@ -491,7 +551,7 @@ async function settle(argv, o) {
   } catch (err) {
     return line({ ok: false, reason: `the original folder's state cannot be read: ${err?.message || err}`, saved: record.saved ?? null });
   }
-  return line(got.ok ? { ok: true } : { ok: false, reason: got.reason, files: got.files, saved: record.saved ?? null });
+  return line(got.ok ? { ok: true, notice: got.notice } : { ok: false, reason: got.reason, files: got.files, saved: record.saved ?? null });
 }
 
 async function start(argv, o) {

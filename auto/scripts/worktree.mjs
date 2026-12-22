@@ -30,8 +30,9 @@
 //                   record, then compares the original folder's changes with those before the merge: reverted, and files
 //                   that appeared or changed outside the merge are named in `files` and `notice`, never removed. While a
 //                   temporary merge is open, open, merge, commit, sync, close and stageWorktree refuse.
-// The export originalState gives agent-stage.mjs rules (Codex) the original folder's MERGE_HEAD, changes and saving commit;
-// settleState gives agent-stage.mjs settle whether the folder is still as that record left it.
+// The export originalState gives agent-stage.mjs rules (Codex) the original folder's HEAD, MERGE_HEAD, changes and saving
+// commit; settleState gives agent-stage.mjs settle whether what changed there since that record concerns the task; and
+// ownMergeOpen tells rules whether a merge of this task is open there, so that it does not wait for another run.
 // Each prints one JSON line {state, mode, worktree, branch, commit, files, notice, error}; state is decided, open, merged,
 // nothing, original, committed, synced, closed, left, trial, reverted, or stopped with `error`. A command run again goes on
 // from the record. Nothing here resolves a conflict, aborts a merge in the original folder other than its own temporary
@@ -133,17 +134,19 @@ class Stop extends Error {
   }
 }
 
+/** The sha256 of a file's content, or - when it is no file. */
+function fileHash(file) {
+  try {
+    return createHash('sha256').update(readFileSync(file)).digest('hex');
+  } catch {
+    return '-';
+  }
+}
+
 /** {path: "<status> <sha256 of the file, or - when it is no file>"} for each uncommitted change of a folder. */
 function snapshot(dir, changes) {
-  const hash = (file) => {
-    try {
-      return createHash('sha256').update(readFileSync(file)).digest('hex');
-    } catch {
-      return '-';
-    }
-  };
   const status = (c) => (c.untracked ? '??' : `${c.staged ? 'S' : '.'}${c.unstaged ? (c.deleted ? 'D' : 'M') : '.'}`);
-  return Object.fromEntries(changes.map((c) => [c.path, `${status(c)} ${hash(path.join(dir, c.path))}`]));
+  return Object.fromEntries(changes.map((c) => [c.path, `${status(c)} ${fileHash(path.join(dir, c.path))}`]));
 }
 
 /** The text of a file, '' when it cannot be read. */
@@ -191,9 +194,9 @@ function gitTools({ env, gitMs }) {
     const r = await git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     return r.code === 0 ? r.stdout.trim() : null;
   };
-  /** [{staged, unstaged, untracked, unmerged, deleted, path}] of `git status`; a rename counts as its new path. */
-  const changes = async (dir) => {
-    const r = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  /** [{staged, unstaged, untracked, unmerged, deleted, path}] of `git status`; a rename counts as its new path, or as both paths without `renames`. */
+  const changes = async (dir, { renames = true } = {}) => {
+    const r = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...(renames ? [] : ['--no-renames'])]);
     if (r.code !== 0) throw new Stop(`git status failed in ${slash(dir)}: ${said(r)}`);
     const items = r.stdout.split('\0');
     const found = [];
@@ -811,16 +814,38 @@ async function mergedStage(cwd, task, t, rec, { stage, env, gitMs }) {
 }
 
 /**
- * The original folder's state before a Codex stage (agent-stage.mjs rules): {mergeHead, snapshot, saved}. `mergeHead` is the
- * open merge's MERGE_HEAD or null; `snapshot` is {path: "<status> <sha256>"} of its uncommitted changes; `saved` is, only
- * while a merge is open, a commit object on no branch of HEAD plus every change of the folder (a temporary index; HEAD when
- * nothing differs), else null. A git failure throws.
+ * Whether a merge of this owner is open in the original folder: its record holds a temporary merge (`trial`), or MERGE_HEAD
+ * is the branch commit of one of its tasks. Another run's commit would conclude such a merge. A git failure throws.
+ */
+export async function ownMergeOpen(cwd, owner, { env = process.env, gitMs = GIT_MS } = {}) {
+  const rec = readWorktree(path.join(cwd, '.am', owner));
+  if (!rec) return false;
+  if (rec.trial) return true;
+  const g = gitTools({ env, gitMs });
+  const r = await g.git(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD^{commit}']);
+  // --quiet 의 1 은 열린 머지가 없다는 뜻이고, 그 밖의 코드는 git 실패다.
+  if (r.code === 1) return false;
+  if (r.code !== 0) throw new Stop(`git rev-parse failed: ${g.said(r)}`);
+  return Object.values(rec.tasks ?? {}).some((t) => t?.branchCommit === r.stdout.trim());
+}
+
+/**
+ * The original folder's state before a Codex stage (agent-stage.mjs rules): {head, mergeHead, snapshot, saved}. `head` is the
+ * HEAD commit (null without one), read before the snapshot; `mergeHead` is the open merge's MERGE_HEAD or null; `snapshot` is
+ * {path: "<status> <sha256>"} of its uncommitted changes (a rename is both paths); `saved` is, only while a merge is
+ * open, a commit object on no branch of HEAD plus every change of the folder (a temporary index; HEAD when nothing
+ * differs), else null. A git failure throws.
  */
 export async function originalState(cwd, { stage, task, env = process.env, gitMs = GIT_MS }) {
   const g = gitTools({ env, gitMs });
+  // HEAD 를 먼저 읽는다: 두 읽기 사이의 사용자 커밋이 settleState 에서 커밋된 경로로 잡히게.
+  // 커밋이 없을 때(1)만 null 이다: git 실패를 null 로 적으면 settleState 가 커밋 비교를 조용히 건너뛴다.
+  const at = await g.git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  if (at.code !== 0 && at.code !== 1) throw new Stop(`git rev-parse failed: ${g.said(at)}`);
+  const start = at.code === 0 ? at.stdout.trim() : null;
   const mergeHead = await g.commitOf(cwd, 'MERGE_HEAD');
-  const snap = snapshot(cwd, await g.changes(cwd));
-  if (!mergeHead) return { mergeHead: null, snapshot: snap, saved: null };
+  const snap = snapshot(cwd, await g.changes(cwd, { renames: false }));
+  if (!mergeHead) return { head: start, mergeHead: null, snapshot: snap, saved: null };
   // 열린 머지의 작업을 실제 인덱스에 손대지 않고 보관 커밋으로 남긴다(trialCommit 과 같은 임시 인덱스 방식).
   const index = path.resolve(cwd, await g.must(cwd, ['rev-parse', '--git-path', 'am-stage-index'], 'git rev-parse failed'));
   const extra = { GIT_INDEX_FILE: index };
@@ -829,20 +854,56 @@ export async function originalState(cwd, { stage, task, env = process.env, gitMs
     await g.must(cwd, ['add', '-A'], 'git add failed in the original folder', extra);
     const tree = await g.must(cwd, ['write-tree'], 'git write-tree failed in the original folder', extra);
     const head = await g.must(cwd, ['rev-parse', 'HEAD'], 'git rev-parse failed');
-    if (tree === (await g.must(cwd, ['rev-parse', 'HEAD^{tree}'], 'git rev-parse failed'))) return { mergeHead, snapshot: snap, saved: head };
+    if (tree === (await g.must(cwd, ['rev-parse', 'HEAD^{tree}'], 'git rev-parse failed'))) return { head: start, mergeHead, snapshot: snap, saved: head };
     const saved = await g.must(cwd, ['commit-tree', tree, '-p', head, '-m', `am-auto: the original folder before the ${stage} stage of ${task}`], 'the saving commit could not be made in the original folder');
-    return { mergeHead, snapshot: snap, saved };
+    return { head: start, mergeHead, snapshot: snap, saved };
   } finally {
     rmSync(index, { force: true });
     rmSync(`${index}.lock`, { force: true });
   }
 }
 
+/** Paths for one line of text: the first 20, then how many more. */
+const someOf = (files) => `${files.slice(0, 20).join(', ')}${files.length > 20 ? ` and ${files.length - 20} more` : ''}`;
+
+/**
+ * What changed outside .am/ in the original folder during a stage that works in the worktree only: {files, reasons, notice, lost}.
+ * `files` are the paths that differ from the snapshot plus those committed since the recorded HEAD (a record without
+ * `head` skips that). A path the task's plan.md or do-result.md names (every path when plan.md cannot be read or is empty)
+ * is a reason, and so is a HEAD that does not follow the recorded one; other paths are only the `notice`. `lost` tells of
+ * recorded changes that are gone, not committed and of other content, as the user's work may have been reverted.
+ */
+async function strayChanges(g, cwd, task, record, { was, differ, gone }) {
+  const reasons = [];
+  let committed = [];
+  if (record.head) {
+    const head = await g.commitOf(cwd, 'HEAD');
+    if (!head || !(await g.ancestor(cwd, record.head, head))) reasons.push(`HEAD of the original folder was ${record.head} before the ${record.stage} stage and is ${head ?? 'no commit'} now, which does not follow it (a reset, an amended commit or another branch)`);
+    if (head) committed = (await g.must(cwd, ['diff', '--name-only', '--no-renames', '-z', record.head, head], 'git diff failed')).split('\0').filter((f) => f && !f.startsWith('.am/'));
+  }
+  const files = [...new Set([...differ, ...committed])].sort();
+  const during = `appeared, changed or vanished during the ${record.stage} stage, which works in the worktree only`;
+  const own = (name) => readText(path.join(cwd, '.am', task, name));
+  const plan = own('plan.md');
+  if (files.length && !plan.trim()) reasons.push(`files of the original folder outside .am/ ${during}, and .am/${task}/plan.md cannot be read or is empty, so whether they are this task's is unknown`);
+  else {
+    const text = `${plan}\n${own('do-result.md')}`.replaceAll('\\', '/');
+    const named = files.filter((f) => namesPath(text, f));
+    if (named.length) reasons.push(`files of the original folder outside .am/ that this task's plan.md or do-result.md names ${during}: ${named.join(', ')}`);
+  }
+  // 내용이 그대로면 (새로 무시된 파일 등) 되돌려진 것이 아니다.
+  const undone = gone.filter((f) => !committed.includes(f) && fileHash(path.join(cwd, f)) !== was[f].split(' ').pop());
+  const lost = undone.length ? `uncommitted changes from before the stage are gone without a commit, so the user's work may have been reverted: ${someOf(undone)}` : null;
+  return { files, reasons, notice: files.length ? `files of the original folder outside .am/ that this task does not name ${during}: ${someOf(files)}` : null, lost };
+}
+
 /**
  * After a Codex stage (agent-stage.mjs settle): whether the original folder is still as the record of agent-stage.mjs rules
- * (codex-stage.json) left it, {ok, reason, files}. A stage in the worktree must not change files outside .am/; an open merge
- * must still be open, or concluded by the commit stage (HEAD's parents exactly two, the second the recorded MERGE_HEAD).
- * `files` names the paths outside .am/ whose status or content differs from the record. Reads only; a git failure throws.
+ * (codex-stage.json) left it, {ok, reason, files, notice}. A stage in the worktree must not change files of this task outside
+ * .am/ (strayChanges; other files are a `notice`); an open merge must still be open, or concluded by the commit stage
+ * (HEAD's parents exactly two, the second the recorded MERGE_HEAD). When not ok, `files` names the paths outside .am/ whose
+ * status or content differs from the record, for a stage in the worktree also those committed since, and `notice` is null.
+ * Reads only; a git failure throws.
  */
 export async function settleState(cwd, task, record, { env = process.env, gitMs = GIT_MS } = {}) {
   const g = gitTools({ env, gitMs });
@@ -852,10 +913,17 @@ export async function settleState(cwd, task, record, { env = process.env, gitMs 
   if (held) reasons.push(`the temporary merge of ${held.task} is open in the original folder: run worktree.mjs untrial ${held.task} first, then settle again`);
   // .am/ 는 단계가 쓰는 곳이라 비교에서 뺀다.
   const outside = (snap) => Object.fromEntries(Object.entries(snap ?? {}).filter(([f]) => !f.startsWith('.am/')));
-  const now = outside(snapshot(cwd, await g.changes(cwd)));
+  // 변경 목록을 HEAD 보다 먼저 읽는다: 두 읽기 사이의 사용자 커밋을 "사라짐" 으로 보지 않게.
+  const now = outside(snapshot(cwd, await g.changes(cwd, { renames: false })));
   const was = outside(record.snapshot);
-  const files = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => now[f] !== was[f]).sort();
-  if (record.inWorktree === true && files.length) reasons.push(`files of the original folder outside .am/ appeared, changed or vanished during the ${record.stage} stage, which works in the worktree only`);
+  let files = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => now[f] !== was[f]).sort();
+  let notice = null;
+  let undone = null;
+  if (record.inWorktree === true) {
+    const stray = await strayChanges(g, cwd, task, record, { was, differ: files, gone: Object.keys(was).filter((f) => !(f in now)) });
+    ({ files, notice, lost: undone } = stray);
+    reasons.push(...stray.reasons);
+  }
   if (record.mergeHead) {
     const open = await g.commitOf(cwd, 'MERGE_HEAD');
     let lost = null;
@@ -866,7 +934,8 @@ export async function settleState(cwd, task, record, { env = process.env, gitMs 
     } else if (open !== record.mergeHead) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage was replaced by ${short(open)}`;
     if (lost) reasons.push(record.saved ? `${lost}; the commit ${record.saved} holds the original folder from before the stage` : lost);
   }
-  return { ok: !reasons.length, reason: reasons.length ? reasons.join('; ') : null, files: reasons.length ? files : [] };
+  const text = (parts) => [...parts, undone].filter(Boolean).join('; ') || null;
+  return reasons.length ? { ok: false, reason: text(reasons), files, notice: null } : { ok: true, reason: null, files: [], notice: text([notice]) };
 }
 
 /** Runs one command. Returns the exit code. */
