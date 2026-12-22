@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { decide, findRecord, recordRoot, CLAIM_FILE } from '../auto/hooks/stage-guard.mjs';
+import { MESSAGE_FORM } from '../auto/scripts/stage.mjs';
 
 const PID = 4242;
 const NOW = 1_800_000_000_000;
@@ -390,6 +391,30 @@ test('relay check and do --fix with inWorktree: the worktree rules of the do sta
   const commit = relaySetup('commit', { inWorktree: true, merge: true });
   assert.equal(commit.bash('git add a.txt'), 'allow');
   commit.done();
+});
+
+test('a commit message file is checked when it is written: a subject of at most 150 characters, then an empty line', () => {
+  for (const [name, s, file] of [
+    ['commit', setup('commit'), 'commit-message.txt'],
+    ['do in the worktree', relaySetup('do'), 'branch-message.txt'],
+    ['do --fix in the repository folder', relaySetup('do', { fix: true, merge: true }), 'branch-message.txt'],
+  ]) {
+    const put = (content, f = `.am/task/${file}`) => s.run({ tool_name: 'Write', tool_input: { file_path: path.join(s.root, f), content } });
+    for (const ok of ['fix(a): 제목\n\n이유\n\nCo-Authored-By: x\n', 'fix(a): 제목만\n', '가'.repeat(150), 'fix: s\r\n\r\nbody\r\n']) assert.equal(verdict(put(ok)), 'allow', `${name}: ${JSON.stringify(ok)}`);
+    for (const bad of ['fix: s\nbody\n', 'fix: s\r\nbody\r\n', 'x'.repeat(151)]) {
+      const r = put(bad);
+      assert.equal(verdict(r), 'deny', `${name}: ${JSON.stringify(bad)}`);
+      const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+      for (const part of ['only the form', MESSAGE_FORM, `Write .am/task/${file} again`]) assert.ok(reason.includes(part), `${name}: ${part}`);
+    }
+    // 글 전체가 없는 호출과 다른 파일은 전과 같다.
+    assert.equal(s.write(`.am/task/${file}`, 'Edit'), 'allow', name);
+    assert.equal(verdict(put('a\nb\n', name === 'commit' ? '.am/task/commits.md' : '.am/task/do-result.md')), 'allow', name);
+    s.done();
+  }
+  const plan = setup('plan');
+  assert.equal(verdict(plan.run({ tool_name: 'Write', tool_input: { file_path: path.join(plan.root, '.am/task/commit-message.txt'), content: 'a\nb\n' } })), 'allow');
+  plan.done();
 });
 
 test('relay check in the worktree: the temporary merge commands from the root, and the rules while it is open', () => {

@@ -444,7 +444,7 @@ export function agentSwaps(stage, slug, { part = false, owner = '', runId = '' }
     ['it is the only file this session can write.', `that file, .am/${slug}/commit-message.txt (below) and ${reply} are the only files this stage can write.`],
     ['copy what it printed into your reply.', `copy what it printed into ${reply}.`],
     ['say why, and end with AM_STAGE: BLOCKED.', 'say why, and end with the status BLOCKED.'],
-    ['; use several -m flags for several paragraphs.', `; write the commit message to .am/${slug}/commit-message.txt with the Write tool and commit with \`git commit -F .am/${slug}/commit-message.txt\` (the am stage hook refuses shell characters such as parentheses in a -m message).`],
+    ['; use several -m flags for several paragraphs.', `; write the commit message to .am/${slug}/commit-message.txt with the Write tool and commit with \`git commit -F .am/${slug}/commit-message.txt\` (the am stage hook refuses shell characters such as parentheses in a -m message). ${MESSAGE_FORM} This form comes before the message step (step 4) of the am:commit skill.`],
   );
   return { swaps, status };
 }
@@ -494,13 +494,13 @@ export function worktreeRule(stage, slug, { dir = null, root = '', merge = false
     : `- Start every shell command with exactly \`cd "${dir}" && \` and then the one command; the am stage hook refuses any other form, because a check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's Codex and Antigravity second-opinion commands: run them as the skill gives them, without the cd, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.\n`;
   const files = `- In .am/${slug}/do-result.md name each changed file by its full path from the worktree's root, new files one by one and never only their folder: the merge stops at a new file that list does not name.\n`;
   if (stage === 'do' && !fix) return `${where('implement', 'the plan')}${shell}- The worktree holds the committed files only, without ignored ones (installed dependencies, build caches); do not install or copy them. A Check that cannot run for that reason has not failed and is no reason to end with BLOCKED: mark the step done when the rest of it holds, and write the command in .am/${slug}/do-result.md as left to the check stage.
-${files}- Before you end with DONE, write .am/${slug}/branch-message.txt ${writeTool}: the commit message for this stage's changes, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. A script commits the worktree with it later (after this stage, or for a part of a larger task after its check); do not commit yourself.
+${files}- Before you end with DONE, write .am/${slug}/${BRANCH_MESSAGE} ${writeTool}: the commit message for this stage's changes, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. ${MESSAGE_FORM} A script commits the worktree with it later (after this stage, or for a part of a larger task after its check); do not commit yourself.
 `;
   if (stage === 'check' && inWorktree) return `${where('check this task', 'the plan or do-result.md')}${shell}- The worktree holds the committed files only, without ignored ones (installed dependencies, build caches); do not install or copy them. When the gate or an agent runtime check fails or cannot run only because they are missing, that is no BLOCK finding: write a line \`Left to the end check: <command> - <why>\` in .am/${slug}/check.md, and the end check over the merged task runs it. Only a failure that is clearly caused by this task's changes is a BLOCK finding.
 - Do not commit: a script commits the worktree's changes on its branch after this stage.
 ${trialRule(slug, root, ownRoot, codex)}`;
   if (stage === 'do' && inWorktree) return `${where('fix', 'the plan, do-result.md or check.md')}${shell}- The worktree holds the committed files only, without ignored ones (installed dependencies, build caches); do not install or copy them. A check that cannot run for that reason is no reason to end with BLOCKED: write the command in .am/${slug}/do-result.md as left to the check stage.
-${files}- When your fixes change what the commit of this task should say, rewrite .am/${slug}/branch-message.txt ${writeTool}, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. Do not commit: a script commits the worktree with it later.
+${files}- When your fixes change what the commit of this task should say, rewrite .am/${slug}/${BRANCH_MESSAGE} ${writeTool}, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. ${MESSAGE_FORM} Do not commit: a script commits the worktree with it later.
 `;
   if (stage === 'commit' && push) return `- This stage only pushes: earlier stages committed everything this task made. Commit nothing and stage nothing; leave uncommitted changes as they are.
 - Before you push, read check.md and reply-commit.md in .am/${slug}/, and also check.md and reply-commit.md in each part folder .am/${slug}-p<k>/ that has a reply-commit.md (a part whose check and commit ran in the repository folder). Skip a part folder without reply-commit.md: that part was checked in the worktree, and the end check covers it. If one of the files you read says that the gate could not run (status \`error\`, or \`node\` missing), do not push, and say why.
@@ -759,6 +759,41 @@ export const WORKTREE_FILE = 'worktree.json';
 export function readWorktree(dir) {
   const w = readJson(path.join(dir, WORKTREE_FILE));
   return w && typeof w === 'object' && !Array.isArray(w) ? w : null;
+}
+
+// do 단계가 쓰는 브랜치 커밋 메시지 파일. worktree.mjs 가 이것으로 커밋한다.
+export const BRANCH_MESSAGE = 'branch-message.txt';
+
+// 커밋 메시지 첫 줄(제목)의 최대 글자 수(코드 포인트).
+export const SUBJECT_MAX = 150;
+
+// 커밋 메시지를 쓰는 단계에 주는 형식 문장. flow/relay-codex-agents.md 에도 글자까지 같게 있다.
+export const MESSAGE_FORM = `Form of the message: line 1 is a short subject only (at most ${SUBJECT_MAX} characters), line 2 is empty, and the reasons and details are the body from line 3 on; trailers such as \`Co-Authored-By\` come last, after an empty line. \`git log --format=%s\` shows subjects only: take the prefix and the language from it, and do not copy earlier commits that put the reasons into the subject.`;
+
+/** The lines of a commit message and the index of its subject (the first line that is not blank; -1 when there is none). */
+function messageLines(text) {
+  const lines = String(text).split(/\r?\n/);
+  return { lines, at: lines.findIndex((l) => l.trim() !== '') };
+}
+
+/** Why a commit message does not have the form of MESSAGE_FORM (subject too long, text right under it), or null. */
+export function messageProblem(text) {
+  const { lines, at } = messageLines(text);
+  if (at < 0) return null;
+  const length = [...lines[at].trim()].length;
+  if (length > SUBJECT_MAX) return `the subject line has ${length} characters, more than ${SUBJECT_MAX}`;
+  if ((lines[at + 1] ?? '').trim() !== '') return 'the line right after the subject is not empty';
+  return null;
+}
+
+/** The message with an empty line put after the subject when text follows it directly, else the text as it is. */
+export function spacedMessage(text) {
+  const { lines, at } = messageLines(text);
+  if (at < 0 || (lines[at + 1] ?? '').trim() === '') return text;
+  const eol = /\r?\n/.exec(text)[0];
+  // 제목 줄까지의 원문 뒤에만 끼워 넣어 나머지 글과 줄 끝은 그대로 둔다.
+  const head = new RegExp(`^(?:[^\\n]*\\n){${at + 1}}`).exec(text)[0];
+  return `${head}${eol}${text.slice(head.length)}`;
 }
 
 /** The latest modification time (ms) of a task's dispatch.json, stage.json and progress.jsonl; 0 when none exists. */

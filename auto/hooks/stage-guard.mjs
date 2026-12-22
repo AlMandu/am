@@ -7,6 +7,8 @@
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
 // as a heartbeat. The plan stage may run codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
 // (outside the repository) or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
+// A Write of the task's commit message file (branch-message.txt, commit-message.txt) is refused when its subject is too long or
+// the line after it is not empty (messageProblem of stage.mjs).
 // A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage, and with `inWorktree` also its check
 // stage and do --fix, writes only in that worktree and in .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
 // folder and not committed) the do, check and commit stages may not merge, restore, rebase or clean. A hook input whose folder
@@ -20,7 +22,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { denyOutput, findRepoRoot, gitSubcommand, programName, shellCommands } from './gate.mjs';
-import { AGENT_RECORD, AGENT_STALE_MS, MARKS, readWorktree } from '../scripts/stage.mjs';
+import { AGENT_RECORD, AGENT_STALE_MS, BRANCH_MESSAGE, MARKS, MESSAGE_FORM, messageProblem, readWorktree } from '../scripts/stage.mjs';
 import { isCore } from './handover.mjs';
 import { pidAlive } from '../scripts/progress.mjs';
 
@@ -446,6 +448,11 @@ function fileDecision(input, { stage, slug, root, cwd, worktree }) {
   if (!where) return deny(`am stage hook: the path ${file} cannot be resolved.`);
   if (where.outside) return deny(`am stage hook: ${file} is outside the repository; a stage writes only inside it.`);
   const parts = where.rel.split('/');
+  // 커밋 메시지 파일은 쓰는 순간에 형식을 본다. 글 전체가 없는 호출(Edit)은 보지 않는다.
+  if (stage !== 'plan' && [BRANCH_MESSAGE, COMMIT_MESSAGE].some((f) => where.rel === `.am/${slug}/${f}`) && typeof input.content === 'string') {
+    const problem = messageProblem(input.content);
+    if (problem) return deny(`am stage hook: only the form of this commit message is wrong: ${problem}. ${MESSAGE_FORM} Write ${where.rel} again in that form and go on; this is no reason to end the stage.`);
+  }
   if (stage === 'plan') {
     if (parts.length > 2 && parts[0] === '.am' && parts[1] === slug && !(parts.length === 3 && RECORD_FILES.some((re) => re.test(parts[2])))) return allow(`am stage hook: .am/${slug}/ is writable in the plan stage`);
     return deny(`am stage hook: the plan stage writes only under .am/${slug}/ (not its stage record files).`);

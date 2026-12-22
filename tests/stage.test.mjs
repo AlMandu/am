@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
+import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, MESSAGE_FORM, SUBJECT_MAX, messageProblem, spacedMessage, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
 import { DEFAULTS, formatEvent, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
 import { handedStartBranch, readPlan } from '../auto/hooks/handover.mjs';
 import { CODEX_EFFORTS, OPINION_MODELS, USER_EFFORTS, USER_MODEL_KEYS, readUserModels, resolveOwn, resolveUser, userModelsFile } from '../plugin/scripts/user-models.mjs';
@@ -431,6 +431,8 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
       assert.ok(text.includes(`write the commit message to .am/${slug}/commit-message.txt with the Write tool and commit with \`git commit -F .am/${slug}/commit-message.txt\``), name);
       assert.ok(text.includes(submoduleRule(slug)) && text.includes(`git -C game commit -F ../.am/${slug}/commit-message.txt`), name);
       assert.ok(!text.includes('several -m flags'), name);
+      assert.equal(text.split(MESSAGE_FORM).length, 2, `${name}: the message form once`);
+      assert.ok(text.includes(`${MESSAGE_FORM} This form comes before the message step (step 4) of the am:commit skill.`), name);
     }
     // Exactly the session text with the swaps: undo every swap and drop the added lines and the base comes back byte for byte.
     const { swaps } = agentSwaps(stage, slug, { part, owner: 'demo', runId });
@@ -514,6 +516,8 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', 'with the repository root C:/r as the working folder']) assert.ok(codexCheck.includes(s), s);
   const codexFix = codexRule({ stage: 'do', fix: true, inWorktree: true });
   for (const s of ['file-editing tool', 'Do not commit']) assert.ok(codexFix.includes(s), s);
+  // 브랜치 커밋 메시지를 쓰는 두 단계는 두 도구 모두 형식 문장을 한 번 받는다.
+  for (const rule of [doRule, inFix, codexDo, codexFix]) assert.equal(rule.split(MESSAGE_FORM).length, 2, 'the message form once');
   const codexCommit = codexRule({ stage: 'commit' });
   for (const s of ['git merge --abort', '`git commit <paths>`', 'Do not unstage anything']) assert.ok(codexCommit.includes(s), s);
   assert.ok(!codexCommit.includes('Keep the merge open'), 'the commit stage concludes the merge');
@@ -525,6 +529,20 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.equal(applySwaps('a $& c', [['a', '$&'], ['c', 'd']]), '$& $& d');
   const changed = agentBase('do', 'demo').replace('- Another session runs the am:check skill', '- Another session will run the am:check skill');
   assert.throws(() => applySwaps(changed, agentSwaps('do', 'demo', { runId }).swaps), /Another session runs/);
+});
+
+test('messageProblem and spacedMessage: a short subject, an empty line, then the body', () => {
+  assert.ok(MESSAGE_FORM.includes(`at most ${SUBJECT_MAX} characters`) && !MESSAGE_FORM.includes('\n'));
+  for (const ok of ['', 's', 's\n', 's\n\nbody\n', '\n\ns\n\nbody', 's\r\n\r\nbody\r\n', 's\n  \t\nbody', '가'.repeat(SUBJECT_MAX), '😀'.repeat(SUBJECT_MAX)]) {
+    assert.equal(messageProblem(ok), null, JSON.stringify(ok));
+    assert.equal(spacedMessage(ok), ok, JSON.stringify(ok));
+  }
+  assert.match(messageProblem('x'.repeat(SUBJECT_MAX + 1)), /151 characters, more than 150/);
+  for (const [text, spaced] of [['s\nbody\nmore\n', 's\n\nbody\nmore\n'], ['s\r\nbody\r\n', 's\r\n\r\nbody\r\n'], ['\n \ns\nbody', '\n \ns\n\nbody']]) {
+    assert.match(messageProblem(text), /not empty/);
+    assert.equal(spacedMessage(text), spaced);
+    assert.equal(messageProblem(spaced), null);
+  }
 });
 
 test('contextShare: reads the share of the window from the two token counts of /context, ignoring the percent; null when it is not there', () => {

@@ -11,13 +11,15 @@
 //                   it is, without looking at the original folder. A task whose do stage already ran in the original folder
 //                   stays there (mode original). For a task that is merged already it prints merged or nothing: the do stage
 //                   to run again is a --fix run. For a part committed already it prints committed.
-//   merge <task>    Commits what the do stage left in the worktree (message .am/<task>/branch-message.txt), looks for
-//                   conflicts without touching anything, then merges the branch into the original folder without a commit.
+//   merge <task>    Commits what the do stage left in the worktree (message .am/<task>/branch-message.txt, with a
+//                   missing empty line after its subject put in), looks for conflicts without touching anything, then
+//                   merges the branch into the original folder without a commit.
 //                   Conflicts resolved and staged in the worktree are committed there first. For the owner of parts that are
 //                   all committed it is the one merge of the whole branch; it stops at uncommitted changes of the original
 //                   folder in files the branch changes. A part of the new way is not merged on its own.
-//   commit <part>   Commits what the part's do and fix stages left in the worktree on the branch: committed, or nothing when
-//                   the branch did not move. A part merged the earlier way prints merged: its commit stage concludes it.
+//   commit <part>   Commits what the part's do and fix stages left in the worktree on the branch, with the message file as
+//                   merge takes it: committed, or nothing when the branch did not move. A part merged the earlier way
+//                   prints merged: its commit stage concludes it.
 //   sync <task>     After the commit stage: checks the merge commit's two parents, records it and fast-forwards the branch.
 //                   A committed part needs nothing.
 //   close <owner>   Removes the worktree and the branch name, never by force; what could not be removed is a notice.
@@ -55,7 +57,7 @@ import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
 import { NO_TRACK, partOwner } from './agent-stage.mjs';
 import { pidAlive, readFrom } from './progress.mjs';
-import { WORKTREE_FILE, ensureIgnored, exec, readWorktree, takeLock } from './stage.mjs';
+import { BRANCH_MESSAGE, WORKTREE_FILE, ensureIgnored, exec, readWorktree, spacedMessage, takeLock } from './stage.mjs';
 
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
@@ -76,7 +78,7 @@ const PART_DONE = ['committed', 'synced', 'nothing'];
 // 옛 방식(부분마다 머지)으로 머지된 부분의 상태.
 const MERGED_BEFORE = ['merging', 'merged', 'nothing', 'synced'];
 export const WORKTREE_DIR = '.claude/worktrees';
-export const BRANCH_MESSAGE = 'branch-message.txt';
+export { BRANCH_MESSAGE };
 const LOCK = '.worktree.lock';
 // git 명령 하나의 제한 시간: 호출한 쪽 Bash 의 10분 안에 끝나야 한다 (저장소의 git 훅이 오래 걸릴 수 있다).
 export const GIT_MS = 8 * 60000;
@@ -446,7 +448,11 @@ class Run {
     if (!changes.length) return;
     this.newFilesOk(changes, 'committed to the branch');
     const message = path.join(this.cwd, '.am', task, BRANCH_MESSAGE);
-    if (!readText(message).trim()) throw new Stop(`no commit message in .am/${task}/${BRANCH_MESSAGE}: write one, then run this again`);
+    const text = readText(message);
+    if (!text.trim()) throw new Stop(`no commit message in .am/${task}/${BRANCH_MESSAGE}: write one, then run this again`);
+    // 제목 바로 아래에 내용이 붙어 있으면 git 이 한 제목으로 합치므로 빈 줄을 채운다. 형식 때문에 멈추지는 않는다.
+    const spaced = spacedMessage(text);
+    if (spaced !== text) writeFileSync(message, spaced);
     await g.must(this.wt, ['add', '-A'], 'git add failed in the worktree');
     // 줄 끝만 달랐던 파일은 add 뒤에 변경이 없다.
     if (await g.ok(this.wt, ['diff', '--cached', '--quiet'])) return;

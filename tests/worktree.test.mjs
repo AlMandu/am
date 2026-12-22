@@ -373,6 +373,40 @@ test('merge: secret-looking files, new files the result does not name, a missing
   await good(dir, 'merge', 'demo', 'merged');
 });
 
+test('the branch commit has a subject and a body: a missing empty line is put in, and the form never stops it', async (t) => {
+  const dir = makeRepo(t);
+  const message = (ref, f) => git(dir, 'log', '-1', `--format=${f}`, ref);
+  // 부분: 제목 바로 아래에 내용이 붙은 메시지.
+  const task = part(dir, 1, 3);
+  await good(dir, 'open', task, 'open');
+  implement(dir, { 'a.txt': 'A\n' }, task);
+  put(dir, `.am/${task}/branch-message.txt`, '제목\n내용\n');
+  const p1 = (await good(dir, 'commit', task, 'committed')).commit;
+  assert.deepEqual([message(p1, '%s'), message(p1, '%b')], ['제목', '내용']);
+  assert.equal(read(dir, `.am/${task}/branch-message.txt`), '제목\n\n내용\n');
+  // 이미 나뉜 메시지는 파일이 그대로다.
+  const second = part(dir, 2, 3);
+  await good(dir, 'open', second, 'open');
+  implement(dir, { 'a.txt': 'A2\n' }, second);
+  put(dir, `.am/${second}/branch-message.txt`, '둘째\r\n\r\n내용\r\n');
+  const p2 = (await good(dir, 'commit', second, 'committed')).commit;
+  assert.equal(message(p2, '%s'), '둘째');
+  assert.equal(read(dir, `.am/${second}/branch-message.txt`), '둘째\r\n\r\n내용\r\n');
+  // 긴 제목도 멈추지 않는다.
+  const third = part(dir, 3, 3);
+  await good(dir, 'open', third, 'open');
+  implement(dir, { 'a.txt': 'A3\n' }, third);
+  put(dir, `.am/${third}/branch-message.txt`, `${'x'.repeat(200)}\n`);
+  assert.equal(message((await good(dir, 'commit', third, 'committed')).commit, '%s'), 'x'.repeat(200));
+  // 작업 전체의 merge.
+  const whole = makeRepo(t);
+  await good(whole, 'open', 'demo', 'open');
+  implement(whole, { 'a.txt': 'A\n' });
+  put(whole, '.am/demo/branch-message.txt', '제목\n내용\n');
+  const { commit } = await good(whole, 'merge', 'demo', 'merged');
+  assert.deepEqual([git(whole, 'log', '-1', '--format=%s', commit), git(whole, 'log', '-1', '--format=%b', commit)], ['제목', '내용']);
+});
+
 test('an implementation that changed nothing needs no merge', async (t) => {
   const dir = makeRepo(t);
   await good(dir, 'open', 'demo', 'open');
