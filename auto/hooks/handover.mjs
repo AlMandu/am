@@ -19,6 +19,9 @@ const PLAN = /^\.am\/[^/]+\/plan\.md$/;
 const SCALE = /(?:Scale:\s*(\d+)\s+implementation runs?,\s*(\d+)\s+commits?|규모:\s*구현\s*(\d+)\s*회,\s*커밋\s*(\d+)\s*개)/i;
 const DONE = /^\s*\d+\.\s.*\((?:done|완료)\)/im; // the am:do skill's mark on a step's first line
 const DONE_ALL = new RegExp(DONE.source, DONE.flags + 'g'); // a copy for counting: DONE itself stays without `g`, so its test() keeps no position
+const STEPS_HEAD = /^##\s+(?:steps|단계)\s*$/i; // the plan's Steps section
+const STEP_LINE = /^\d+\.\s/; // an unindented numbered line: a step's first line
+const NEXT_CHARS = 80;
 const LOG_HEAD = /^(#{2,3})\s+(?:change\s?log|변경\s(?:기록|로그|이력))\s*$/i; // the plan's Change log section, older translated headings too
 const HANDED = /^\s*[-*]\s+(?:\d{4}-\d{2}-\d{2}:?\s+)?Hand-over: am-orchestrator run skill, run (\S+), start branch (\S+)/; // the line am-auto:multi logs
 // Older hand-over lines: plugin, verb, start branch and run ID on one line, and no word of a stop.
@@ -68,6 +71,24 @@ export function handedStartBranch(text) {
 /** How many steps of the plan carry the am:do done mark. */
 export function countDone(text) {
   return (String(text).match(DONE_ALL) || []).length;
+}
+
+/**
+ * The steps of a plan: {done, total, next} (next: the text of the first step not done, on one line, at most NEXT_CHARS
+ * code points, or null). They are the unindented numbered lines of the `## Steps` (`## 단계`) section, or, without that
+ * heading, of the first section with a done mark on such a line; null when there are none.
+ */
+export function planSteps(text) {
+  const sections = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    if (/^##\s/.test(line)) sections.push({ head: line, steps: [] });
+    else if (STEP_LINE.test(line)) sections.at(-1)?.steps.push(line);
+  }
+  const found = sections.find((s) => STEPS_HEAD.test(s.head)) ?? sections.find((s) => s.steps.some((l) => DONE.test(l)));
+  if (!found?.steps.length) return null;
+  const open = found.steps.filter((l) => !DONE.test(l));
+  const next = open.length ? [...open[0].replace(STEP_LINE, '').replace(/\s+/g, ' ').trim()].slice(0, NEXT_CHARS).join('') : null;
+  return { done: found.steps.length - open.length, total: found.steps.length, next };
 }
 
 /** True when the plan's Scale is at most 1 implementation run (the commit count plays no part). */

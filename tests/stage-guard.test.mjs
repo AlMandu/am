@@ -618,8 +618,8 @@ test("stage-hook.mjs records the relay driver's permission mode", async () => {
   writeFileSync(file, '{"mode":"auto","sessionId":"old","t":1}\n');
   assert.equal(await stageOutput(input()), null);
   assert.equal(read().sessionId, 'drv');
-  // Agents (the hand-over agent, a stage agent) never record; a stage agent's call still goes to the guard.
-  assert.equal(await call({ agent_type: 'am-auto:relay-part', agent_id: 'a1' }), null);
+  // Agents (any subagent, a stage agent) never record; a stage agent's call still goes to the guard.
+  assert.equal(await call({ agent_type: 'general-purpose', agent_id: 'a1' }), null);
   rmSync(file, { force: true });
   await stageOutput(input({ agent_type: 'am-auto:stage-plan', agent_id: 'a1' }));
   assert.equal(existsSync(file), false);

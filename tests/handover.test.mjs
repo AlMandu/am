@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AM_MIN_VERSION, AM_MIN_VERSION_CODEX, countDone, decide, findAm, findCore, findOrchestrator, handedRun, installedPaths, readPlan, versionKey, withinOneRun } from '../auto/hooks/handover.mjs';
+import { AM_MIN_VERSION, AM_MIN_VERSION_CODEX, countDone, decide, findAm, findCore, findOrchestrator, handedRun, installedPaths, planSteps, readPlan, versionKey, withinOneRun } from '../auto/hooks/handover.mjs';
 
 const LARGE = '# t\n## 요약\n- 규모: 구현 2회, 커밋 3개\n## 단계\n1. 첫 단계. 확인: x\n## 변경 기록\n';
 const SMALL = '# t\n## Summary\n- Scale: 1 implementation run, 1 commit\n## Steps\n1. Step. Check: x\n## Change log\n';
@@ -127,6 +127,22 @@ test('countDone counts the done marks of both languages and leaves readPlan as i
   const plain = readPlan(LARGE);
   countDone(LARGE);
   assert.deepEqual(readPlan(LARGE), plain);
+});
+
+test('planSteps counts the unindented numbered lines of the Steps section and gives the first one not done', () => {
+  const ko = '# t\n## 요약\n1. 요약의 번호\n## 단계\n1. 첫 단계. (완료)\n   1. 들여쓴 번호 (완료)\n   Check: x\n2. 둘째   단계.\t확인: y\n3. 셋째\n## 확인\n1. 확인 하나 (완료)\n2. 확인 둘\n';
+  assert.deepEqual(planSteps(ko), { done: 1, total: 3, next: '둘째 단계. 확인: y' });
+  assert.deepEqual(planSteps(ko.replaceAll('\n', '\r\n')), { done: 1, total: 3, next: '둘째 단계. 확인: y' }, 'CRLF');
+  assert.deepEqual(planSteps('## STEPS  \n1. a (done)\n2. b\n'), { done: 1, total: 2, next: 'b' });
+  // Every step done.
+  assert.deepEqual(planSteps('## Steps\n1. a (done)\n2. b (DONE)\n'), { done: 2, total: 2, next: null });
+  // Without that heading: the first section with a done mark on an unindented numbered line.
+  assert.deepEqual(planSteps('## Goals\n1. g\n   1. x (done)\n## Work items\n1. a (done)\n2. b\n## Later\n1. c (done)\n'), { done: 1, total: 2, next: 'b' });
+  assert.equal(planSteps('## Goals\n1. g\n## Work items\n1. a\n'), null, 'no heading and no mark');
+  assert.equal(planSteps('## Steps\ntext\n## Checks\n1. a (done)\n'), null, 'a Steps section without numbered lines');
+  assert.equal(planSteps(''), null);
+  // 80 code points, a surrogate pair counted as one.
+  assert.equal(planSteps(`## Steps\n1. ${'😀'.repeat(81)}\n`).next, '😀'.repeat(80));
 });
 
 test('handedRun gives the run ID of the last fixed hand-over line in the Change log, else null', () => {

@@ -54,8 +54,10 @@
 //     the hook record, which dispatch reads and removes and keeps as the record's `mode`; the environment without the
 //     parent session's variables) and looks for it in `claude agents --json`; under the lock again
 //     the target {bgId, name, sessionId, pid} joins the record, or a failed launch closes it and its session is stopped.
-//     After a launch that holds, the other relay sessions of this part in this folder are stopped. Prints {dispatchId,
-//     target, resume, done, none, error}; none is why no session could be launched.
+//     After a launch that holds, the other relay sessions of this part in this folder are stopped; then it looks, up to
+//     CLAIM_WAIT_MS (60 seconds) and writing nothing, whether the session claimed the part. Prints {dispatchId, target,
+//     resume, done, none, error, claimed}; none is why no session could be launched; claimed is true (also for resume),
+//     false (not in that time, or it cannot be any more) or null (nothing launched).
 //   mode <part>
 //     The relay driver runs it just before dispatch: the am-auto hook records the calling session's permission mode in
 //     .am/<part>/driver-mode.json when it sees this command; dispatch uses it. Prints {ok, mode}: the mode the hook has
@@ -64,10 +66,13 @@
 //   outcome <part> <id> <status> <stage|->   records the end of a dispatch CLAUDE_PID claimed, once ({recorded, reason}).
 //   wait <part> <id>
 //     Looks at the dispatch until it ends, is closed, its session is gone, it stays unclaimed or goes stale (the last
-//     three close it under the lock), or about 9 minutes pass. Every minute it also reads the launched session (target.bgId)
+//     three close it under the lock), it is claimed after this wait saw it open (`started`; wait again for the rest), or
+//     about 5 minutes pass (`running`). Every minute it also reads the launched session (target.bgId)
 //     in `claude agents --json`: blocked, or done with no open stage, or no longer listed, on two lists in a row with nothing
-//     recorded in between, closes it as blocked or gone. Prints {state, status, stage, reason}; state is ended, closed,
-//     gone, unclaimed, stale, blocked or running. Before a final line it stops the launched session (`claude stop`) and,
+//     recorded in between, closes it as blocked or gone. Prints {state, status, stage, reason,
+//     dispatchId, progress}; state is ended, closed, gone, unclaimed, stale, blocked, started or running; dispatchId is the
+//     given id; progress is partProgress for running, started and ended (up to the end), else null; a running dispatch
+//     nobody claimed has the reason `not claimed yet`. Before a final line (not started or running) it stops the launched session (`claude stop`) and,
 //     after COMMITTED, NOTHING, NEEDS_DECISION or unable, removes it (`claude rm`); what was done goes to `released` of an
 //     ended or closed record. Its claude calls and lock waits end within RELAY_SLACK_MS past RELAY_WAIT_MS.
 //   close <part> <id> <reason>   closes the dispatch while it is still open ({closed, reason}).
@@ -91,7 +96,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
 import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState, worktreeRule } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
-import { findCore, installedPaths, pluginList } from '../hooks/handover.mjs';
+import { findCore, installedPaths, planSteps, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -116,14 +121,16 @@ const ID = /^[a-z0-9]+-[a-f0-9]{6}$/;
 // How long `claude agents --json` may run.
 export const LIST_MS = 2 * 60000;
 // How long one `wait` looks before it prints `running`, and how long an open dispatch may stay unclaimed.
-export const RELAY_WAIT_MS = 9 * 60000;
+export const RELAY_WAIT_MS = 5 * 60000;
 export const CLAIM_MS = 15 * 60000;
+// How long `dispatch` looks whether the launched session claimed the part.
+export const CLAIM_WAIT_MS = 60000;
 // How often `wait` reads `claude agents --json` for the launched session, and how long past RELAY_WAIT_MS its claude
 // calls (the list, stop and rm) may still run, so that one `wait` stays within the caller's 10-minute Bash call.
 export const RELAY_LIST_MS = 60000;
 export const RELAY_SLACK_MS = 30000;
-const DISPATCH_KEYS = ['dispatchId', 'target', 'resume', 'done', 'none', 'error'];
-const WAIT_KEYS = ['state', 'status', 'stage', 'reason'];
+const DISPATCH_KEYS = ['dispatchId', 'target', 'resume', 'done', 'none', 'error', 'claimed'];
+const WAIT_KEYS = ['state', 'status', 'stage', 'reason', 'dispatchId', 'progress'];
 // Commit-stage ends after which a part is done.
 const COMMIT_DONE = ['COMMITTED', 'NOTHING'];
 // A tracker that stops nothing: listing sessions leaves nothing to clean up.
@@ -304,6 +311,50 @@ function folderKey(p, platform) {
 /** The last `end` event of a task at or after ms, or null. */
 function lastEndSince(dir, ms) {
   return readFrom(path.join(dir, 'progress.jsonl'), 0).events.findLast((e) => e.ev === 'end' && Date.parse(e.t) >= ms) ?? null;
+}
+
+/** Whole minutes from one time (ms) to another, never below 0. */
+const minutesBetween = (from, to) => Math.max(0, Math.floor((to - from) / 60000));
+
+/**
+ * How far the part of dispatch d (its dispatch.json) is at `at` (ms), computed from its records only; nothing is written.
+ * {claimed, minutes (since the claim), stage, stageMinutes, fix (the open stage), ended: [{stage, status, min}] (the stages
+ * ended since the claim), steps (planSteps, only in the do stage), waiting (for another run)}, or null without d.
+ * What is unknown or does not apply is null.
+ */
+export function partProgress(dir, d, at) {
+  if (!d) return null;
+  const none = { claimed: false, minutes: null, stage: null, stageMinutes: null, fix: null, ended: [], steps: null, waiting: false };
+  if (!Number.isFinite(d.claimedAt)) return none;
+  const since = d.claimedAt;
+  const got = readFrom(path.join(dir, 'progress.jsonl'), 0);
+  const news = got.events.filter((e) => Date.parse(e.t) >= since);
+  const last = news.at(-1);
+  const progress = {
+    ...none,
+    claimed: true,
+    minutes: minutesBetween(since, at),
+    ended: got.failed ? null : news.filter((e) => e.ev === 'end').map((e) => ({ stage: e.stage ?? null, status: e.status ?? null, min: e.min ?? null })),
+    waiting: got.failed ? null : last?.ev === 'note' && last.stage === 'wait',
+  };
+  // 맡기 전에 시작한 기록은 앞 시도의 것이다.
+  const rec = readJson(path.join(dir, AGENT_RECORD));
+  if (!rec || typeof rec !== 'object' || rec.ended || !AGENT_STAGES.includes(rec.stage) || !(Number.isFinite(rec.t) && rec.t >= since)) return progress;
+  Object.assign(progress, { stage: rec.stage, stageMinutes: minutesBetween(rec.t, at), fix: rec.fix === true });
+  if (rec.stage === 'do' && !progress.fix) {
+    try {
+      progress.steps = planSteps(readFileSync(path.join(dir, 'plan.md'), 'utf8'));
+    } catch {
+      // 읽을 수 없으면 단계 수를 모른다(null).
+    }
+  }
+  return progress;
+}
+
+/** partProgress of a dispatch that ended: up to its outcome, else its last end since the claim, so a later look gives the same minutes. */
+function endedProgress(dir, d, now) {
+  const at = d.outcome?.t ?? (Number.isFinite(d.claimedAt) ? Date.parse(lastEndSince(dir, d.claimedAt)?.t) : NaN);
+  return partProgress(dir, d, Number.isFinite(at) ? at : now());
 }
 
 const commitDone = (e) => Boolean(e) && e.stage === 'commit' && COMMIT_DONE.includes(e.status);
@@ -772,7 +823,7 @@ async function dispatch(argv, o) {
     const live = d ? liveClaim(dir, { now, alive, staleMs: o.agentStaleMs }) : null;
     const done = finishedDispatch(d, dir, live);
     if (done) return { dispatchId: d.id ?? null, target: d.target ?? null, done };
-    if (live) return { dispatchId: d.id ?? null, target: d.target ?? null, resume: true };
+    if (live) return { dispatchId: d.id ?? null, target: d.target ?? null, resume: true, claimed: true };
     const prev = d && (d.state === 'open' || d.state === 'claimed') && typeof d.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
     const newId = o.newDispatchId();
     // The driver's permission mode the hook recorded on the mode call: used only when it is this session's and recent.
@@ -859,7 +910,23 @@ async function dispatch(argv, o) {
       if (r && typeof r === 'object' && r.kind === 'background' && typeof r.id === 'string' && r.id && r.id !== bgId && typeof r.cwd === 'string' && folderKey(r.cwd, o.platform) === here && isRelayName(r.name, part)) await claudeCall(o.stopSession, { ...base, id: r.id });
     }
   }
-  return result(o.out, dispatchLine({ dispatchId: id, target, resume: false }));
+  return result(o.out, dispatchLine({ dispatchId: id, target, resume: false, claimed: await seenClaimed(dir, id, target.pid, o) }));
+}
+
+/** Whether dispatch id is claimed (or already ended) within claimWaitMs; false at once when it cannot be any more. Only reads, without the lock: closing it is wait's job. */
+async function seenClaimed(dir, id, pid, o) {
+  const began = Date.now();
+  for (;;) {
+    const d = readDispatch(dir);
+    if (d) {
+      if (d.id !== id || d.state === 'closed') return false;
+      if (d.state === 'claimed' || d.state === 'ended') return true;
+    } else if (!existsSync(path.join(dir, DISPATCH_FILE))) return false;
+    if (pid !== null && !o.alive(pid)) return false;
+    const left = o.claimWaitMs - (Date.now() - began);
+    if (left <= 0) return false;
+    await sleep(Math.min(o.relayPollMs, left));
+  }
 }
 
 /** Rewrites dispatch.json with fields: null, or the error text. */
@@ -976,22 +1043,29 @@ async function wait(argv, o) {
     });
     return got.busy ? null : got.value;
   };
+  // 이 호출이 마지막으로 본 기록(읽지 못했으면 null)과, 맡기 전(open)을 본 적이 있는지.
+  let last = null;
+  let seenOpen = false;
   const look = async () => {
     const d = readDispatch(dir);
+    last = d;
     // An unreadable record (it may be being replaced) is looked at again; a missing one or another id was superseded.
     if (!d) return existsSync(file) ? null : waitLine({ state: 'closed', reason: 'superseded' });
     if (d.id !== id) return waitLine({ state: 'closed', reason: 'superseded' });
     if (d.state === 'closed') return waitLine({ state: 'closed', reason: d.reason ?? null });
-    if (d.state === 'ended') return waitLine({ state: 'ended', status: d.outcome?.status, stage: d.outcome?.stage });
+    if (d.state === 'ended') return waitLine({ state: 'ended', status: d.outcome?.status, stage: d.outcome?.stage, progress: endedProgress(dir, d, now) });
+    // 아래의 닫기가 잠금에 막혀 다시 보게 되어도 open 을 본 것은 남는다.
+    if (d.state === 'open') seenOpen = true;
     const claimed = d.state === 'claimed';
     const live = claimed ? liveClaim(dir, { now, alive, staleMs: o.agentStaleMs }) : null;
     const done = finishedDispatch(d, dir, live);
-    if (done) return waitLine({ state: 'ended', status: done.status, stage: done.stage });
+    if (done) return waitLine({ state: 'ended', status: done.status, stage: done.stage, progress: endedProgress(dir, d, now) });
     const pid = claimed ? d.claimedBy : d.target?.pid;
     if (Number.isInteger(pid) && pid > 0 && !alive(pid)) return closeAs(d, 'gone', claimed ? `the session that claimed it (pid ${pid}) is not running` : `the target session (pid ${pid}) is not running`, () => !alive(pid));
     if (!claimed && now() - Number(d.t) > o.claimMs) return closeAs(d, 'unclaimed', `not claimed within ${Math.round(o.claimMs / 60000)} minutes`, () => true);
     const stale = () => now() - dispatchActivity(dir) > o.agentStaleMs;
     if (claimed && stale()) return closeAs(d, 'stale', `no activity for ${Math.round(o.agentStaleMs / 60000)} minutes`, stale);
+    if (claimed && seenOpen) return waitLine({ state: 'started', progress: partProgress(dir, d, now()) });
     return listed(d);
   };
   // The launched session as `claude agents --json` shows it, read every relayListMs: blocked, or done with no open stage, or
@@ -1029,7 +1103,7 @@ async function wait(argv, o) {
     }
     // The list says the session does not work: a claim whose part already ended with a commit is taken as not live.
     const fin = finishedDispatch(d, dir, null);
-    if (fin) return waitLine({ state: 'ended', status: fin.status, stage: fin.stage });
+    if (fin) return waitLine({ state: 'ended', status: fin.status, stage: fin.stage, progress: endedProgress(dir, d, now) });
     const activity = dispatchActivity(dir);
     if (kind !== streak.kind) {
       streak = { kind, activity };
@@ -1049,7 +1123,7 @@ async function wait(argv, o) {
   // by the next wait.
   const callError = (res) => (res?.spawnError ? res.spawnError : res?.timedOut ? 'timed out' : res?.code !== 0 ? `code ${res?.code}${firstLine(res?.stderr) ? `: ${firstLine(res.stderr)}` : ''}` : null);
   const release = async (r) => {
-    if (r.state === 'running' || (r.state === 'closed' && r.reason === 'superseded')) return;
+    if (r.state === 'running' || r.state === 'started' || (r.state === 'closed' && r.reason === 'superseded')) return;
     const d = readDispatch(dir);
     const bgId = typeof d?.target?.bgId === 'string' && d.target.bgId ? d.target.bgId : null;
     if (!d || d.id !== id || !bgId || d.released?.done === true) return;
@@ -1093,10 +1167,10 @@ async function wait(argv, o) {
     const r = await look();
     if (r) {
       await release(r);
-      return result(o.out, r);
+      return result(o.out, { ...r, dispatchId: id });
     }
     const left = o.relayWaitMs - (Date.now() - began);
-    if (left <= 0) return result(o.out, waitLine({ state: 'running' }));
+    if (left <= 0) return result(o.out, waitLine({ state: 'running', reason: last?.state === 'open' ? 'not claimed yet' : null, dispatchId: id, progress: partProgress(dir, last, now()) }));
     await sleep(Math.min(o.relayPollMs, left));
   }
 }
@@ -1195,11 +1269,11 @@ function answer(argv, o) {
 }
 
 /** Runs one subcommand. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS, stageWorktree = null, originalState = null } = {}) {
+export async function main(argv, { cwd = process.cwd(), env = process.env, ownRoot = OWN_ROOT, plugins = pluginList, core = null, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, ppid = process.ppid, pollMs = POLL_MS, waitMs = WAIT_MS, graceMs = GRACE_MS, settleMs = RECORD_SETTLE_MS, agentStaleMs = AGENT_STALE_MS, lockWaitMs = LOCK_WAIT_MS, newRunId: makeRunId = newRunId, newDispatchId = newRunId, claude = ['claude'], listAgents: list = listAgents, launchSession: launch = launchSession, stopSession: stop = stopSession, removeSession: remove = removeSession, launchConfirmMs = LAUNCH_CONFIRM_MS, platform = process.platform, relayWaitMs = RELAY_WAIT_MS, relayPollMs = POLL_MS, relayListMs = RELAY_LIST_MS, relaySlackMs = RELAY_SLACK_MS, claimMs = CLAIM_MS, claimWaitMs = CLAIM_WAIT_MS, stageWorktree = null, originalState = null } = {}) {
   // `claude plugin list --json` 는 한 번만 읽고 core 찾기와 옛 세션 확인이 같이 쓴다.
   let listed;
   const listOnce = () => (listed === undefined ? (listed = plugins() ?? null) : listed);
-  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs, stageWorktree, originalState };
+  const o = { cwd, env, ownRoot, plugins: listOnce, core: core ?? (() => findCore(OWN_ROOT, { list: listOnce })), out, err, now, alive, ppid, pollMs, waitMs, graceMs, settleMs, agentStaleMs, lockWaitMs, newRunId: makeRunId, newDispatchId, claude, listAgents: list, launchSession: launch, stopSession: stop, removeSession: remove, launchConfirmMs, platform, relayWaitMs, relayPollMs, relayListMs, relaySlackMs, claimMs, claimWaitMs, stageWorktree, originalState };
   const [command, ...rest] = argv;
   if (command === 'start') return start(rest, o);
   if (command === 'rules') return rules(rest, o);

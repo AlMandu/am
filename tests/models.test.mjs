@@ -64,7 +64,6 @@ test('apply writes a changed value into every place that carries it, and check i
     m.am.commit.effort = other(m.am.commit.effort, ['low', 'medium']);
     m.am.do.effort = other(m.am.do.effort, ['low', 'high']);
     m['am-auto'].agent.effort = other(m['am-auto'].agent.effort, ['low', 'high']);
-    m['am-auto']['relay-part'].model = other(m['am-auto']['relay-part'].model, ['haiku', 'opus']);
     m['am-auto']['relay-session'].effort = other(m['am-auto']['relay-session'].effort, ['low', 'high']);
     m['am-util'].land.effort = other(m['am-util'].land.effort, ['low', 'medium']);
     m.am.check.model = other(m.am.check.model, ['sonnet', 'haiku']);
@@ -76,7 +75,7 @@ test('apply writes a changed value into every place that carries it, and check i
     m.am['antigravity-opinion'].model = other(m.am['antigravity-opinion'].model, ['gemini-4-neon-low', 'gemini-4-neon-medium']);
   });
   const { commit, 'second-opinion': agent, 'codex-opinion': codex, 'antigravity-opinion': antigravity } = models.am;
-  const { agent: autoAgent, 'relay-part': relayPart, 'relay-session': relaySession } = models['am-auto'];
+  const { agent: autoAgent, 'relay-session': relaySession } = models['am-auto'];
   const { run, split } = models.orchestrator;
   assert.equal(check(base, models).length > 0, true, 'drift is reported before apply');
   const { problems, changed } = apply(base, models);
@@ -92,8 +91,6 @@ test('apply writes a changed value into every place that carries it, and check i
   for (const [name, skill] of Object.entries(STAGE_AGENTS)) assert.ok(read(base, `auto/agents/${name}.md`).includes(fm(models.am[skill])), name);
   for (const name of ['stage-do', 'stage-check', 'stage-commit', 'stage-commit-push']) assert.ok(changed.includes(`auto/agents/${name}.md`), name);
   assert.ok(!changed.includes('auto/agents/stage-plan.md'), 'an agent whose values did not change is not written');
-  // The am-auto:relay hand-over agent takes its own am-auto value.
-  assert.ok(changed.includes('auto/agents/relay-part.md') && read(base, 'auto/agents/relay-part.md').includes(fm(relayPart)), 'relay-part');
   // The sessions am-auto:relay launches take relay-session (RELAY_SESSION_MODEL of agent-stage.mjs).
   assert.ok(changed.includes('auto/scripts/agent-stage.mjs') && read(base, 'auto/scripts/agent-stage.mjs').includes(`\nexport const RELAY_SESSION_MODEL = { model: '${relaySession.model}', effort: '${relaySession.effort}' };\n`), 'relay-session');
   assert.ok(read(base, 'orchestrator/skills/run/SKILL.md').includes(fm(run)));
@@ -105,7 +102,6 @@ test('apply writes a changed value into every place that carries it, and check i
   const row = (label, v) => `| ${label} | \`${v.model}\` | \`${v.effort}\` |\n`;
   assert.ok(read(base, 'README.md').includes(row('`am:commit`', commit)) && read(base, 'README.md').includes(row('Codex 2차 의견', codex)));
   assert.ok(read(base, 'README.md').includes(`| Antigravity 2차 의견 | \`${antigravity.model}\` | 모델 이름에 포함 |\n`), 'antigravity README row');
-  assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 전달 에이전트(`am-auto:relay-part`)', relayPart)), 'relay-part README row');
   assert.ok(read(base, 'README.md').includes(row('`am-auto:relay` 가 부분마다 띄우는 세션(사용자 모델 파일로 바꿀 수 없음)', relaySession)), 'relay-session README row');
   assert.ok(read(base, 'orchestrator/README.md').includes(row('커밋(`commit`)', commit)));
   const userFiles = read(base, 'plugin/scripts/user-files.mjs');
