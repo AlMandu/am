@@ -227,13 +227,12 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   // 부분은 계획부터 워크트리의 코드로 한다: 계획 앞에도 open 과 규칙 파일이 있고, 끝나면 settle 한다.
   for (const s of ['on the branch `feat/<slug>` (for a task that goes on, the `branch` of its `worktree.json`)', 'also its `plan`, `check` and fix run)', '`plan` once more (a part\'s from its `open` and `rules` on)', 'A part\'s `plan` goes the same way as its `do`: `rules merge <part> --codex` (it needs no plan.md of the part), `open`, `rules plan <part> --codex`, the agent, `settle`. That is when `open` prints `open`;', '(`mode` `original`: the agent without `rules plan` and `settle`)', 'The `plan` of `<slug>` itself runs in this folder, with no `open`, no rules file and no `settle`.', 'start that part\'s `plan` again, with the flags its `open` gives', 'A part with no plan.md: its `plan`, with the flags its `open` gives (with no request.md, first write it']) assert.ok(driver.includes(s), s);
   assert.ok(agents.split('\n- `plan`: ')[1].split('\n')[0].includes('when your message has a rules file, plan from the code in the worktree that file names'), 'the plan of a part reads the worktree');
-  // 새 흐름은 relay-base.txt 를 쓰지 않고, 옛 Codex 작업의 표시로 커밋 단계만 읽는다.
-  assert.ok(!driver.includes('write that HEAD to `.am/<task>/relay-base.txt`') && driver.includes('Never write `relay-base.txt`'), 'relay-base.txt is never written');
-  assert.ok(agents.includes('only when `.am/<task>/relay-base.txt` exists') && agents.split('\n- `commit`: ')[1].split('\n')[0].includes('relay-base.txt'), 'only the commit stage reads it');
+  // 옛 Codex 작업의 표시(relay-base.txt)는 스크립트만 다루고, 두 글은 말하지 않는다.
+  for (const t of [driver, agents]) assert.ok(!t.includes('relay-base.txt'), 'no relay-base.txt');
   // 워크트리 단계: rules 파일로 시작하고, 끝나면 settle 로 원래 폴더를 확인한다.
   for (const s of ['`relay-worktree.md`', '`untrial`', 'rules <stage> <task>', 'settle <task> --codex', '`ok` false goes to `## Stops`', '`open` or `merging`', '`## Stops with a worktree`']) assert.ok(driver.includes(s), s);
   // 끝나지 않은 Claude Code 작업은 이어 가지 않는다.
-  for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code', '`Hand-over:`']) assert.ok(driver.includes(s), s);
+  for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code']) assert.ok(driver.includes(s), s);
   // 멈춤은 진단 → 수정 카드 → 승인된 수정 → 이어 가기.
   for (const s of ['(`--no-verify`)', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'changed-files list of `.am/<task>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(driver.includes(s), s);
   assert.ok(!driver.includes('Do not fix it yourself'), 'the driver applies an approved fix');
@@ -541,7 +540,7 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   // The driver stays independent of the stages' files; the user decisions allow only these Grep patterns and writes.
   assert.ok(shared.includes('until the last stage ends or you stop, never read the reply files, check.md, do-result.md, opinion or codex files or plan.md; only the commands and Grep patterns below touch them, and you write no brief.'));
   for (const s of ['`^(- )?(Scale: [0-9]+ implementation run|규모: 구현 [0-9]+회)`', '`^- Part [0-9]+: Steps`', '`^- Part [0-9]+ done: `', '`.am/<slug>.answer-<n>.md`', 'Continue the existing plan in .am/<slug>/plan.md.']) assert.ok(shared.includes(s), s);
-  for (const s of ['`"ev":"end"`', 'stage: "handover"']) assert.ok(shared.includes(s), s);
+  assert.ok(shared.includes('`"ev":"end"`'), 'the end events');
   const flow = readFlow('agent');
   assert.ok(flow.includes(PART_LINE), 'PART_LINE');
   for (const s of ['## Parts', '- Part <k> done:', '`Part <k> of <N> of .am/<slug>/plan.md:`', '`Part <k> of <N> of .am/<parent>/plan.md:`']) assert.ok(flow.includes(s), s);
@@ -631,7 +630,7 @@ test('am-auto:relay hands each part out itself, tells its start, progress and en
   const stops = relay.split('\n## Stops\n')[1];
   assert.ok(stops, 'the Stops section');
   assert.ok(relay.split('\n## Parts\n')[0].includes('follow `## Stops` below before you stop'), 'the additions point at Stops');
-  for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`Hand-over:`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
+  for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
   assert.ok(!withoutCommon(read('agent')).includes('## Stops'), 'am-auto:agent has no Stops section');
   // The Part done command is the same in both skills.
   const a = PART_DONE.exec(withoutCommon(read('agent')));
@@ -726,8 +725,10 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   assert.ok(worktreeRule('do', 'x').includes(`.am/x/${BRANCH_MESSAGE}`));
   for (const s of ['`--push --worktree`', 'No stage of a `<task>` ever gets `--push`', 'Never undo the open merge', 'start it with `--fix --worktree` instead', 'Before each `start commit <task>`: run `<worktree> decide <task>`', 'but do not commit: `merge <task>` run again commits it there', 'for a part before loop step 4', 'holds an open merge', 'nothing is pushed yet', 'checked-out submodules']) assert.ok(text.includes(s), s);
   // 부분은 계획 전에도 워크트리를 열고, 브랜치 이름은 feat/<slug> 다.
-  for (const s of ['1. Before each `start plan <task>` of a part and each `start do <task>` without `--fix`: run `<worktree> open <task>`.', 'on the branch `feat/<slug>`', 'The whole task is planned in the original folder, without `--worktree`.', 'a part\'s plan stage included', 'Before a plan stage (a part merged before this version), start neither the plan nor the do stage and go on with the part\'s check stage', 'for `open` (`plan` or `do`) and `decide` the stage it came before']) assert.ok(text.includes(s), s);
+  for (const s of ['1. Before each `start plan <task>` of a part and each `start do <task>` without `--fix`: run `<worktree> open <task>`.', 'on the branch `feat/<slug>`', 'The whole task is planned in the original folder, without `--worktree`.', 'a part\'s plan stage included', 'for `open` (`plan` or `do`) and `decide` the stage it came before']) assert.ok(text.includes(s), s);
   for (const name of ['relay-worktree.md', 'relay-codex.md']) assert.ok(!flowFile(name).includes('on the branch `<slug>`'), `${name}: no old branch name`);
+  // 옛 버전으로 시작한 작업만의 안내는 두지 않는다.
+  for (const name of ['relay-worktree.md', 'relay-part.md']) for (const s of ['before this version', 'before that flow']) assert.ok(!flowFile(name).includes(s), `${name}: ${s}`);
   assert.ok(flowFile('relay-part.md').includes('for `open` (`plan` or `do`) and `decide` the stage it came before'), 'the stage a stopped open is recorded with');
   assert.ok(flowFile('relay-part.md').includes('the plan is made from the code in a worktree'), 'a launched session plans from the worktree');
   assert.ok(withoutCommon(read('relay')).includes('each part is planned, implemented, checked and committed on a branch in a worktree'), 'the relay skill says so too');
@@ -763,7 +764,7 @@ test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the p
 test('no skill hands over: agent and relay read no hand-over rule', () => {
   for (const name of ['agent', 'relay']) {
     const text = readFlow(name);
-    for (const s of ['- Hand-over: am-orchestrator run skill', '`HANDED`', 'claude plugin list --json']) assert.ok(!text.includes(s), `${name}: ${s}`);
+    for (const s of ['Hand-over:', 'handover', '`HANDED`', 'claude plugin list --json']) assert.ok(!text.includes(s), `${name}: ${s}`);
   }
 });
 
