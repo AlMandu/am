@@ -14,11 +14,13 @@ Build one HTML page that compares many images. Two modes: **로컬 보기** (`--
 
 <!-- am:shared:art:start -->
 ## Working with the owner
-- Ask the owner with AskUserQuestion, one question at a time, as a pick from options; put your recommendation first and end its label with "(추천)".
-- Show every result and evidence file one per line as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII (`[<absolute path>](file:///<encoded path>)`).
 - Read and write per-PC values only with the Bash tool through `node "${CLAUDE_PLUGIN_ROOT}/scripts/art-settings.mjs"` (`get <key>`, `get deployTools.<name>`, `set <key> <value>`, `show`); never write art.json any other way. A missing value (exit 3), unless the skill says otherwise: ask the owner for it, one at a time, and `set` it; when `set` fails, stop and report its line. Never write those values into any other file.
 - When an owner request conflicts with the package documents, the settings copy or these rules, say where it conflicts and offer an alternative; never simply agree.
 <!-- am:shared:art:end -->
+<!-- am:shared:ask:start -->
+- Ask with AskUserQuestion, one question at a time, as a pick from options; put your recommendation first and end its label with "(추천)".
+- Show every result, evidence or settings file or folder one per line as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII (`[<absolute path>](file:///<encoded path>)`).
+<!-- am:shared:ask:end -->
 
 ## Parts
 - Generator: `${CLAUDE_PLUGIN_ROOT}/scripts/make_compare.py`, run with art.json's `python`. Its docstring gives the two JSON formats; read it before writing either. Features: section → row → cell, cells per row, rows scroll sideways, a cell-size gauge, click to enlarge, a star per cell (grey ↔ yellow, 최종본) with a button that exports the starred list as text, overlay on/off buttons, real size (1:1, the rules' game display size), section tabs and the first section shown.

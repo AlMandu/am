@@ -16,9 +16,9 @@ const AGENT = path.resolve(ROOT, '..', 'agents', 'second-opinion.md');
 // am-auto's folder: its skills, scripts, hooks and stage agents.
 const AUTO = path.join(REPO_ROOT, 'auto');
 const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120, worktree: 100, board: 100 };
-// am-art's Claude Code skills carry the art owner rules block instead of the common block (scripts/skills.mjs BLOCKS.art).
+// am-art's Claude Code skills carry the art owner rules block and, right after it, the ask block instead of the common block (scripts/skills.mjs BLOCKS.art, BLOCKS.ask).
 const ART = ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'];
-// Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry neither block.
+// Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry no block.
 const ART_PLUGIN = [...ART, 'ad-auto', 'ad-execute'];
 const skillPath = (name) => `${SKILL_HOME[name] ?? 'plugin'}/${SKILL_SUB[name] ?? 'skills'}/${name}/SKILL.md`;
 // Plugin folder of each skill that is not in plugin/ (am); the folders scanned for skill folders.
@@ -27,9 +27,9 @@ const PLUGIN_FOLDERS = ['plugin', 'util', 'auto', 'art', 'board'];
 // am-art has no default skills/ (both tools add a manifest's skills path to it): art/claude-skills/ for Claude Code, art/codex-skills/ for Codex (user decision).
 const SKILL_SUB = { ...Object.fromEntries(ART.map((n) => [n, 'claude-skills'])), 'ad-auto': 'claude-skills', 'ad-execute': 'codex-skills' };
 const SKILL_ROOTS = [...PLUGIN_FOLDERS.map((f) => [f, 'skills']), ['art', 'claude-skills'], ['art', 'codex-skills']];
-// Skills with neither the common nor the art block: am-util:git-sync keeps three artist rules in its body, because the
-// common block's decision cards and "never revert others' changes" clash with what it does, and the art block names art.json;
-// am-board:board only runs its setup script for one person and keeps its few rules in its body.
+// Skills with neither the common nor the art block, only the ask block (how to ask, file links): am-util:git-sync keeps one
+// artist rule in its body (a request that conflicts), because the common block's decision cards and "never revert others'
+// changes" clash with what it does, and the art block names art.json; am-board:board only runs its setup script for one person.
 const NO_BLOCK = ['git-sync', 'board'];
 const skillDir = (name) => path.join(REPO_ROOT, SKILL_HOME[name] ?? 'plugin', SKILL_SUB[name] ?? 'skills', name);
 // The values themselves are models.json's (tests/models.test.mjs checks them where that file exists); here only their form.
@@ -50,7 +50,7 @@ const frontmatter = (text) => {
   }));
 };
 
-test('every am, am-auto and am-util skill carries the same common rules block, and the am-art skills the art block instead', () => {
+test('every am, am-auto and am-util skill carries the same common rules block, and the am-art skills the art block instead, with the ask block there and in git-sync and board', () => {
   const commonSkills = Object.keys(LIMITS).filter((n) => !ART_PLUGIN.includes(n) && !NO_BLOCK.includes(n));
   for (const n of commonSkills) assert.ok(BLOCKS.common.targets.includes(skillPath(n)), n);
   assert.ok(BLOCKS.common.targets.includes('orchestrator/skills/run/SKILL.md'));
@@ -60,11 +60,26 @@ test('every am, am-auto and am-util skill carries the same common rules block, a
   for (const n of ART) {
     assert.ok(!read(n).includes(BLOCKS.common.start), n);
     assert.ok(read(n).includes(BLOCKS.art.start), n);
+    // Under the same "Working with the owner" heading, so the ask block's "Ask" still means the owner.
+    assert.ok(read(n).includes(`\n${BLOCKS.art.end}\n${BLOCKS.ask.start}\n`), `${n}: the ask block right after the art block`);
   }
+  assert.deepEqual(BLOCKS.ask.targets, [...ART, ...NO_BLOCK].map(skillPath));
   for (const n of NO_BLOCK) {
-    assert.ok(!read(n).includes('<!-- am:'), n);
+    assert.ok(!read(n).replace(BLOCKS.ask.start, '').replace(BLOCKS.ask.end, '').includes('<!-- am:'), n);
     assert.ok(!BLOCKS.common.targets.includes(skillPath(n)) && !BLOCKS.art.targets.includes(skillPath(n)), n);
   }
+});
+
+// One source for how to ask and how to show files; its readers are an owner, an artist and a board user, so it names none of them.
+test('shared/ask.md holds two rules that name no reader, and each of its skills carries them once', () => {
+  const source = readFileSync(path.join(REPO_ROOT, BLOCKS.ask.source), 'utf8');
+  assert.match(source, /^- [^\n]+\n- [^\n]+\n$/);
+  assert.doesNotMatch(source, /\b(?:owner|artist|user)s?\b/i);
+  // The phrases also catch a hand-made copy with other words around them.
+  const once = [...source.trimEnd().split('\n'), 'as a pick from options', 'text is the absolute path as Windows writes it'];
+  for (const n of [...ART, ...NO_BLOCK]) for (const s of once) assert.equal(read(n).split(s).length, 2, `${n}: ${s}`);
+  const art = readFileSync(path.join(REPO_ROOT, BLOCKS.art.source), 'utf8');
+  for (const s of once) assert.ok(!art.includes(s), s);
 });
 
 // Shared blocks are written from shared/ by scripts/skills.mjs; a block edited in a SKILL.md alone fails here.
@@ -170,7 +185,7 @@ test('am:plan, am:do, am-auto:agent, am-auto:relay, am-util:land, am-util:update
 const AD_EXECUTE_TRIGGERS = ['피드백 채널 최신 지시서대로 작업', '지시서 ㄱㄱ', '지시서 읽어', '지시서 다시 읽어', '지시서 확인', '‘실무자’', '‘실무’', '실무자1', '실무자 2', '실무자 대기', '실무자2번. 대기.', '너는 실무자 2번이야', '이어서 작업', '계속 진행해', '013 지시서를 실행', '피드백/.../NNN_..._지시.md', 'FB §5 → 011 지시 실행'];
 test('am-art: ad-execute stops in Claude Code, ad-review stops in Codex, and Codex picks none of the other three on its own', () => {
   const text = read('ad-execute');
-  for (const s of [BLOCKS.common.start, BLOCKS.art.start, '${CLAUDE_PLUGIN_ROOT}', 'AskUserQuestion']) assert.ok(!text.includes(s), `ad-execute: ${s}`);
+  for (const s of [BLOCKS.common.start, BLOCKS.art.start, BLOCKS.ask.start, '${CLAUDE_PLUGIN_ROOT}', 'AskUserQuestion']) assert.ok(!text.includes(s), `ad-execute: ${s}`);
   assert.ok(!existsSync(path.join(skillDir('ad-execute'), 'agents', 'openai.yaml')), 'Codex may pick ad-execute on its own');
   const fm = frontmatter(text);
   assert.equal(fm['disable-model-invocation'], 'true');
@@ -316,7 +331,7 @@ test('am-art:ad-auto runs one ad-review 자동 round in a forked subagent, and i
   assert.ok(!('disable-model-invocation' in fm), 'model-invocable');
   assert.match(fm.description, /Claude Code 전용/);
   for (const s of ['am-art:ad-review', '`자동`', 'Skill tool', '검수할 문서 없음', '오너 대기 목록']) assert.ok(text.includes(s), s);
-  for (const s of [BLOCKS.common.start, BLOCKS.art.start, 'AskUserQuestion']) assert.ok(!text.includes(s), s);
+  for (const s of [BLOCKS.common.start, BLOCKS.art.start, BLOCKS.ask.start, 'AskUserQuestion']) assert.ok(!text.includes(s), s);
   const lines = text.split('\n');
   assert.match(lines[lines.indexOf('Argument: $ARGUMENTS') + 1], /^If you are not Claude Code \(for example Codex\): .*, and stop;/);
   assert.match(readFileSync(path.join(skillDir('ad-auto'), 'agents', 'openai.yaml'), 'utf8'), /allow_implicit_invocation: false/);

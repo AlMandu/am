@@ -11,7 +11,7 @@ The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rul
 - Hooks always exit 0; stdout is empty or exactly one JSON object; block with `hookSpecificOutput.permissionDecision: "deny"` plus a non-empty reason.
 - `plugin/hooks/hooks.json` is frozen byte for byte (SHA-256 pinned in `tests/gate.test.mjs`): changing a `hooks.json` makes every Codex user re-trust the hook. `plugin/hooks/hook.mjs` ends with no output and loads nothing for input whose `agent_type` starts with `am-auto:stage-`.
 - Shared copies: edit only the `plugin/` source of files that `auto/` and `util/` ship as copies (the gate, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `claude-opinion.mjs`, `antigravity-opinion.mjs`, `second-opinion.md`, `opinion-in-codex.md`; `COPIES` of `scripts/sync-shared.mjs`), then run `node scripts/sync-shared.mjs` (`--check` lists drift).
-- Skills: English bodies; frontmatter `description` and `argument-hint`, README and CHANGELOG in Korean. The common rules block is edited only in `shared/common.md` and written into every SKILL.md by `node scripts/skills.mjs`. Size limits are enforced by `tests/skills.test.mjs`. Refer to other skills as "the am:check skill", not by slash command.
+- Skills: English bodies; frontmatter `description` and `argument-hint`, README and CHANGELOG in Korean. The shared blocks are edited only in their sources (`shared/common.md`, `shared/art.md`, `shared/ask.md`); `node scripts/skills.mjs` writes each one into the skills that carry it (`BLOCKS` of that script). Size limits are enforced by `tests/skills.test.mjs`. Refer to other skills as "the am:check skill", not by slash command.
 - Model and effort: change values only in `models.json`, then run `node scripts/models.mjs` (it rewrites every frontmatter and code target; `--check` lists drift). Write models as aliases (`opus`), never full IDs.
 - The repository is public: company values (work folders, tool paths, page IDs, personal mail addresses) never go into it (`tests/art.test.mjs`).
 - Text sent to a model is English; what a person reads (script output, reports, README) is Korean.
@@ -37,6 +37,7 @@ Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep 
 - `auto/scripts/sessions.mjs`, the am-auto:sessions skill -> Rules, `Sessions report:`
 - The am:plan, am:do, am:check and am:commit skills (`commits.md`, `do-result.md`) -> Rules, `Commit record:` and `Do result:`
 - `art/`, `shared/art.md` -> Rules, ``Art plugin (`art/`):``
+- `shared/ask.md` -> Rules, `Skills:` and ``Art plugin (`art/`):``
 - `board/` -> Rules, ``Board plugin (`board/`):``
 - `orchestrator/`, or anything in `plugin/` or `auto/` it relies on (the gate, `shared/common.md`, the four am skills, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `antigravity-opinion.mjs`, `memory-guard.mjs`, `proc-tree.mjs`, `auto/flow/run.md`, `stage.mjs`) -> the whole Orchestrator plugin section, including its own `Progress news:` and `Worker and follower:`; orchestrator state and record files (`lock.json`, `worker.json`, `state.json`, `tasks.json`, `.gate` records) -> also Rules, `Sessions report:`
 
