@@ -756,6 +756,22 @@ test('settle --codex: the merge open before a check or commit stage must stay op
   const ff = await settled(forward);
   assert.equal(ff.ok, false);
   assert.match(ff.reason, /is gone/);
+  // 커밋 직후 기다리던 다른 작업이 자기 머지를 열거나 커밋까지 해도 이 커밋은 끝난 것이다. 점검 단계는 머지를 끝낼 수 없다.
+  for (const [stage, ok] of [['commit', true], ['check', false]]) {
+    const next = await mergedRepo(stage);
+    next.git(next.dir, 'commit', '-q', '--no-edit');
+    otherMerge(next);
+    const open = await settled(next);
+    assert.equal(open.ok, ok, `${stage}: ${open.reason}`);
+    if (!ok) assert.match(open.reason, /was replaced by/);
+    next.git(next.dir, 'commit', '-q', '-m', 'merge a');
+    assert.equal((await settled(next)).ok, ok, stage);
+  }
+  // 끝내지 않고 바뀐 머지는 커밋 단계에서도 멈춘다.
+  const swapped = await mergedRepo('commit');
+  swapped.git(swapped.dir, 'merge', '--abort');
+  otherMerge(swapped);
+  assert.match((await settled(swapped)).reason, /was replaced by/);
 });
 
 test('settle --codex: no usable record; bad arguments print the usage', async (t) => {

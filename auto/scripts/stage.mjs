@@ -882,6 +882,16 @@ function taskFamilies(am) {
 const waitsForFolder = (e) => isWaitNote(e) && (e.place === undefined || e.place === 'folder');
 
 /**
+ * Whether a task still waits for the repository folder, from its own event lines (copied run lines left out): its last such
+ * wait line is within graceMs and no `start`, `end` or `turn` note (its turn came: worktree.mjs) follows it.
+ */
+export function folderWaitOpen(events, { now = Date.now, graceMs = GRACE_MS } = {}) {
+  const own = events.filter((e) => e.src !== 'run');
+  const at = own.findLastIndex(waitsForFolder);
+  return at >= 0 && now() - timeOf(own[at]) <= graceMs && !own.slice(at + 1).some((e) => e.ev === 'start' || e.ev === 'end' || (e.ev === 'note' && e.stage === 'turn'));
+}
+
+/**
  * Where one task of the family `owner` stands: {name, live (the stage's name, or null), inWorktree (that stage works in the
  * worktree), gap (it is between two stages of the repository folder), waiting (it waits for that folder), seat (ms, else NaN)}.
  */
@@ -909,8 +919,7 @@ function memberState(cwd, owner, name, { now, alive, graceMs, staleMs, agentStal
       if (w && w.created === true && !w.closed && typeof w.original === 'string' && sameFolder(w.original, cwd)) gap = false;
     }
   }
-  const noteAt = own.findLastIndex(waitsForFolder);
-  const waiting = noteAt >= 0 && recent(own[noteAt]) && !own.slice(noteAt + 1).some((e) => e.ev === 'start' || e.ev === 'end' || (e.ev === 'note' && e.stage === 'turn'));
+  const waiting = folderWaitOpen(own, { now, graceMs });
   const lastFinal = own.findLastIndex((e) => e.ev === 'end' && !goesOn(GOES_ON, e));
   const seat = timeOf(own.slice(lastFinal + 1).find((e) => e.ev === 'start' || isWaitNote(e)));
   return { name, live: live ? s.stage || 'a' : null, inWorktree, gap, waiting, seat };
