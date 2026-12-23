@@ -17,11 +17,12 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 
 `am-auto:relay` 는 `am-auto:agent` 와 같되, 큰 작업의 부분을 부분마다 새 대화에 차례로 맡깁니다. Claude Code 에서는 구현 2회 이상인 작업의 부분마다 백그라운드 Claude Code 세션을 새로 띄우고, 부분마다 새 브랜치의 워크트리에서 계획·구현·점검해 그 브랜치에 커밋한 뒤, 끝에 실행한 폴더로 한 번 머지해 작업 전체를 점검·커밋합니다(구현 1회면 구현만 워크트리에서 하고 머지해 이어 갑니다). 맡긴 부분마다 시작, 약 5분마다의 진척도, 끝이 이 세션에 한 줄씩 나옵니다. Codex 에서는 백그라운드 세션 대신 단계마다 새 하위 에이전트를 띄워 같은 워크트리 흐름으로 돕니다(아래 "am-auto:relay").
 
-그 밖의 명령 다섯은 필요할 때만 씁니다.
+그 밖의 명령 여섯은 필요할 때만 씁니다.
 
 - `am-util:land`(am-util 플러그인, 따로 설치): 지금 브랜치를 대상 브랜치(생략하면 원격 기본 브랜치)에 합쳐 원격에 push 한 뒤, 지금 브랜치를 합친 커밋으로 옮깁니다. 커밋하지 않은 변경은 그대로 두며, 대상 쪽 변경과 겹치면 옮기지 않고 알립니다. 강제 push 는 하지 않습니다.
 - `am-util:update-branch`(am-util 플러그인, 따로 설치): 지금 브랜치를 최신 기준 브랜치(생략하면 원격 기본 브랜치, 예: `master`) 위로 옮깁니다. 커밋하지 않은 파일은 그대로 돌아오고, 옮기기 전 자리에 백업 브랜치를 남깁니다. push 는 하지 않습니다.
 - `am-util:tidy-commits`(am-util 플러그인, 따로 설치, 직접 입력할 때만): 아직 원격에 올리지 않은 커밋을 합치거나 다시 묶고, 작업 중 파일을 커밋에 접어 넣고, 제목을 고치고, 커밋에서 일부 파일을 나누고, 다른 브랜치로 체리픽합니다. 체리픽을 뺀 정리는 옮기기 전 자리에 백업 브랜치를 남기며, 강제 push 는 하지 않습니다(아래 "am-util:tidy-commits").
+- `am-util:worktree`(am-util 플러그인, 따로 설치): `am:plan` 으로 만든 계획을 새 작업 폴더(워크트리)와 새 브랜치에서 실행할 준비를 하고, 끝나면 `close` 로 작업 기록을 원래 폴더로 되돌리고 그 폴더를 지웁니다. 합치거나 push 하지 않습니다(아래 "am-util:worktree").
 - `am-util:git-sync`(am-util 플러그인, Claude Code 전용, 직접 입력할 때만): git 을 잘 모르는 아티스트용 도우미입니다. git 상태를 쉬운 말로 보여 주고, 내 작업만 골라 승인 뒤 커밋하며, 허락받았을 때만 push 합니다(아래 "am-util:git-sync").
 - `am-auto:sessions`(am-auto 플러그인): 이 PC 에서 오케스트레이터가 띄운 세션이 작업 폴더별로 지금 무엇을 하는지 한 번 보여 줍니다. 아무것도 바꾸거나 멈추지 않습니다.
 
@@ -66,7 +67,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 |---|---|---|
 | `am` | `am:plan`·`am:do`·`am:check`·`am:commit`, 커밋 게이트, 2차 의견 | Claude Code·Codex |
 | `am-auto` | `am-auto:agent`·`am-auto:relay`·`am-auto:sessions`(자동 실행과 세션 보기) | `agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용. Claude Code 에서는 am 이 함께 깔림 |
-| `am-util` | `am-util:land`·`am-util:update-branch`·`am-util:tidy-commits`, `am-util:git-sync`(Claude Code 전용) | Claude Code·Codex |
+| `am-util` | `am-util:land`·`am-util:update-branch`·`am-util:tidy-commits`·`am-util:worktree`, `am-util:git-sync`(Claude Code 전용) | Claude Code·Codex |
 | `am-orchestrator` | `am-orchestrator:run`(아래 "큰 작업: 오케스트레이터") | Claude Code 전용 |
 | `am-art` | Claude Code 에는 `am-art:ad-review`·`am-art:ad-auto`·`am-art:pipe-apply`·`am-art:log-compare`·`am-art:log-resume`, Codex 에는 `am-art:ad-execute` 만(아래 "아트 작업") | Claude Code·Codex, 아트 PC 에만 |
 | `am-board` | `am-board:board`(AD 통합 게시판 설치·켜기·끄기, 아래 "게시판") | Claude Code 전용, 파이썬 필요, 게시판을 쓰는 PC 에만 |
@@ -152,6 +153,8 @@ Claude Code 에서 0으로 나눌 때 오류 문구를 보여 주는 기능을 �
 | update-branch 전 자리로 되돌리기 | `/am-util:update-branch backup/<브랜치>-<시각>` | `$am-util:update-branch backup/<브랜치>-<시각>` |
 | 올리지 않은 커밋 정리 | `/am-util:tidy-commits [정리할 내용]` | `$am-util:tidy-commits [정리할 내용]` |
 | tidy-commits 전 자리로 되돌리기 | `/am-util:tidy-commits backup/<브랜치>-<시각>` | `$am-util:tidy-commits backup/<브랜치>-<시각>` |
+| 계획을 새 워크트리에서 실행할 준비 | `/am-util:worktree [slug]` | `$am-util:worktree [slug]` |
+| 준비한 워크트리 닫기 | `/am-util:worktree close [slug]` | `$am-util:worktree close [slug]` |
 | 아티스트용 git 상태·커밋·push·오류 설명 | `/am-util:git-sync [상태\|커밋\|올리기\|설명]` | Claude Code 전용 |
 | 돌고 있는 세션 보기 | `/am-auto:sessions` | Claude Code 전용 |
 | AD 게시판 설치·켜기·끄기·상태 | `/am-board:board [설치\|켜기\|끄기\|상태\|설정\|링크\|링크해제]` | Claude Code 전용 |
@@ -326,9 +329,9 @@ am-util 플러그인의 명령입니다(Claude Code·Codex).
 - 기준 브랜치 위에 서 있으면 새 브랜치 이름을 묻고(추천 이름 하나), 그 브랜치를 만들어 진행합니다. 작업 중 파일과 로컬 커밋은 새 브랜치로 따라갑니다. Unity 프로젝트면 에디터를 켜 둔 채 진행합니다. 시작할 때 끝날 때까지 에디터 창으로 전환하지 말라고 한 줄 알리고(답을 기다리지 않음), 끝 답에 디스크에서 바뀐 씬을 다시 불러올지 물으면 다시 불러오기를 고르라고 적습니다. 에디터가 파일을 잡고 있어 rebase 가 실패하면 에디터를 닫고 다시 실행하라고 알립니다.
 - 먼저 원격의 최신 기준 브랜치를 받고, 로컬 기준 브랜치를 원격과 똑같이 맞춥니다(체크아웃 없이). 로컬 기준 브랜치에만 있던 커밋은 그 브랜치에서 빠지며, 답에 옮기기 전 위치와 빠진 커밋 목록을 보여 줘 되찾을 수 있게 합니다. 다른 작업 폴더가 기준 브랜치를 열어 두어 옮길 수 없으면, 내 브랜치는 그대로 원격의 최신 기준 위로 옮기고 그 폴더 위치를 알립니다.
 - 커밋하지 않은 파일(새 파일 포함)은 잠깐 "WIP 임시" 커밋에 담아 함께 옮긴 뒤 풀어 되돌립니다. 되돌린 파일은 모두 스테이징되지 않은 상태가 됩니다. 이 임시 커밋은 커밋 게이트를 거치지 않습니다.
-- 옮기기 전 자리에 `backup/<브랜치>-<시각>` 브랜치를 남깁니다. 커밋하지 않은 파일이 있었다면 백업은 그 임시 커밋을 가리키므로, 백업 브랜치는 올리거나(push) 합치지 마세요. 같은 대화에서 "백업으로 돌려줘"라고 하거나 `/am-util:update-branch backup/<브랜치>-<시각>` 처럼 백업 이름을 주면, 원래 브랜치를 실행 전 자리로 되돌리고 그때의 작업 중 파일까지 스테이징되지 않은 상태로 돌려줍니다. 되돌리기 직전 상태(옮긴 커밋과 그 뒤 고친 파일)는 새 `backup/` 브랜치로 남기고 그 이름을 알리므로, 그 이름을 주면 되돌리기도 되돌릴 수 있습니다. 백업 브랜치는 지우지 않으니 필요 없으면 직접 지우세요.
+- 옮기기 전 자리에 `backup/<브랜치>-<시각>` 브랜치를 남깁니다. 커밋하지 않은 파일이 있었다면 백업은 그 임시 커밋을 가리키므로, 백업 브랜치는 올리거나(push) 합치지 마세요. 같은 대화에서 "백업으로 돌려줘"라고 하거나 `/am-util:update-branch backup/<브랜치>-<시각>` 처럼 백업 이름을 주면, 원래 브랜치를 실행 전 자리로 되돌리고 그때의 작업 중 파일까지 스테이징되지 않은 상태로 돌려줍니다. 되돌리기 직전 상태(옮긴 커밋과 그 뒤 고친 파일)는 새 `backup/` 브랜치로 남기고 그 이름을 알리므로, 그 이름을 주면 되돌리기도 되돌릴 수 있습니다. 되돌리기 직전에 커밋하지 않은 파일은 폴더가 아니라 그 새 백업에 들어 있고, 그 이름을 주면 돌아옵니다. `am-util:tidy-commits` 가 접기 전에 남긴 백업을 주면 아무것도 바꾸지 않고 멈춰, 그 백업 이름으로 `am-util:tidy-commits` 를 부르라고 알립니다. 백업 브랜치는 지우지 않으니 필요 없으면 직접 지우세요.
 - 충돌이 나면 파일마다 양쪽이 무엇을 바꿨는지 보여 주고 "중단" 또는 "맡기기(어느 쪽을 살릴지)"를 묻습니다. 씬·프리팹·바이너리 파일은 한쪽을 통째로 고릅니다. 확신이 없으면 중단해 원래대로 돌립니다.
-- 지금 브랜치를 이미 원격에 올려 두었다면, 옮긴 뒤 다시 올리려면 강제 push 가 필요하다고 알리기만 합니다.
+- 지금 브랜치를 이미 원격에 올려 두었다면, 옮기기 전에 "옮기고 나면 강제 push 없이는 같은 원격 브랜치에 다시 올릴 수 없다"고 설명하고 계속할지 묻습니다. 멈추면 아무것도 옮기지 않습니다. 올리지 않은 브랜치에서는 묻지 않습니다. 옮긴 뒤 강제 push 없이 넣는 길은 일이 다 됐을 때의 `am-util:land` 입니다. 원격에만 다른 사람의 커밋이 있으면 강제 push 도 land 도 권하지 않고, 그 커밋이 지금 브랜치에 없다고 알립니다.
 
 ### `am-util:tidy-commits`: 올리지 않은 커밋 정리
 
@@ -347,9 +350,9 @@ am-util 플러그인의 명령입니다(Claude Code·Codex). 말로는 불리지
 
 - 다시 묶기, 나누기, 맞는 이전 커밋에 접기와 일부 파일을 빼는 정리는 이전 커밋 → 새 커밋 계획을 먼저 보여 주고 승인을 기다립니다. 범위를 말한 합치기와 제목 고치기는 바로 실행하고, 끝난 뒤 이전 → 새 커밋을 보고합니다.
 - 지금 폴더의 파일은 건드리지 않아 Unity 에디터를 켜 둔 채 쓸 수 있습니다. 지금 브랜치로 체리픽할 때만 맨 끝에 이 폴더의 파일이 바뀌고, 그때는 에디터로 돌아가 바뀐 씬을 다시 불러오라고 알립니다.
-- 그대로 두는 커밋의 메시지는 본문까지 한 글자도 바꾸지 않고, 제목을 고칠 때도 본문은 남습니다. 본문까지 바꾸려면 메시지 전체를 바꿔 달라고 요청합니다. 작성자와 작성 시각은 원래 값을 이어받습니다.
+- 그대로 두는 커밋의 메시지는 본문까지 한 글자도 바꾸지 않고, 제목을 고칠 때도 본문은 남습니다. 본문까지 바꾸려면 메시지 전체를 바꿔 달라고 요청합니다. 새로 쓰는 메시지는 `am:commit` 처럼 저장소의 방식과 사용자·프로젝트 지침을 따르고, Claude 공동 작성 표시를 넣을지 말지도 그 지침대로 합니다. 작성자와 작성 시각은 원래 값을 이어받습니다.
 - 체리픽을 뺀 정리는 브랜치를 옮기기 전에 새 커밋의 최종 파일 내용이 예상과 같은지 확인하고, 다르면 아무것도 옮기지 않고 멈춥니다.
-- 체리픽을 뺀 정리는 옮기기 전 자리에 `backup/<브랜치>-<시각>` 브랜치를 남기고 이름을 알립니다. 체리픽은 대상 브랜치에 커밋을 더하기만 해 백업을 남기지 않습니다. `/am-util:tidy-commits backup/<브랜치>-<시각>` 처럼 그 이름을 주면 브랜치를 그 자리로 되돌립니다(파일은 바뀌지 않습니다). 접기의 백업은 "WIP 임시" 커밋을 가리키므로 올리거나(push) 합치지 마세요. 백업 브랜치는 지우지 않으니 필요 없으면 직접 지우세요.
+- 체리픽을 뺀 정리는 옮기기 전 자리에 `backup/<브랜치>-<시각>` 브랜치를 남기고 이름을 알립니다. 체리픽은 대상 브랜치에 커밋을 더하기만 해 백업을 남기지 않습니다. `/am-util:tidy-commits backup/<브랜치>-<시각>` 처럼 그 이름을 주면 브랜치를 그 자리로 되돌립니다(파일은 바뀌지 않습니다). 지금 폴더의 파일이 백업과 다르면 되돌리지 않고 멈춰 그 파일과 방법을 알립니다. 접은 뒤 브랜치를 최신화했다면 먼저 `am-util:update-branch` 로 최신화 전 백업으로 되돌린 다음 이 백업을 주세요. 접기의 백업은 "WIP 임시" 커밋을 가리키므로 올리거나(push) 합치지 마세요. `am-util:update-branch` 의 임시 커밋이 든 백업을 주면 아무것도 바꾸지 않고 멈춰, 그 백업 이름으로 `am-util:update-branch` 를 부르라고 알립니다. 백업 브랜치는 지우지 않으니 필요 없으면 직접 지우세요.
 - 다음 경우에는 고치지 않고 멈춥니다: 범위에 이미 원격에 있는 커밋이 있을 때, 범위에 병합 커밋이 있을 때, rebase·병합·체리픽이 진행 중일 때, 다시 묶을 때 한 파일을 바꾼 커밋들이 두 묶음에 걸칠 때, 접을 파일의 스테이지된 내용과 작업본이 다를 때.
 - 원격을 받아 오지 못하면 멈추지 않고 마지막으로 받아 둔 상태로 확인해 계속하며, 답에 그렇게 했다고 적습니다.
 - 다시 만든 커밋은 서명이 빠집니다. 서명이 있던 커밋은 답에 적습니다.
@@ -357,14 +360,26 @@ am-util 플러그인의 명령입니다(Claude Code·Codex). 말로는 불리지
 - 커밋 명령을 쓰지 않으므로 커밋 게이트를 거치지 않습니다.
 - 강제 push 는 하지 않고, push 는 체리픽에서 요청했을 때만 합니다. 거절되면 알리기만 합니다.
 
+### `am-util:worktree`: 계획을 새 워크트리에서 실행할 준비와 정리
+
+am-util 플러그인의 명령입니다(Claude Code·Codex). `/am-util:worktree [slug]`(Codex 는 `$am-util:worktree`)로 부르거나, "새 워크트리를 만들어서 am:do 로 실행할 준비해줘" 처럼 말해도 불립니다. slug 를 생략하면 이 대화에서 쓰던 것을 쓰고, 없으면 묻습니다. 계획 문서가 없으면 멈추고 `am:plan` 을 권합니다.
+
+- 준비: 지금 커밋에서 `.claude/worktrees/<slug>` 폴더에 `feature/<slug>` 브랜치의 워크트리를 만들고, 계획 폴더와 `am-gate.json` 을 복사한 뒤, 게이트를 한 번 돌려 시작 상태를 보고합니다. Claude Code 에서는 세션을 그 폴더로 옮기고, Codex 에서는 그 폴더에서 새 세션을 열라고 알립니다. 커밋하지 않은 변경은 따라가지 않으며 몇 개인지 알립니다. 같은 폴더나 브랜치가 이미 있으면 멈춥니다.
+- 다음 단계: 그 폴더에서 `am:do <slug>`, am-auto 를 설치했다면 `am-auto:agent <slug>` 를 부릅니다. 커밋한 뒤 합치려면 그 폴더에서 `am-util:land` 를 부르고(원격에 push 까지 합니다), 그다음 원래 폴더에서 `close` 합니다.
+- `am-auto:relay` 와의 차이: relay 는 같은 자리(`.claude/worktrees/<slug>`)에 `feat/<slug>` 브랜치의 워크트리를 스스로 만듭니다. 그래서 이 명령으로 준비할 필요가 없고 원래 폴더에서 부릅니다. 이미 준비했다면 먼저 `close` 하세요.
+- `close` 가 아무것도 지우지 않고 멈추는 경우: 그 폴더 안에 다른 워크트리가 있을 때(경로와 브랜치, 할 일을 알림), 커밋하지 않은 변경이나 새 파일이 있을 때, 브랜치 없이 커밋 위에 서 있을 때(detached HEAD).
+- `close` 가 되돌리는 기록: `.am/` 아래 모든 작업 폴더(부분·상위·후속 계획 포함)의 바로 아래 파일을 원래 폴더로 복사합니다. 양쪽 내용이 다른 파일은 한 목록으로 모아 한 번 묻고, 파일별로 고를 수 있습니다. 덮어쓴 원래 폴더의 파일은 되살릴 수 없고, 고르지 않은 워크트리 쪽 내용은 폴더와 함께 지워집니다.
+- `close` 가 되돌리지 않는 것: 더 깊은 하위 폴더, git 이 무시하는 로컬 설정 파일 등은 이름을 보여 주고 지워도 되는지 묻습니다. 승인하지 않으면 기록만 되돌리고 폴더는 남깁니다.
+- `close` 뒤: 브랜치는 남기고 합치지 않으며, 아직 합쳐지지 않았으면 알립니다. 닫은 뒤에 합치려면 원래 폴더에서 `feature/<slug>` 를 체크아웃한 다음 `am-util:land` 를 부릅니다. Windows 에서 다른 프로그램이 파일을 잡고 있어 폴더가 남으면, 그 프로그램을 닫고 폴더를 직접 지우라고 알립니다.
+
 ### `am-util:git-sync`: 아티스트용 git 도우미
 
 am-util 플러그인의 명령입니다(Claude Code 전용). 말로는 불리지 않으니 `/am-util:git-sync [상태|커밋|올리기|설명]` 을 직접 입력합니다. 인자가 없으면 이 대화 내용에서 고르고, 애매하면 묻습니다. 아트 저장소가 아니어도 씁니다.
 
 - `상태`(기본): 앞섬/뒤처짐과 바뀐 파일을 내 작업 / 저절로 바뀐 것 / 모르는 것으로 나눠 쉬운 말로 보여 줍니다.
 - `커밋`: 내 작업만 하나씩 스테이징해 목록과 메시지를 보여 준 뒤 "제가 할까요, 직접 하실래요?" 를 묻습니다.
-- `올리기`: 이 대화에서 올려 달라고 했을 때만 push 하고, 나갈 커밋에 코드 파일이 섞이면 멈춥니다. 강제 push 는 하지 않습니다.
-- `설명`: 붙여 넣은 충돌·리베이스 오류 메시지를 쉬운 말로 설명하고 중단(`--abort`)을 먼저 권합니다.
+- `올리기`: 이 대화에서 올려 달라고 했을 때만 push 하고, 나갈 커밋에 코드 파일이 섞이면 멈춥니다. 올리기 전에 원격과 비교해, 원격에만 있는 커밋이 있으면 push 하지 않고 원인에 맞는 길을 알려 줍니다: 기본 브랜치 위면 `am-util:update-branch`, 최신화로 내 커밋이 옮겨진 것이면 마스터 반영(일이 다 됐을 때)이나 개발자에게 묻기, 그 밖이면 개발자에게 묻기. 강제 push 는 하지 않습니다.
+- `설명`: 붙여 넣은 충돌·리베이스 오류 메시지를 쉬운 말로 설명하고 중단(`--abort`)을 먼저 권합니다. push 가 거부됐다는 메시지면 `올리기` 와 같은 비교로 이유와 길을 알려 줍니다.
 - 최신화와 마스터 반영은 `am-util:update-branch`·`am-util:land` 를 직접 입력하라고 안내합니다.
 - 저절로 바뀌는 파일 패턴 목록은 저장소마다 `<CLAUDE_CONFIG_DIR 또는 ~/.claude>/am/git-sync.json` 에 있고, 아티스트가 "저절로 바뀐 거야" 라고 확인한 파일만 승인 뒤 더합니다. 저장소마다 처음 쓸 때 예전 art.json 의 `autoChanged` 목록을 한 번 가져옵니다(art.json 은 바꾸지 않습니다).
 
@@ -772,7 +787,7 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 
 - `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex·Antigravity 2차 의견 스크립트(`codex-opinion.mjs`·`antigravity-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), Codex 안에서 검토자를 부르는 절차 글(`opinion-in-codex.md`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
 - `auto/`(am-auto, am 필요): 스킬 셋(`agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달, Codex relay 의 단계 규칙 준비·확인 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`, 두 도구 공용), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
-- `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
+- `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`worktree`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - `board/`(am-board, Claude Code 전용, 파이썬 필요): 스킬 `board`, 게시판 앱(`app/`, 파이썬 서버·글쓰기 도구·전달), 설치·설정·켜기·끄기 스크립트(`scripts/board-setup.mjs`).
 - 사본: `plugin/` 의 게이트·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다(Codex 절차 글 `opinion-in-codex.md` 도 함께). `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).

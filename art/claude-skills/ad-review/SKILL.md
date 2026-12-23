@@ -81,4 +81,4 @@ Short: one table, the path list, the next step.
 - In `시험` mode, end with a table comparing what this run wrote with the real past documents the owner names (verdict words, re-measurement done, form kept).
 
 ## Never
-Generate images (a smaller game copy is made only with `make_dropin.py`); write into `gameRoot`; edit the rule documents (`00`~`04`, `README.md`, `CLAUDE.md`, `AGENTS.md`); overwrite a canonical file; delete recursively (use the recycle bin); commit without owner approval; instruct with impression adjectives (give the measured range and numbers); instruct only in chat (the worker cannot see chat: always a file in the feedback channel).
+Generate images (a smaller game copy is made only with `make_dropin.py`); write into `gameRoot`; edit the rule documents (`00`~`04`, `README.md`, `CLAUDE.md`, `AGENTS.md`); overwrite a canonical file, except the approved replacement of Step 7 (after owner approval and a backup); delete recursively (use the recycle bin); commit without owner approval; instruct with impression adjectives (give the measured range and numbers); instruct only in chat (the worker cannot see chat: always a file in the feedback channel).
