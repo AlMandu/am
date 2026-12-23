@@ -345,7 +345,7 @@ test('findAm gives every enabled am with the Codex script; findOrchestrator only
 });
 
 // A fake core am in dir: manifest (an object, or a raw string for a broken file) and the plan skill.
-function core(dir, manifest = { name: 'am', version: '0.1.74' }, plan = true) {
+function core(dir, manifest = { name: 'am', version: '0.1.76' }, plan = true) {
   mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
   writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
   if (plan) {
@@ -367,13 +367,13 @@ function installedAuto() {
 test('findCore: a dev sibling wins without reading the list; one installed am from the list', () => {
   const { base } = installedAuto();
   const repo = path.join(base, 'repo');
-  const dev = core(path.join(repo, 'plugin'), { name: 'am', version: '0.1.74' });
+  const dev = core(path.join(repo, 'plugin'), { name: 'am', version: '0.1.76' });
   const r = findCore(path.join(repo, 'auto'), { list: () => assert.fail('the list must not be read') });
-  assert.deepEqual(r, { root: dev, source: 'dev', version: '0.1.74' });
+  assert.deepEqual(r, { root: dev, source: 'dev', version: '0.1.76' });
 
   const { auto, cache } = installedAuto();
-  const one = core(path.join(cache, '0.1.74'));
-  assert.deepEqual(findCore(auto, { list: () => [{ id: 'am@am-workflow', enabled: true, installPath: one }] }), { root: one, source: 'list', version: '0.1.74' });
+  const one = core(path.join(cache, '0.1.76'));
+  assert.deepEqual(findCore(auto, { list: () => [{ id: 'am@am-workflow', enabled: true, installPath: one }] }), { root: one, source: 'list', version: '0.1.76' });
   // Two entries for the same folder count as one (letter case too on Windows).
   const same = process.platform === 'win32' ? one.toUpperCase() : `${one}${path.sep}`;
   const two = [{ id: 'am@a', enabled: true, installPath: one }, { id: 'am@b', enabled: true, installPath: same }];
@@ -382,7 +382,7 @@ test('findCore: a dev sibling wins without reading the list; one installed am fr
 
 test('findCore: install, enable and keep-one errors from the list', () => {
   const { auto, cache } = installedAuto();
-  const a = core(path.join(cache, '0.1.74'));
+  const a = core(path.join(cache, '0.1.76'));
   const b = core(path.join(auto, '..', '..', 'other-am'));
   const off = findCore(auto, { list: () => [{ id: 'am@am-workflow', enabled: false, installPath: a }] });
   assert.match(off.error, /claude plugin enable am@am-workflow/);
@@ -400,7 +400,7 @@ test('findCore: install, enable and keep-one errors from the list', () => {
 
 test('findCore: without the list, the highest cache sibling not marked orphaned; else an error', () => {
   const { auto, cache } = installedAuto();
-  core(path.join(cache, '0.1.74'));
+  core(path.join(cache, '0.1.76'));
   const best = core(path.join(cache, '0.1.100'), { name: 'am', version: '0.1.100' });
   const orphan = core(path.join(cache, '0.2.0'), { name: 'am', version: '0.2.0' });
   writeFileSync(path.join(orphan, '.orphaned_at'), '1');
@@ -416,10 +416,10 @@ test('findCore: the minimum version, and a version that cannot be read', () => {
     const root = core(path.join(cache, 'x'), manifest);
     return { root, r: findCore(auto, { list: () => [{ id: 'am@am-workflow', enabled: true, installPath: root }] }) };
   };
-  const low = at({ name: 'am', version: '0.1.73' });
-  assert.ok(low.r.error.includes('0.1.73') && low.r.error.includes(low.root) && low.r.error.includes(AM_MIN_VERSION), low.r.error);
+  const low = at({ name: 'am', version: '0.1.75' });
+  assert.ok(low.r.error.includes('0.1.75') && low.r.error.includes(low.root) && low.r.error.includes(AM_MIN_VERSION), low.r.error);
   assert.match(low.r.error, /claude plugin marketplace update am-workflow.*claude plugin update am@am-workflow/);
-  assert.equal(at({ name: 'am', version: '0.1.74' }).r.version, '0.1.74');
+  assert.equal(at({ name: 'am', version: '0.1.76' }).r.version, '0.1.76');
   assert.equal(at({ name: 'am', version: '0.1.100' }).r.version, '0.1.100');
   assert.ok(versionKey('0.1.100') > versionKey('0.1.67'));
   assert.match(at({ name: 'am' }).r.error, /version unreadable/);
@@ -436,12 +436,12 @@ test('findCore in Codex: the dev sibling, else the highest cache sibling, never 
   const codex = { codex: true, list: () => assert.fail('the list must not be read') };
   const { base } = installedAuto();
   const repo = path.join(base, 'repo');
-  const dev = core(path.join(repo, 'plugin'), { name: 'am', version: '0.1.75' });
-  assert.deepEqual(findCore(path.join(repo, 'auto'), codex), { root: dev, source: 'dev', version: '0.1.75' });
+  const dev = core(path.join(repo, 'plugin'), { name: 'am', version: '0.1.76' });
+  assert.deepEqual(findCore(path.join(repo, 'auto'), codex), { root: dev, source: 'dev', version: '0.1.76' });
 
   const { auto, cache } = installedAuto();
-  const first = core(path.join(cache, '0.1.75'), { name: 'am', version: '0.1.75' });
-  assert.deepEqual(findCore(auto, codex), { root: first, source: 'cache', version: '0.1.75' });
+  const first = core(path.join(cache, '0.1.76'), { name: 'am', version: '0.1.76' });
+  assert.deepEqual(findCore(auto, codex), { root: first, source: 'cache', version: '0.1.76' });
   const best = core(path.join(cache, '0.1.100'), { name: 'am', version: '0.1.100' });
   const orphan = core(path.join(cache, '0.2.0'), { name: 'am', version: '0.2.0' });
   writeFileSync(path.join(orphan, '.orphaned_at'), '1');
@@ -454,16 +454,16 @@ test('findCore in Codex: its own minimum version, and errors that name codex com
   assert.ok(!none.root);
   assert.match(none.error, /codex plugin add am@am-workflow.*new session/);
   assert.doesNotMatch(none.error, /claude plugin|\n/);
-  for (const version of ['0.1.74', '1.x']) {
+  for (const version of ['0.1.75', '1.x']) {
     const { auto, cache } = installedAuto();
-    const root = core(path.join(cache, '0.1.74'), { name: 'am', version });
+    const root = core(path.join(cache, '0.1.76'), { name: 'am', version });
     const { error } = findCore(auto, codex);
     assert.ok(error.includes(root) && error.includes(AM_MIN_VERSION_CODEX), error);
     assert.match(error, /codex plugin marketplace upgrade am-workflow.*codex plugin remove am@am-workflow.*codex plugin add am@am-workflow.*new session/);
     assert.doesNotMatch(error, /claude plugin|\n/);
   }
   const { base } = installedAuto();
-  core(path.join(base, 'plugin'), { name: 'am', version: '0.1.74' });
+  core(path.join(base, 'plugin'), { name: 'am', version: '0.1.75' });
   assert.match(findCore(path.join(base, 'auto'), codex).error, /update this repository/);
 });
 

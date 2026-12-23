@@ -16,6 +16,8 @@
 // FAKE_CLAUDE_OPINION(ok|fail|empty|hang|orphan)이 있으면 claude-opinion.mjs 용 2차 의견 세션처럼 군다: stdin 을 읽고
 // FAKE_CLAUDE_OPINION_LOG 에 { argv, stdin, mcp, env } 한 줄을 남기고, ok 는 FAKE_CLAUDE_ANSWER 를 출력하고, hang·orphan 은 FAKE_CLAUDE_PID 에 pid 를 쓰고 기다린다.
 // `plugin list --json` 은 FAKE_PLUGIN_LIST 를 그대로 출력하고(없으면 모르는 명령으로 실패), 호출 기록에 남기지 않는다.
+// `-p /usage`(reviewers.mjs)는 FAKE_CLAUDE_USAGE 를 그대로 출력하고(없으면 여유 있는 사용량), 'hang' 이면 멈추고 'fail' 이면 실패한다.
+// 받은 { tool, pid, cwd, argv, claudecode } 는 FAKE_USAGE_LOG 에 한 줄로 남기고, 아래의 단계 세션 기록은 건드리지 않는다.
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,6 +28,7 @@ if (argv.includes('--version')) {
   process.stdout.write('2.1.290 (fake)\n');
   process.exit(0);
 }
+if (argv[0] === '-p' && argv[1] === '/usage') await usageReply(process.env.FAKE_CLAUDE_USAGE);
 if (process.env.FAKE_CLAUDE_OPINION) await opinion(process.env.FAKE_CLAUDE_OPINION);
 if (argv[0] === 'plugin' && argv[1] === 'list') {
   if (process.env.FAKE_PLUGIN_LIST === undefined) {
@@ -263,6 +266,19 @@ if (phase && (scenario.leaveChild || []).includes(phase)) {
   writeFileSync(path.join(stateDir, `fake-left-${phase}.pid`), String(child.pid));
 }
 process.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session, total_cost_usd: 0.01, num_turns: 3, permission_denials: denials })}\n`);
+
+/** `/usage` 의 답. 끝나거나 영원히 기다린다. */
+async function usageReply(usage) {
+  if (process.env.FAKE_USAGE_LOG) appendFileSync(process.env.FAKE_USAGE_LOG, `${JSON.stringify({ tool: 'claude', pid: process.pid, cwd: process.cwd(), argv, claudecode: process.env.CLAUDECODE ?? null })}\n`);
+  process.stderr.write('account secret-account\n');
+  if (usage === 'fail') process.exit(1);
+  if (usage === 'hang') {
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
+  }
+  process.stdout.write(usage ?? JSON.stringify({ type: 'result', local_command: 'usage', result: 'Account: secret-account\n\nCurrent session: 3% used\n', session_id: 'secret-account' }));
+  process.exit(0);
+}
 
 /** claude-opinion.mjs 용 2차 의견 세션. 끝나거나 영원히 기다리며, 아래의 단계 세션 처리로는 돌아가지 않는다. */
 async function opinion(mode) {

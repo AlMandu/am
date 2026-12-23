@@ -83,7 +83,7 @@ test('구현은 am:do 로 부르고, 묻는 자리는 am-auto:multi 와 같은 �
   assert.ok(impl.includes(SEARCH_NOTE('t01-a')), '구현 세션도 검색어를 적는다');
   const plan = sys('/am:plan Plan task');
   assert.ok(plan.includes(SEARCH_NOTE('t01-a')), '계획 세션이 검색어를 적는다');
-  assert.match(plan, /the Codex and Antigravity second-opinion commands of the skill's rules, with their brief saved as \.am\/t01-a\/opinion-<round>\.md[\s\S]*those two second-opinion commands are the only exception/);
+  assert.match(plan, /the second-opinion commands of the skill's rules \(the reviewer check, Codex and Antigravity\), with their brief saved as \.am\/t01-a\/opinion-<round>\.md[\s\S]*those second-opinion commands are the only exception/);
   assert.match(plan, /take your recommendation, record it under Decisions in plan\.md[\s\S]*\(자동 결정\) in a Korean plan[\s\S]*Leave a decision open only when the plan cannot avoid one of the following/);
   assert.match(sys('Split the design document'), /Do not ask about technical choices: the plan step of each task settles them/);
   const report = readFileSync(path.join(r.runDir(), 'report.md'), 'utf8');
@@ -217,7 +217,7 @@ test('am 을 업데이트한 뒤 doctor 없이 이어 가면 split·run 이 설�
   const manifest = path.join(newer, '.claude-plugin', 'plugin.json');
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '99.0.0' }));
   const list = (...roots) => JSON.stringify([{ id: 'other@x', enabled: true, installPath: PLUGIN }, ...roots.map((p) => ({ id: 'am@am-workflow', enabled: true, installPath: p })), { id: 'am@old', enabled: false, installPath: PLUGIN }, { id: 'am@synced', enabled: true, installPath: '' }]); // 다른 곳에 가려진 동기화 사본은 경로가 비어 있다
-  const OPINION_SCRIPTS = ['codex-opinion.mjs', 'antigravity-opinion.mjs'];
+  const OPINION_SCRIPTS = ['reviewers.mjs', 'codex-opinion.mjs', 'antigravity-opinion.mjs'];
   const rule = (root, name) => `Bash(node "${path.join(root, 'scripts', name)}" *)`;
   // 목록을 읽지 못하면 기록된 am 을 그대로 쓰고 알린다
   const s = r.orch('split', path.join(r.repo, 'docs', 'design.md'));

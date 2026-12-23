@@ -30,7 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findOnPath, killTree } from '../hooks/gate.mjs';
-import { MAX_BRIEF_BYTES, checkBrief } from './codex-opinion.mjs';
+import { MAX_BRIEF_BYTES, checkBrief, reviewerNameLine } from './codex-opinion.mjs';
 import { FRONTMATTER, OPINION_MODELS, USER_EFFORTS, frontmatterModels, readUserModels, resolveOwn, userModelsFile } from './user-models.mjs';
 
 const WIN = process.platform === 'win32';
@@ -72,7 +72,7 @@ export const NO_SESSION_NOTE = 'No Claude session id came back; a later round ca
 export { checkBrief };
 
 /** The line that tells a reviewer which of the two Claude reviewers it is. */
-export const reviewerName = (as) => `You are Claude ${as}, one of two Claude reviewers that answer this brief independently.`;
+export const reviewerName = (as) => reviewerNameLine('Claude', as);
 
 /** The fixed claude flags; only model and effort change, and both must be known values. noProjectSettings leaves the repository's settings out. */
 export function claudeArgs(mcpFile, { model, effort }, { noProjectSettings = false } = {}) {

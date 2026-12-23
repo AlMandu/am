@@ -5,7 +5,7 @@
 // stage gets its own allow list and everything else is denied (the commit stage's git may also run in a checked-out submodule
 // with `git -C <.gitmodules path>`). On every tool call it also binds the task's open stage
 // record .am/<slug>/stage.json (written by scripts/agent-stage.mjs) to the agent that first used it and touches the record
-// as a heartbeat. The plan stage may run codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
+// as a heartbeat. The plan stage may run reviewers.mjs, codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
 // (outside the repository) or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
 // A Write of the task's commit message file (branch-message.txt, commit-message.txt) is refused when its subject is too long or
 // the line after it is not empty (messageProblem of stage.mjs).
@@ -321,11 +321,11 @@ function pushArgs(rest) {
 function opinionScript(args, { slug, pluginRoots, coreRoots = [] }) {
   const [script, brief, ...more] = args;
   const is = (roots, name) => roots.some((r) => script === `${r}/scripts/${name}`);
-  const which = ['codex-opinion.mjs', 'antigravity-opinion.mjs'].find((name) => is([...pluginRoots, ...coreRoots], name)) ?? (is(pluginRoots, 'claude-opinion.mjs') ? 'claude-opinion.mjs' : null);
+  const which = ['reviewers.mjs', 'codex-opinion.mjs', 'antigravity-opinion.mjs'].find((name) => is([...pluginRoots, ...coreRoots], name)) ?? (is(pluginRoots, 'claude-opinion.mjs') ? 'claude-opinion.mjs' : null);
   const briefOk = typeof brief === 'string' && new RegExp(`^\\.am/${slug}/[\\w.-]+\\.md$`).test(brief) && !brief.includes('..');
-  const moreOk = more.length === 0 || (which === 'claude-opinion.mjs' && more.length === 2 && more[0] === '--as' && ['1', '2'].includes(more[1]));
-  if (which && briefOk && moreOk) return allow(`am stage hook: the ${which} second opinion is allowed`);
-  return deny(`am stage hook: the plan stage runs node only for this plugin's or the am plugin's scripts/codex-opinion.mjs or scripts/antigravity-opinion.mjs, or this plugin's scripts/claude-opinion.mjs (path with /), with a brief .am/${slug}/<name>.md (and --as 1 or 2 for claude-opinion.mjs).`);
+  const moreOk = more.length === 0 || (which !== 'reviewers.mjs' && more.length === 2 && more[0] === '--as' && ['1', '2'].includes(more[1]));
+  if (which && briefOk && moreOk) return allow(`am stage hook: the second-opinion script ${which} is allowed`);
+  return deny(`am stage hook: the plan stage runs node only for this plugin's or the am plugin's scripts/reviewers.mjs, scripts/codex-opinion.mjs or scripts/antigravity-opinion.mjs, or this plugin's scripts/claude-opinion.mjs (path with /), with a brief .am/${slug}/<name>.md (and, except for reviewers.mjs, --as 1 or --as 2).`);
 }
 
 /** Whether the words after `node` are exactly `<plugin root>/scripts/worktree.mjs trial|untrial <slug>` of this plugin. */
@@ -358,7 +358,7 @@ function trialFile(input, { slug, root, cwd }) {
 }
 
 /**
- * The am folders whose codex-opinion.mjs and antigravity-opinion.mjs the plan stage may run besides this plugin's, each as given and real, with `/`:
+ * The am folders whose reviewers.mjs, codex-opinion.mjs and antigravity-opinion.mjs the plan stage may run besides this plugin's, each as given and real, with `/`:
  * the record's `core` when it is an absolute am folder outside the repository (real paths), and the development sibling
  * `<pluginRoot>/../plugin` when it is am. A candidate whose real path cannot be read is dropped.
  */

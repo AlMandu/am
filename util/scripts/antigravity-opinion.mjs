@@ -10,7 +10,8 @@
 //   rule and the deny rules loaded.
 // Web search stays open (agy cannot turn it off): the search words found in the run are printed before the answer.
 // Called by the common rules of the am skills:
-//   node antigravity-opinion.mjs <brief .md file under .am/> [--resume=<Antigravity session id>]
+//   node antigravity-opinion.mjs <brief .md file under .am/> [--as 1|2] [--resume=<Antigravity session id>]
+//   (`--as N` names the reviewer Antigravity N, for two Antigravity reviewers of the same brief)
 // Output: `Antigravity session: <id>` (a note that does not start that way when none came back), one
 // `Antigravity web search: …` line per search, a note when searches may be missing, `Antigravity's answer:`, the answer.
 // Exit codes: 0 answer printed, 1 Antigravity failed or was left out, bad input or an unusable user models file
@@ -24,7 +25,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findOnPath, killTree } from '../hooks/gate.mjs';
-import { MAX_BRIEF_BYTES, checkBrief } from './codex-opinion.mjs';
+import { MAX_BRIEF_BYTES, checkBrief, parseArgs, reviewerNameLine } from './codex-opinion.mjs';
 import { CODEX_MODEL, FRONTMATTER, readUserModels, resolveOwn, userModelsFile } from './user-models.mjs';
 
 const WIN = process.platform === 'win32';
@@ -38,7 +39,7 @@ const TAIL_CHARS = 1500;
 const MAX_QUERY_CHARS = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');
-const USAGE = 'usage: node antigravity-opinion.mjs <brief .md file under .am/> [--resume=<Antigravity session id>]';
+const USAGE = 'usage: node antigravity-opinion.mjs <brief .md file under .am/> [--as 1|2] [--resume=<Antigravity session id>]';
 // The effort is part of the model name. Written by scripts/models.mjs from models.json.
 export const ANTIGRAVITY_MODEL = 'gemini-4-neon-high';
 // The only permission mode that asks (and, with nobody to ask, refuses) instead of allowing by itself.
@@ -51,8 +52,8 @@ export const NO_SESSION_NOTE = 'No Antigravity session id came back; a later rou
 export const SEARCH_PREFIX = 'Antigravity web search: ';
 export const SEARCH_INCOMPLETE_NOTE = 'Antigravity may have run web searches that are not shown here.';
 export const ANSWER_HEADER = "Antigravity's answer:";
-const PREAMBLE = [
-  'You are the second opinion of the am workflow, run through Antigravity next to other reviewers that answer the same brief. A pick labelled Antigravity is yours.',
+const preamble = (as) => [
+  `You are the second opinion of the am workflow, run through Antigravity next to ${as ? 'another Antigravity reviewer that answers' : 'other reviewers that answer'} the same brief. A pick labelled Antigravity${as ? ` ${as}` : ''} is yours.`,
   'Follow the instructions below and give your whole reply, in their format, as your final message. Their paragraph about a background Claude session and an answer file is not for you.',
   'Use only file reading. Give every path as an absolute path inside the project folder named below: a relative path is an error. Tools that list folders or search text may be missing, so start from the paths the brief names.',
   'Do not read anything outside the project folder, and no network share: such a read is refused and can end your run without an answer.',
@@ -64,13 +65,8 @@ const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const oneLine = (s) => String(s).replace(/\s+/g, ' ').replace(/\p{C}/gu, '').replace(/ +/g, ' ').trim();
 const forward = (file) => file.split(path.sep).join('/');
 
-/** The brief and the conversation to resume, or null for a usage error. */
-export function parseArgs(argv) {
-  if (argv.length < 1 || argv.length > 2 || !argv[0] || argv[0].startsWith('-')) return null;
-  if (argv.length === 1) return { brief: argv[0], resume: null };
-  const m = /^--resume=(.*)$/s.exec(argv[1]);
-  return m && UUID.test(m[1]) ? { brief: argv[0], resume: m[1] } : null;
-}
+// The argument check of codex-opinion.mjs, not a copy, so the two scripts take the same arguments.
+export { parseArgs };
 
 /** The agy executable, only from the absolute folders of PATH. On Windows a .cmd shim has to go through cmd.exe. */
 export function findAgy(env) {
@@ -202,10 +198,10 @@ export function denyRules(cwd, resolve = targetOf) {
 
 // --- The request ---
 
-/** The request file: a note, the project folder, the instructions without frontmatter, the brief. */
-export function buildRequest(agentText, brief, project) {
+/** The request file: the reviewer's name when asked, a note, the project folder, the instructions without frontmatter, the brief. */
+export function buildRequest(agentText, brief, project, as = null) {
   const body = agentText.replace(FRONTMATTER, '').trim();
-  return `${PREAMBLE}\n\nProject folder: ${forward(project)}\n\n${body}\n\n# Brief\n\n${brief.trim()}\n`;
+  return `${as ? `${reviewerNameLine('Antigravity', as)}\n\n` : ''}${preamble(as)}\n\nProject folder: ${forward(project)}\n\n${body}\n\n# Brief\n\n${brief.trim()}\n`;
 }
 
 /** The one-line prompt that points agy at its request file. */
@@ -610,7 +606,7 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, timeo
       return 1;
     }
     writeFileSync(settingsFile, JSON.stringify({ permissions: { deny } }, null, 2));
-    writeFileSync(requestFile, buildRequest(readFileSync(agentFile, 'utf8'), briefBytes.toString('utf8'), project));
+    writeFileSync(requestFile, buildRequest(readFileSync(agentFile, 'utf8'), briefBytes.toString('utf8'), project, parsed.as));
     const r = await run(agy, args, { cwd: project, env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: '1' }, logFile, timeoutMs: deadline - Date.now(), killGraceMs, logPollMs });
     const { queries, incomplete, autoDenied } = collectSearches(r.seen, homeDir);
     const why = failure(r, { resume: parsed.resume, shownTimeoutMs: timeoutMs, autoDenied });

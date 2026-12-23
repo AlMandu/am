@@ -10,6 +10,9 @@
 //     stderr  text for stderr
 //     code    exit code (default 0)
 //     hang    true: never ends by itself after the events
+// `agy usage --json` (tests/reviewers.test.mjs) is answered apart from all of that:
+//   FAKE_AGY_USAGE     the text to print; or 'hang' (never ends), 'fail' (exit 1). Default: usage left everywhere
+//   FAKE_USAGE_LOG     file that gets one JSON line { tool, pid, cwd, argv, update }
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const FIXED_ID = '1c786b20-061b-4f28-90ee-000000000001';
@@ -17,6 +20,20 @@ const argv = process.argv.slice(2);
 const value = (flag) => argv[argv.indexOf(flag) + 1];
 const s = process.env.FAKE_AGY_SCENARIO ? JSON.parse(readFileSync(process.env.FAKE_AGY_SCENARIO, 'utf8')) : {};
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (argv[0] === 'usage') {
+  const usage = process.env.FAKE_AGY_USAGE;
+  if (process.env.FAKE_USAGE_LOG) appendFileSync(process.env.FAKE_USAGE_LOG, `${JSON.stringify({ tool: 'agy', pid: process.pid, cwd: process.cwd(), argv, update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE })}\n`);
+  process.stderr.write('account secret-account\n');
+  if (usage === 'fail') process.exit(1);
+  if (usage === 'hang') {
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
+  }
+  const buckets = (prefix) => ['weekly', '5h'].map((w) => ({ id: `${prefix}-${w}`, name: w, remaining_fraction: 1 }));
+  process.stdout.write(usage ?? JSON.stringify({ response: '', command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets: buckets('gemini') }, { name: 'Others', buckets: buckets('3p') }] } } }));
+  process.exit(0);
+}
 
 const settings = JSON.parse(readFileSync(value('--settings'), 'utf8'));
 const requestFile = /read the file (.+) and follow it/.exec(value('-p'))[1];

@@ -228,18 +228,18 @@ const sh = (rules) => (WIN ? rules.flatMap((r) => (r.startsWith('Bash') ? [r, r.
 /** One script by every path shape a session may write: the native path, mixed slashes, forward slashes only. */
 const nodeScript = (file) => [...new Set([file, file.replace(/[\\/]scripts[\\/]/, '/scripts/'), file.split(path.sep).join('/')])].flatMap((f) => [`Bash(node "${f}" *)`, `Bash(node ${f} *)`]);
 
-/** The stages whose skill runs the Codex and Antigravity second opinions and whose session may write its brief under .am/. */
+/** The stages whose skill runs the reviewer check and the Codex and Antigravity second opinions and whose session may write its brief under .am/. */
 export const CODEX_STAGES = ['plan'];
 
 /**
  * Allowed and denied tools of one stage, after the orchestrator's stage profiles. `/x` is from the repository root.
- * `amRoot`: the core am folder, whose Codex and Antigravity scripts a plan session may run.
+ * `amRoot`: the core am folder, whose reviewer check and Codex and Antigravity scripts a plan session may run.
  * `startBranch`: the branch a hand-over merges back into, the only one it may switch to (none when it is not a plain name).
  * `files`: the task files a compaction session may edit, by name inside `.am/<slug>/` (none without a slug).
  */
 export function permissions(stage, { push = false, amRoot = OWN_ROOT, orchRoot = '', slug = '', files = [], startBranch = '', soloOwner = '' } = {}) {
   const read = ['Read', 'Glob', 'Grep'];
-  const opinion = CODEX_STAGES.includes(stage) ? ['codex-opinion.mjs', 'antigravity-opinion.mjs'].flatMap((name) => nodeScript(path.join(amRoot, 'scripts', name))) : [];
+  const opinion = CODEX_STAGES.includes(stage) ? ['reviewers.mjs', 'codex-opinion.mjs', 'antigravity-opinion.mjs'].flatMap((name) => nodeScript(path.join(amRoot, 'scripts', name))) : [];
   const gitRead = ['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(git ls-files *)', 'Bash(git check-ignore *)', 'Bash(git rev-parse *)'];
   const edit = (dir) => [`Edit(/${dir}/**)`, `Edit(${dir}/**)`];
   const pushRules = ['Bash(git push)', 'Bash(git push *)'];
@@ -315,7 +315,7 @@ const STAGE_RULES = {
 - Always write .am/${slug}/plan.md, even when the change looks small: skip the step that offers to do a small change directly.
 - Add one line to the plan's Summary in its language: \`Scale: N implementation runs, M commits\` (\`규모: 구현 N회, 커밋 M개\` in a Korean plan). One implementation run is one am:do run that a fresh session can finish and verify: about 8 files and work that a faithful plan of at most 150 lines can cover. M is the number of logical units the am:commit skill would commit separately.${soloPlanRule(slug, solo)}
 - Do not implement, even where the skill would go on after the plan; the next stage does that.
-- What this session can do: read anything; create or change files only under .am/${slug}/${solo && solo.owner !== slug ? `, .am/${solo.owner}/${SOLO_CONTEXT} (below)` : ''} with the Write or Edit tool; run read-only git commands and the Codex and Antigravity second-opinion commands of the skill's rules. Everything else is refused, including writing files through Bash. Work from the repository root.
+- What this session can do: read anything; create or change files only under .am/${slug}/${solo && solo.owner !== slug ? `, .am/${solo.owner}/${SOLO_CONTEXT} (below)` : ''} with the Write or Edit tool; run read-only git commands and the second-opinion commands of the skill's rules (the reviewer check, Codex and Antigravity). Everything else is refused, including writing files through Bash. Work from the repository root.
 - ${MARK('plan')}`,
   do: (slug, { fix }) => `This is the implementation stage for .am/${slug}/plan.md, with the steps of the am:do skill.${fix ? `\n- The am:check skill blocked this task. Read .am/${slug}/check.md first and fix only the causes it reports that lie inside this task; log each fix under Change log in the plan.` : ''}
 - Another session runs the am:check skill after you finish. So run the agent runtime checks you can do here (the last step of the am:do skill), but do not use the am:check skill.
@@ -426,7 +426,7 @@ export function agentSwaps(stage, slug, { part = false, owner = '', runId = '' }
       ['an earlier plan session stopped with a question', 'an earlier plan stage stopped with a question'],
       ['one am:do run that a fresh session can finish and verify', 'one am:do run that one fresh stage can finish and verify'],
       ['- What this session can do:', '- What this stage can do:'],
-      ['run read-only git commands and the Codex and Antigravity second-opinion commands of the skill\'s rules.', 'run read-only git commands, the Codex and Antigravity second-opinion commands of the skill\'s rules and the Claude reviewer command below.'],
+      ['run read-only git commands and the second-opinion commands of the skill\'s rules (the reviewer check, Codex and Antigravity).', 'run read-only git commands, the second-opinion commands of the skill\'s rules (the reviewer check, Codex and Antigravity) and the Claude reviewer command below.'],
     );
     if (part) swaps.push([`, .am/${owner}/${SOLO_CONTEXT} (below) with the Write or Edit tool`, ' with the Write or Edit tool']);
   }
@@ -499,8 +499,8 @@ export function worktreeRule(stage, slug, { dir = null, root = '', merge = false
   // 워크트리에서 일하는 단계(do, inWorktree 인 check 와 do --fix)가 함께 쓰는 줄들.
   const where = (verb, source) => `- Worktree: ${verb} in the git worktree ${dir}, not in the repository folder ${root}. Every path ${source} gives for a file of the project means that file under ${dir}: read and edit it there, by its absolute path. Paths that start with .am/ always mean ${root}/.am/; the worktree has no .am/ folder. ${elsewhere}\n`;
   const shell = codex
-    ? `- Run every shell command with the worktree ${dir} as its working folder: set it as the shell tool's working directory, or start the command with \`cd "${dir}" && \`. A check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's Codex and Antigravity second-opinion commands: run them as the skill gives them, from the repository root ${root}, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.\n`
-    : `- Start every shell command with exactly \`cd "${dir}" && \` and then the one command; the am stage hook refuses any other form, because a check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's Codex and Antigravity second-opinion commands: run them as the skill gives them, without the cd, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.\n`;
+    ? `- Run every shell command with the worktree ${dir} as its working folder: set it as the shell tool's working directory, or start the command with \`cd "${dir}" && \`. A check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's second-opinion commands (the reviewer check, Codex and Antigravity): run them as the skill gives them, from the repository root ${root}, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.\n`
+    : `- Start every shell command with exactly \`cd "${dir}" && \` and then the one command; the am stage hook refuses any other form, because a check run in the repository folder would test the unchanged code. Name a file under .am/ in a command by its absolute path. The one exception is the skill's second-opinion commands (the reviewer check, Codex and Antigravity): run them as the skill gives them, without the cd, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.\n`;
   const files = `- In .am/${slug}/do-result.md name each changed file by its full path from the worktree's root, new files one by one and never only their folder: the merge stops at a new file that list does not name.\n`;
   if (stage === 'do' && !fix) return `${where('implement', 'the plan')}${shell}- The worktree holds the committed files only, without ignored ones (installed dependencies, build caches); do not install or copy them. A Check that cannot run for that reason has not failed and is no reason to end with BLOCKED: mark the step done when the rest of it holds, and write the command in .am/${slug}/do-result.md as left to the check stage.
 ${files}- Before you end with DONE, write .am/${slug}/${BRANCH_MESSAGE} ${writeTool}: the commit message for this stage's changes, in the repository's style (\`git log -10 --format=%s\`) and by the project's commit rules. ${MESSAGE_FORM} A script commits the worktree with it later (after this stage, or for a part of a larger task after its check); do not commit yourself.
@@ -538,7 +538,7 @@ export function agentRules(stage, slug, { push = false, fix = false, part = fals
   const { swaps, status } = agentSwaps(stage, slug, { part, owner, runId });
   const text = applySwaps(agentBase(stage, slug, { push, fix, part, owner }), swaps);
   const submodule = stage === 'commit' ? submoduleRule(slug) : '';
-  const opinion = stage === 'plan' ? `- Claude reviewer: this stage has no Agent tool, so instead of the am:second-opinion subagent run \`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\` from the repository root with a 10-minute timeout; it prints the answer under \`Claude's answer:\`. Run it once, except when the Codex command and the Antigravity command both ended with exit code 2 (neither is installed): then run it twice instead, with \`--as 1\` as Claude 1 and with \`--as 2\` as Claude 2. Exit code 2 of this command means no Claude reviewer can run.\n` : '';
+  const opinion = stage === 'plan' ? `- Claude reviewer: this stage has no Agent tool, so instead of the am:second-opinion subagent run \`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\` from the repository root with a 10-minute timeout; it prints the answer under \`Claude's answer:\`. Run it once in each round for every Claude name on the reviewer check's list, with \`--as 1\` or \`--as 2\` when the name has a number; once when the check failed and there is no list; and once more, as the skill's rule for a single answer says, when only Claude answered (both then run in each later round). A Claude reviewer that the skill's rules say is not called again is left out of the later rounds. Exit code 2 of this command means no Claude reviewer can run.\n` : '';
   const tree = worktree ? worktreeRule(stage, slug, { ...worktree, fix, push, ownRoot }) : '';
   return `${text}${opinion}${submodule}${tree}${status}\n`;
 }
