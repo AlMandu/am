@@ -9,8 +9,8 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, MESSAGE_FORM, SUBJECT_MAX, messageProblem, spacedMessage, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
-import { DEFAULTS, formatEvent, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
+import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, folderHolder, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, MESSAGE_FORM, SUBJECT_MAX, messageProblem, spacedMessage, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
+import { DEFAULTS, formatEvent, isWaitNote, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
 import { handedStartBranch, readPlan } from '../auto/hooks/handover.mjs';
 import { CODEX_EFFORTS, OPINION_MODELS, USER_EFFORTS, USER_MODEL_KEYS, readUserModels, resolveOwn, resolveUser, userModelsFile } from '../plugin/scripts/user-models.mjs';
 import { readUserSettings, userSettingsFile } from '../plugin/scripts/user-settings.mjs';
@@ -1773,6 +1773,349 @@ test('otherRuns: the orchestrator blocks by its live lock and in the gap after s
   assert.deepEqual(others(dir, 6).runs, []);
   writeFileSync(path.join(orch, 'lock.json'), JSON.stringify({ pid: LIVE, command: 'run' }));
   assert.deepEqual(others(dir, 6).runs, ['am-orchestrator']);
+});
+
+// ------------------------------------------------------------------ where the runs work (otherRuns with `place`)
+
+const NOW = Date.now();
+/** One event line `ago` minutes before NOW. */
+const ago = (min, fields) => `${JSON.stringify({ t: new Date(NOW - min * 60000).toISOString(), text: 'x', ...fields })}\n`;
+const waits = (min, fields = {}) => ago(min, { ev: 'note', stage: 'wait', place: 'folder', ...fields });
+const starts = (min, stage, pid = LIVE) => ago(min, { ev: 'start', stage, pid });
+const stops = (min, stage, status) => ago(min, { ev: 'end', stage, status });
+const SHA = 'a'.repeat(40);
+const SHB = 'b'.repeat(40);
+const inAm = (dir, slug, name) => path.join(dir, '.am', slug, name);
+function amFile(dir, slug, name, value, minutes = 0) {
+  mkdirSync(path.join(dir, '.am', slug), { recursive: true });
+  writeFileSync(inAm(dir, slug, name), typeof value === 'string' ? value : JSON.stringify(value));
+  const t = new Date(NOW - minutes * 60000);
+  utimesSync(inAm(dir, slug, name), t, t);
+}
+const stageJson = (dir, slug, fields) => amFile(dir, slug, AGENT_RECORD, { pid: LIVE, runId: 'r-000000', slug, inWorktree: true, ...fields });
+const treeJson = (dir, slug, fields = {}, minutes = 0) => amFile(dir, slug, 'worktree.json', { slug, mode: 'worktree', original: dir, created: true, tasks: {}, closed: null, ...fields }, minutes);
+const partOf = (dir, owner, k) => amFile(dir, `${owner}-p${k}`, 'request.md', `Part ${k} of 3 of .am/${owner}/plan.md: steps ${k}`);
+function openMerge(dir, sha) {
+  mkdirSync(path.join(dir, '.git'), { recursive: true });
+  writeFileSync(path.join(dir, '.git', 'MERGE_HEAD'), `${sha}\n`);
+}
+const ask = (dir, slug, place = 'folder', o = {}) => otherRuns(dir, slug, { now: () => NOW, alive: aliveOnly, owner: slug, place, ...o });
+const holder = (dir, o = {}) => folderHolder(dir, { now: () => NOW, alive: aliveOnly, ...o });
+
+test('isWaitNote: the wait lines of both stages, whatever their place; a turn line is none', () => {
+  for (const e of [{ ev: 'note', stage: 'wait' }, { ev: 'note', stage: 'wait-merge', place: 'folder' }, { ev: 'note', stage: 'wait', place: 'worktree' }]) assert.equal(isWaitNote(e), true);
+  for (const e of [{ ev: 'note', stage: 'turn' }, { ev: 'note' }, { ev: 'start', stage: 'wait' }]) assert.equal(isWaitNote(e), false);
+});
+
+test('otherRuns place: only a live stage whose stage.json says so is a worktree stage; it blocks no other family', (t) => {
+  const dir = makeRepo(t);
+  taskEvents(dir, 'a', [starts(1, 'do')]);
+  assert.deepEqual(ask(dir, 'demo'), { runs: ['a'], text: 'a (do stage running)', merge: false, stale: null }, 'no record: a folder stage');
+  assert.deepEqual(ask(dir, 'demo', 'worktree').runs, []);
+  stageJson(dir, 'a', { stage: 'do' });
+  assert.deepEqual(ask(dir, 'demo').runs, []);
+  assert.deepEqual(otherRuns(dir, 'demo', { now: () => NOW, alive: aliveOnly }), { runs: ['a'], text: 'a (do stage running)' }, 'without place as before');
+  for (const [why, fields] of [['another pid', { stage: 'do', pid: 7 }], ['another stage', { stage: 'check' }], ['ended', { stage: 'do', ended: NOW }], ['not true', { stage: 'do', inWorktree: 'yes' }]]) {
+    stageJson(dir, 'a', fields);
+    assert.deepEqual(ask(dir, 'demo').runs, ['a'], why);
+  }
+  // A record that went stale: as without place.
+  stageJson(dir, 'a', { stage: 'do', inWorktree: false });
+  const old = new Date(NOW - AGENT_STALE_MS - 60000);
+  utimesSync(inAm(dir, 'a', AGENT_RECORD), old, old);
+  assert.deepEqual(ask(dir, 'demo').runs, []);
+  assert.deepEqual(ask(dir, 'demo', 'folder', { trustStale: true }).runs, ['a']);
+});
+
+test('otherRuns place: a worktree stage waits for a live stage of its own family only', (t) => {
+  const dir = makeRepo(t);
+  partOf(dir, 'demo', 1);
+  partOf(dir, 'demo', 2);
+  const p2 = (place, o) => ask(dir, 'demo-p2', place, { owner: 'demo', ...o });
+  taskEvents(dir, 'demo-p1', [starts(1, 'check')]);
+  stageJson(dir, 'demo-p1', { stage: 'check' });
+  for (const place of ['worktree', 'folder']) assert.deepEqual(p2(place).runs, ['demo-p1'], place);
+  assert.deepEqual(ask(dir, 'demo').runs, ['demo-p1'], 'the owner waits for its part');
+  taskEvents(dir, 'demo-p1', []);
+  taskEvents(dir, 'demo', [starts(1, 'check')]);
+  assert.deepEqual(p2('worktree').runs, ['demo']);
+  // A gap, an earlier wait, an open merge and the orchestrator do not hold a worktree stage.
+  taskEvents(dir, 'demo', []);
+  taskEvents(dir, 'a', [starts(9, 'plan', DEAD), stops(5, 'plan', 'READY'), waits(1)]);
+  treeJson(dir, 'a', { tasks: { a: { branchCommit: SHA } } });
+  openMerge(dir, SHA);
+  mkdirSync(path.join(dir, '.orchestrator'), { recursive: true });
+  writeFileSync(path.join(dir, '.orchestrator', 'lock.json'), JSON.stringify({ pid: LIVE, command: 'run' }));
+  assert.deepEqual(p2('worktree'), { runs: [], text: '', merge: false, stale: null });
+  assert.deepEqual(p2('folder').runs, ['a', 'am-orchestrator']);
+  assert.equal(p2('folder').merge, true);
+});
+
+test('otherRuns place: a folder that only looks like a part is a family of its own; without owner the task is alone', (t) => {
+  const dir = makeRepo(t);
+  amFile(dir, 'demo-p1', 'request.md', 'Fix the typo');
+  taskEvents(dir, 'demo-p1', [starts(1, 'do')]);
+  assert.deepEqual(ask(dir, 'demo', 'worktree').runs, []);
+  assert.deepEqual(ask(dir, 'demo').runs, ['demo-p1']);
+  partOf(dir, 'demo', 1);
+  assert.deepEqual(ask(dir, 'demo', 'worktree').runs, ['demo-p1']);
+  assert.deepEqual(ask(dir, 'demo', 'worktree', { owner: null }).runs, []);
+});
+
+test('otherRuns place: the gap after a folder stage, kept by new folder wait lines only', (t) => {
+  const dir = makeRepo(t);
+  const gap = (...lines) => {
+    taskEvents(dir, 'a', lines);
+    return ask(dir, 'demo');
+  };
+  taskEvents(dir, 'demo', [waits(40)]);
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE')), { runs: ['a'], text: 'a (between stages)', merge: false, stale: null });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'BLOCKED')).runs, []);
+  const done = [starts(30, 'do', DEAD), stops(20, 'do', 'DONE')];
+  // Our own earlier recent wait: a gap still comes first, a mere wait does not.
+  taskEvents(dir, 'demo', [waits(40), waits(1)]);
+  assert.deepEqual(gap(...done).runs, []);
+  assert.deepEqual(gap(...done, waits(2)).runs, ['a']);
+  assert.deepEqual(gap(...done, waits(2, { stage: 'wait-merge' })).runs, ['a']);
+  for (const place of [undefined, 'worktree', 'unknown']) assert.deepEqual(gap(...done, waits(2, { place })).runs, [], String(place));
+  // The stage that ended worked in the worktree.
+  stageJson(dir, 'a', { stage: 'do', ended: NOW });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE')).runs, []);
+  stageJson(dir, 'a', { stage: 'do', ended: NOW, inWorktree: false });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE')).runs, ['a']);
+  // The next stage already runs in the worktree.
+  stageJson(dir, 'a', { stage: 'check' });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE'), starts(4, 'check')).runs, []);
+  // Its session died there: still no use of the folder. One that died in a folder stage leaves the gap.
+  stageJson(dir, 'a', { stage: 'check', pid: DEAD });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE'), starts(4, 'check', DEAD)).runs, []);
+  stageJson(dir, 'a', { stage: 'check', pid: DEAD, inWorktree: false });
+  assert.deepEqual(gap(starts(9, 'do', DEAD), stops(5, 'do', 'DONE'), starts(4, 'check', DEAD)).runs, ['a']);
+  // The whole plan: a gap until the task's worktree is open here.
+  rmSync(inAm(dir, 'a', AGENT_RECORD));
+  const planned = [starts(9, 'plan', DEAD), stops(5, 'plan', 'READY')];
+  assert.deepEqual(gap(...planned).runs, ['a']);
+  for (const [fields, blocks] of [[{}, false], [{ created: false }, true], [{ closed: NOW }, true], [{ original: os.tmpdir() }, true]]) {
+    treeJson(dir, 'a', fields);
+    assert.deepEqual(gap(...planned).runs, blocks ? ['a'] : [], JSON.stringify(fields));
+  }
+});
+
+test('otherRuns place: a wait for the folder counts until a start, an end or a turn line, by the earlier seat', (t) => {
+  const dir = makeRepo(t);
+  const seen = (...lines) => {
+    taskEvents(dir, 'a', lines);
+    return ask(dir, 'demo').runs;
+  };
+  taskEvents(dir, 'demo', [waits(3)]);
+  assert.deepEqual(seen(waits(5)), ['a']);
+  assert.equal(ask(dir, 'demo').text, 'a (waiting for this folder before this task)');
+  assert.deepEqual(seen(waits(5, { place: undefined })), ['a'], 'a line of an older version');
+  assert.deepEqual(seen(waits(5, { stage: 'wait-merge' })), ['a']);
+  assert.deepEqual(seen(waits(2)), [], 'a later seat');
+  assert.deepEqual(seen(waits(3)), ['a'], 'a tie goes by name');
+  assert.deepEqual(seen(waits(11)), [], 'too old');
+  for (const place of ['worktree', 'unknown']) assert.deepEqual(seen(waits(5, { place })), [], place);
+  assert.deepEqual(seen(waits(5), ago(4, { ev: 'note', stage: 'turn' })), []);
+  assert.deepEqual(seen(waits(5), starts(4, 'plan', DEAD)), []);
+  assert.deepEqual(seen(waits(5), stops(4, 'commit', 'COMMITTED')), []);
+});
+
+test('otherRuns place: a family has one seat; an ended part does not lend its old one', (t) => {
+  const dir = makeRepo(t);
+  partOf(dir, 'a', 1);
+  partOf(dir, 'a', 2);
+  taskEvents(dir, 'demo', [waits(20), waits(1)]);
+  taskEvents(dir, 'a-p1', [starts(50, 'plan', DEAD), stops(40, 'check', 'NOTE')]);
+  taskEvents(dir, 'a-p2', [waits(2)]);
+  assert.deepEqual(ask(dir, 'demo').runs, [], 'a-p1 ended long ago: the family waits since 2 minutes');
+  assert.deepEqual(ask(dir, 'a-p2', 'folder', { owner: 'a' }).runs, ['demo']);
+  // The owner's seat always counts.
+  taskEvents(dir, 'a', [starts(60, 'plan', DEAD), stops(55, 'plan', 'READY')]);
+  assert.deepEqual(ask(dir, 'demo').runs, ['a-p2']);
+  assert.deepEqual(ask(dir, 'a-p2', 'folder', { owner: 'a' }).runs, []);
+});
+
+test('folderHolder: the one family that holds the folder with a merge', (t) => {
+  const dir = makeRepo(t);
+  const got = (o) => {
+    const h = holder(dir, o);
+    return h && (h.unreadable ? h : `${h.owner} ${h.task} ${h.kind}`);
+  };
+  openMerge(dir, SHA);
+  assert.equal(got(), null, 'no record: the merge of the user');
+  treeJson(dir, 'a', { tasks: { 'a-p1': { branchCommit: SHA }, a: { branchCommit: SHA } } });
+  assert.equal(got(), 'a a merge');
+  treeJson(dir, 'a', { tasks: { 'a-p1': { branchCommit: SHB } }, trial: { task: 'a-p2', commit: SHA, t: 1 } });
+  assert.equal(got(), 'a a-p2 trial');
+  for (const fields of [{ tasks: { a: { branchCommit: SHB } } }, { tasks: { a: { branchCommit: SHA } }, closed: NOW }, { tasks: { a: { branchCommit: SHA } }, original: os.tmpdir() }]) {
+    treeJson(dir, 'a', fields);
+    assert.equal(got(), null, JSON.stringify(fields));
+  }
+  amFile(dir, 'a', 'worktree.json', '{');
+  assert.equal(got(), null, 'a broken record is none');
+  // Not open: a trial that was cut off, and the mark of a command that is about to merge.
+  rmSync(path.join(dir, '.git', 'MERGE_HEAD'));
+  treeJson(dir, 'a', { trial: { task: 'a-p1', commit: SHB, t: NOW - 5 } });
+  assert.equal(got(), 'a a-p1 trial');
+  const mark = (fields) => ({ folder: { command: 'merge', task: 'a', pid: LIVE, t: NOW - 60000, ...fields } });
+  treeJson(dir, 'a', mark());
+  assert.equal(got(), 'a a command');
+  treeJson(dir, 'a', mark({ pid: DEAD }));
+  assert.equal(got(), null);
+  treeJson(dir, 'a', mark({ t: NOW - AGENT_STALE_MS - 1 }));
+  assert.equal(got(), null, 'an old mark whose pid may be reused');
+  // Several: the earlier, by name on a tie; an open merge comes first.
+  treeJson(dir, 'a', mark());
+  treeJson(dir, 'b', { trial: { task: 'b-p1', commit: SHB, t: NOW - 120000 } });
+  assert.equal(got(), 'b b-p1 trial');
+  treeJson(dir, 'b', { trial: { task: 'b-p1', commit: SHB, t: NOW - 60000 } });
+  assert.equal(got(), 'a a command');
+  treeJson(dir, 'c', { tasks: { c: { branchCommit: SHA } } });
+  openMerge(dir, SHA);
+  assert.equal(got(), 'c c merge');
+});
+
+test('folderHolder: MERGE_HEAD through a .git file, and what cannot be read is not "no merge"', (t) => {
+  const dir = makeRepo(t);
+  const git = path.join(dir, '.git');
+  const real = path.join(dir, 'main', 'worktrees', 'x');
+  mkdirSync(real, { recursive: true });
+  treeJson(dir, 'a', { tasks: { a: { branchCommit: SHA } } });
+  assert.equal(holder(dir), null, 'no .git at all');
+  writeFileSync(git, 'gitdir: main/worktrees/x\r\n');
+  assert.equal(holder(dir), null);
+  writeFileSync(path.join(real, 'MERGE_HEAD'), `${SHA}\n${SHB}\n`);
+  assert.equal(holder(dir).owner, 'a');
+  writeFileSync(git, `gitdir: ${real}\n`);
+  assert.equal(holder(dir).owner, 'a');
+  const unread = { unreadable: 'MERGE_HEAD' };
+  writeFileSync(git, 'nothing\n');
+  assert.deepEqual(holder(dir), unread);
+  rmSync(git);
+  openMerge(dir, '');
+  assert.deepEqual(holder(dir), unread, 'empty: being written');
+  rmSync(path.join(git, 'MERGE_HEAD'));
+  mkdirSync(path.join(git, 'MERGE_HEAD'));
+  assert.deepEqual(holder(dir), unread);
+  assert.equal(holder(dir, { owner: 'a' }), null, 'only this family has a record: no other can hold it');
+  const r = ask(dir, 'demo');
+  assert.deepEqual([r.runs, r.merge, r.stale], [['MERGE_HEAD'], true, null]);
+  rmSync(inAm(dir, 'a', 'worktree.json'));
+  assert.deepEqual(ask(dir, 'demo').runs, [], 'no record: MERGE_HEAD is not looked at');
+  mkdirSync(inAm(dir, 'a', 'worktree.json'));
+  assert.deepEqual(holder(dir), { unreadable: '.am/a/worktree.json' });
+});
+
+test('folderHolder and stale: a holder with no activity for 20 minutes is named with what ends it', (t) => {
+  const dir = makeRepo(t);
+  partOf(dir, 'a', 1);
+  const quiet = AGENT_STALE_MS / 60000 + 5;
+  openMerge(dir, SHA);
+  treeJson(dir, 'a', { tasks: { a: { branchCommit: SHA } } }, 5);
+  assert.deepEqual([holder(dir).active, holder(dir).idleMin], [true, 5]);
+  let r = ask(dir, 'demo');
+  assert.deepEqual([r.text, r.merge, r.stale], ['a (its merge is open in this folder)', true, null]);
+  treeJson(dir, 'a', { tasks: { a: { branchCommit: SHA } } }, quiet);
+  r = ask(dir, 'demo');
+  assert.equal(r.text, 'a (its merge is open in this folder, no activity for 25 minutes)');
+  assert.match(r.stale, /^the merge of a is open in this folder and a has shown no activity for 25 minutes.*go on with the am-auto:relay run of a/);
+  assert.equal(ask(dir, 'demo', 'folder', { trustStale: true }).stale, null);
+  // Any record of the family, a part's and Codex's included, is activity.
+  for (const [slug, name] of [['a', 'codex-stage.json'], ['a-p1', AGENT_RECORD], ['a-p1', DISPATCH_FILE]]) {
+    amFile(dir, slug, name, '{}', 3);
+    assert.deepEqual([holder(dir).active, ask(dir, 'demo').stale], [true, null], `${slug} ${name}`);
+    rmSync(inAm(dir, slug, name));
+  }
+  // A live stage is activity however long it writes nothing.
+  amFile(dir, 'a', 'progress.jsonl', starts(quiet, 'check'), quiet);
+  assert.equal(holder(dir).active, true);
+  rmSync(inAm(dir, 'a', 'progress.jsonl'));
+  treeJson(dir, 'a', { trial: { task: 'a-p1', commit: SHA, t: 1 } }, quiet);
+  assert.match(ask(dir, 'demo').stale, /^the temporary merge of a-p1 .*`worktree\.mjs untrial a-p1`/);
+  // The family that holds it is not held by it.
+  assert.deepEqual(ask(dir, 'a'), { runs: [], text: '', merge: false, stale: null });
+});
+
+test('otherRuns place: a left trial and another family\'s open merge do not hold each other', (t) => {
+  const dir = makeRepo(t);
+  openMerge(dir, SHA);
+  treeJson(dir, 'a', { trial: { task: 'a-p1', commit: SHB, t: 1 } });
+  treeJson(dir, 'b', { tasks: { b: { branchCommit: SHA } } });
+  assert.deepEqual(ask(dir, 'b').runs, []);
+  assert.deepEqual(ask(dir, 'a').runs, ['b']);
+});
+
+/** Puts family `slug` in a state, with its seat `seat` minutes ago. */
+const STATES = {
+  holds: (dir, slug, seat, sha) => {
+    taskEvents(dir, slug, [starts(seat, 'plan', DEAD), stops(seat - 1, 'plan', 'READY')]);
+    treeJson(dir, slug, { tasks: { [slug]: { branchCommit: sha } } });
+    openMerge(dir, sha);
+  },
+  gap: (dir, slug, seat) => taskEvents(dir, slug, [starts(seat, 'do', DEAD), stops(5, 'do', 'DONE')]),
+  'waits in a gap': (dir, slug, seat) => taskEvents(dir, slug, [starts(seat, 'do', DEAD), stops(seat - 5, 'do', 'DONE'), waits(1)]),
+  waits: (dir, slug, seat) => taskEvents(dir, slug, [waits(seat), waits(1)]),
+  nothing: () => {},
+  worktree: (dir, slug, seat) => {
+    taskEvents(dir, slug, [starts(seat, 'do')]);
+    stageJson(dir, slug, { stage: 'do' });
+  },
+};
+
+test('otherRuns place: no two families block each other, whatever their states and seats; a folder stage always blocks', (t) => {
+  const names = Object.keys(STATES);
+  for (const x of names) {
+    for (const y of names) {
+      for (const [sx, sy] of [[40, 30], [30, 40], [30, 30]]) {
+        const dir = makeRepo(t);
+        STATES[x](dir, 'x', sx, SHA);
+        // 머지는 한 폴더에 하나뿐이다: 둘 다 쥐었다면 x 는 끊긴 임시 머지를 남긴 것이다.
+        if (x === 'holds' && y === 'holds') treeJson(dir, 'x', { trial: { task: 'x-p1', commit: SHA, t: 1 } });
+        STATES[y](dir, 'y', sy, SHB);
+        const [ax, ay] = [ask(dir, 'x').runs, ask(dir, 'y').runs];
+        assert.ok(!(ax.length && ay.length), `${x} (${sx}) and ${y} (${sy}): ${ax} / ${ay}`);
+        const rank = (s) => ({ holds: 3, gap: 2, 'waits in a gap': 2, waits: 1 })[s] ?? 0;
+        if (rank(x) > Math.max(1, rank(y))) assert.deepEqual([ax, ay], [[], ['x']], `${x} before ${y}`);
+      }
+    }
+  }
+  for (const x of names) {
+    const dir = makeRepo(t);
+    STATES[x](dir, 'x', 40, SHA);
+    taskEvents(dir, 'y', [starts(1, 'check')]);
+    assert.deepEqual(ask(dir, 'x').runs, ['y'], `${x} waits for a folder stage`);
+  }
+});
+
+test('otherRuns place: an early task waiting for the folder and a later one that just planned take turns', (t) => {
+  const dir = makeRepo(t);
+  taskEvents(dir, 'early', [starts(90, 'plan', DEAD), stops(80, 'plan', 'READY'), waits(2)]);
+  treeJson(dir, 'early', { tasks: { early: { branchCommit: null } } });
+  taskEvents(dir, 'late', [starts(9, 'plan', DEAD), stops(1, 'plan', 'READY')]);
+  assert.deepEqual(ask(dir, 'early').runs, ['late'], 'the later one goes on to its do stage first');
+  assert.deepEqual(ask(dir, 'late').runs, []);
+});
+
+test('otherRuns: an older session that asks without place and a new one that waits do not block each other for good', (t) => {
+  const dir = makeRepo(t);
+  const old = (o) => otherRuns(dir, 'late', { now: () => NOW, alive: aliveOnly, ...o }).runs;
+  const inTenMinutes = { now: () => NOW + 10 * 60000 };
+  // The older one is in a gap and writes wait lines without place.
+  taskEvents(dir, 'early', [waits(20), waits(1)]);
+  taskEvents(dir, 'late', [starts(12, 'do', DEAD), stops(5, 'do', 'DONE'), waits(1, { place: undefined })]);
+  assert.deepEqual([ask(dir, 'early').runs, old()], [['late'], ['early']]);
+  taskEvents(dir, 'early', [waits(20), waits(-9)]);
+  taskEvents(dir, 'late', [starts(12, 'do', DEAD), stops(5, 'do', 'DONE'), waits(-9, { place: undefined })]);
+  assert.deepEqual(ask(dir, 'early', 'folder', inTenMinutes).runs, [], 'the gap ends after 10 minutes');
+  // The older one holds a merge: the new one's wait-merge line does not hold its check.
+  treeJson(dir, 'late', { tasks: { late: { branchCommit: SHA } } });
+  openMerge(dir, SHA);
+  taskEvents(dir, 'early', [waits(1, { stage: 'wait-merge' })]);
+  assert.deepEqual([ask(dir, 'early').merge, old()], [true, []]);
+  taskEvents(dir, 'early', [waits(20), waits(1), waits(0.5, { stage: 'wait-merge' })]);
+  assert.deepEqual(old(), ['early']);
+  assert.deepEqual(old(inTenMinutes), [], 'a wait line from before the merge holds it 10 minutes at most');
 });
 
 test('takeLock: one owner at a time; a dead or long unreadable owner is replaced, a live one is not', (t) => {

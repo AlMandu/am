@@ -47,7 +47,8 @@
 // tasks: {<task>: {mode, state: open|merging|merged|nothing|committed|synced, branchCommit, base}}, merges: [{task, commit,
 // base, branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], closed, error: {command,
 // task, text, t}, trial: {task, commit, head, branch, files, snapshot: {<path>: "<status> <sha256>"}, t} while a temporary
-// merge is open, else null or absent}. A part's `base` is the branch's commit when it opened. `op` names a git step under way; an `op` named
+// merge is open, else null or absent, folder: {command, task, pid, t} while a command of that process is about to use the
+// original folder, else null or absent (read by folderHolder of stage.mjs)}. A part's `base` is the branch's commit when it opened. `op` names a git step under way; an `op` named
 // finish, left by an earlier version that stopped halfway, is undone by merge and close.
 // Exit codes: 0 one JSON line printed (failures too), 1 bad arguments.
 // Node only, no dependencies.
@@ -59,7 +60,7 @@ import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
 import { NO_TRACK, partOwner } from './agent-stage.mjs';
 import { pidAlive, readFrom } from './progress.mjs';
-import { BRANCH_MESSAGE, WORKTREE_FILE, ensureIgnored, exec, readWorktree, spacedMessage, takeLock } from './stage.mjs';
+import { BRANCH_MESSAGE, WORKTREE_FILE, ensureIgnored, exec, readWorktree, sameFolder, spacedMessage, takeLock } from './stage.mjs';
 
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
@@ -160,20 +161,6 @@ function readText(file) {
   } catch {
     return '';
   }
-}
-
-/** The same folder, whatever the spelling (real paths, case on Windows). */
-function sameFolder(a, b) {
-  const key = (p) => {
-    let real;
-    try {
-      real = realpathSync.native(p);
-    } catch {
-      real = path.resolve(p);
-    }
-    return process.platform === 'win32' ? real.toLowerCase() : real;
-  };
-  return key(a) === key(b);
 }
 
 /** The git calls of one run, and what they say about a folder. */

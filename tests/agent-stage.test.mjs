@@ -828,6 +828,138 @@ test('start: the skill comes from the core am and the stage agent and claude-opi
   for (const name of [AGENT_RECORD, 'skill-plan.md', 'rules-plan.md', 'progress.jsonl']) assert.ok(!existsSync(path.join(none.dir, '.am', 'demo', name)), name);
 });
 
+/** Another task whose stage works in its own worktree now (stage.json says so). */
+function inWorktreeStage(dir, slug = 'a', stage = 'do') {
+  taskEvents(dir, slug, [{ ev: 'start', text: 's', pid: OTHER, stage }]);
+  writeFileSync(path.join(dir, '.am', slug, AGENT_RECORD), JSON.stringify({ pid: OTHER, runId: 'x-000000', stage, slug, inWorktree: true, t: Date.now() }));
+}
+/** Another task's merge, open in the original folder: its branch changes b.txt, and its worktree.json names the commit. */
+function otherMerge({ dir, git, root }, slug = 'a') {
+  git(dir, 'switch', '-q', '-c', `feat/${slug}`);
+  writeFileSync(path.join(dir, 'b.txt'), `${slug}\n`);
+  git(dir, 'commit', '-q', '-am', `feat: ${slug}`);
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'merge', '-q', '--no-ff', '--no-commit', tip);
+  mkdirSync(path.join(dir, '.am', slug), { recursive: true });
+  writeFileSync(path.join(dir, '.am', slug, 'worktree.json'), JSON.stringify({ slug, mode: 'worktree', original: root, created: true, tasks: { [slug]: { mode: 'worktree', state: 'merged', branchCommit: tip, base: git(dir, 'rev-parse', 'HEAD') } }, closed: null }));
+  return tip;
+}
+
+test('start --worktree: a stage in the worktree starts while another task works in its own', async (t) => {
+  const { repo, dir, tree } = gitRepo(t);
+  const p1 = unplanned(dir, 1);
+  assert.equal((await tree('open', p1)).state, 'open');
+  writeFileSync(path.join(dir, '.am', p1, 'plan.md'), SMALL);
+  inWorktreeStage(dir);
+  const r = await run(repo, ['start', 'do', p1, '--part', '--worktree']);
+  assert.deepEqual([r.json.wait, r.json.error, r.json.agent], [null, null, 'am-auto:stage-do']);
+});
+
+test('start: while another task\'s merge is open in this folder a stage of the folder waits, though no stage runs', async (t) => {
+  const g = gitRepo(t);
+  otherMerge(g);
+  const r = await run(g.repo, ['start', 'commit', 'demo']);
+  assert.match(String(r.json.wait), /waiting for another run of this repository: a \(its merge is open in this folder\)/);
+  assert.ok(!existsSync(path.join(g.dir, '.am', 'demo', AGENT_RECORD)));
+});
+
+test('start: a folder stage waits for another folder stage, not for one in a worktree; the wait line says where it waits', async (t) => {
+  const repo = makeRepo(t);
+  const { dir } = repo;
+  taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'check' }]);
+  assert.match((await run(repo, ['start', 'plan', 'demo'])).json.wait, /a \(check stage running\)/);
+  assert.deepEqual(events(dir).map((e) => [e.ev, e.stage, e.place]), [['note', 'wait', 'folder']]);
+  inWorktreeStage(dir);
+  assert.equal((await run(repo, ['start', 'plan', 'demo'])).json.agent, 'am-auto:stage-plan');
+  assert.equal(events(dir).at(-1).ev, 'start');
+  // While the lock is held the place of a --worktree stage is not known yet; once it is, a new line says so.
+  const other = makeRepo(t, { plan: SMALL });
+  const notes = () => events(other.dir).map((e) => [e.stage, e.place]);
+  const lock = path.join(other.dir, '.am', '.admission.lock');
+  writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }));
+  mkdirSync(path.join(other.dir, '.am', 'demo-p1'));
+  writeFileSync(path.join(other.dir, '.am', 'demo-p1', 'request.md'), 'Part 1 of 2 of .am/demo/plan.md: x');
+  inWorktreeStage(other.dir, 'demo-p1', 'check');
+  const stageWorktree = async () => ({ worktree: 'w', merge: false, inWorktree: true });
+  const going = run(other, ['start', 'do', 'demo', '--worktree'], { stageWorktree, waitMs: 60000 });
+  await until(() => events(other.dir).length === 1);
+  assert.deepEqual(notes(), [['wait', 'unknown']]);
+  rmSync(lock);
+  await until(() => events(other.dir).length === 2);
+  assert.deepEqual(notes(), [['wait', 'unknown'], ['wait', 'worktree']]);
+  taskEvents(other.dir, 'demo-p1', []);
+  assert.equal((await going).json.error, null);
+  assert.deepEqual(notes().length, 3, 'a line only when something changed');
+  // A commit stage always works in the folder.
+  const commit = makeRepo(t, { plan: SMALL });
+  writeFileSync(path.join(commit.dir, '.am', '.admission.lock'), JSON.stringify({ pid: OTHER, t: Date.now() }));
+  await run(commit, ['start', 'commit', 'demo', '--worktree']);
+  assert.deepEqual(events(commit.dir).map((e) => e.place), ['folder']);
+});
+
+test('start: it waits for another task\'s merge and goes on once that is committed; its own merge does not hold it', async (t) => {
+  const g = gitRepo(t);
+  const { repo, dir, git } = g;
+  otherMerge(g);
+  let ended = false;
+  const going = run(repo, ['start', 'commit', 'demo'], { waitMs: 60000 }).finally(() => (ended = true));
+  await until(() => events(dir).length === 1);
+  assert.deepEqual([events(dir)[0].stage, events(dir)[0].place, ended], ['wait-merge', 'folder', false]);
+  git(dir, 'commit', '-q', '-m', 'merge a');
+  const r = await going;
+  assert.equal(r.json.agent, 'am-auto:stage-commit');
+  await run(repo, ['end', 'demo', r.json.runId, 'COMMITTED']);
+  // Its own merge.
+  const own = gitRepo(t);
+  otherMerge(own, 'demo');
+  for (const stage of ['check', 'commit']) {
+    const s = await run(own.repo, ['start', stage, 'demo', '--worktree']);
+    assert.deepEqual([s.json.error, s.json.wait], [null, null], stage);
+    await run(own.repo, ['end', 'demo', s.json.runId, stage === 'check' ? 'NOTE' : 'COMMITTED']);
+  }
+});
+
+test('start: a merge whose task shows no activity is an error only after the whole wait and the settle time', async (t) => {
+  const g = gitRepo(t);
+  const { repo, dir } = g;
+  otherMerge(g);
+  const rec = path.join(dir, '.am', 'a', 'worktree.json');
+  const quiet = () => {
+    const old = new Date(Date.now() - AGENT_STALE_MS - 60000);
+    utimesSync(rec, old, old);
+  };
+  quiet();
+  const began = Date.now();
+  const r = await run(repo, ['start', 'commit', 'demo'], { waitMs: 300 });
+  assert.match(r.json.error, /^the merge of a is open in this folder and a has shown no activity for 21 minutes/);
+  assert.equal(r.json.wait, null);
+  assert.ok(Date.now() - began >= 290, 'not before the wait is over');
+  assert.ok(!existsSync(path.join(dir, '.am', 'demo', AGENT_RECORD)));
+  assert.match((await run(repo, ['start', 'commit', 'demo'], { settleMs: 60000 })).json.wait, /its merge is open/);
+  // It moves again while this one waits.
+  const going = run(repo, ['start', 'commit', 'demo'], { waitMs: 1000 });
+  await new Promise((done) => setTimeout(done, 100));
+  utimesSync(rec, new Date(), new Date());
+  const again = await going;
+  assert.deepEqual([again.json.error, /its merge is open in this folder\)/.test(again.json.wait)], [null, true]);
+});
+
+test('start --worktree: a worktree error ends it before any wait, and an exception releases the lock', async (t) => {
+  const repo = makeRepo(t, { plan: SMALL });
+  taskEvents(repo.dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
+  let looks = 0;
+  const r = await run(repo, ['start', 'do', 'demo', '--worktree'], { stageWorktree: async () => ({ error: `no ${++looks}` }) });
+  assert.deepEqual([r.json.error, r.json.wait, looks, events(repo.dir)], ['no 1', null, 1, []]);
+  // The run ID maker throws inside the lock.
+  taskEvents(repo.dir, 'a', []);
+  const boom = () => {
+    throw new Error('boom');
+  };
+  await assert.rejects(run(repo, ['start', 'do', 'demo'], { newRunId: boom }), /boom/);
+  assert.ok(!existsSync(path.join(repo.dir, '.am', '.admission.lock')));
+});
+
 test('end: only the open stage of the same runId, once, under the lock; an unknown status is failed', async (t) => {
   const repo = makeRepo(t);
   const { runId } = (await run(repo, ['start', 'plan', 'demo'])).json;
@@ -1693,6 +1825,8 @@ test('partProgress: computed from the records of this claim only, and nothing is
   const wait = { t: iso(1), ev: 'note', text: 'w', stage: 'wait' };
   news(end(50, 'do', 'BLOCKED'), end(30, 'plan', 'READY'), wait);
   assert.deepEqual(partProgress(dir, d, at), { ...between, waiting: true });
+  news(end(30, 'plan', 'READY'), { ...wait, stage: 'wait-merge', place: 'folder' });
+  assert.equal(partProgress(dir, d, at).waiting, true, 'it waits for another task\'s merge');
   news(end(30, 'plan', 'READY'), wait, start(0.5, 'do'));
   assert.equal(partProgress(dir, d, at).waiting, false);
   news({ ...wait, t: iso(50) });
