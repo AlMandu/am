@@ -602,7 +602,7 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   // Every state the relay agent and wait can end with is one this skill names.
   const script = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8');
   const waitStates = [...script.matchAll(/(?:waitLine\(\{ state: |closeAs\(d, )'([a-z]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(waitStates)].sort(), ['blocked', 'closed', 'ended', 'gone', 'running', 'stale', 'unclaimed']);
+  assert.deepEqual([...new Set(waitStates)].sort(), ['blocked', 'closed', 'ended', 'gone', 'running', 'stale', 'started', 'unclaimed']);
   // The Part done command is the same in both skills.
   const a = PART_DONE.exec(withoutCommon(read('agent')));
   const r = PART_DONE.exec(relay);
