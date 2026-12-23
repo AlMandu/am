@@ -7,7 +7,8 @@
 //     always does. Then it waits, up to WAIT_MS, while an open stage of this task goes on (any pid: the subagents share
 //     CLAUDE_PID) or otherRuns of stage.mjs finds a run in the way of that `place`: a worktree stage waits only for another
 //     stage of the same task and its parts, a folder stage for every run that uses the folder and for another task's open
-//     merge. A merge whose task still shows no activity at the end of the wait is an error that says how to end it. While
+//     merge. A merge whose task still shows no activity at the end of the wait is an error that says how to end it, and so
+//     is a start lock a live pid has held for longer than AGENT_STALE_MS (never taken away; `rules` waits on). While
 //     it waits it writes a `note` event with the stage `wait` (`wait-merge` for another task's merge) and `place` (folder,
 //     worktree, or unknown before it could look), again only when one of them changes. Then it writes .am/<slug>/stage.json (this stage's record; its pid is CLAUDE_PID), skill-<stage>.md (the
 //     skill with its arguments filled in), rules-<stage>.md (agentRules of stage.mjs) and a `start` event. Prints one
@@ -99,7 +100,7 @@ import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, w
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, isWaitNote, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState, worktreeRule } from './stage.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, staleStartLock, takeLock, taskState, worktreeRule } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore, installedPaths, planSteps, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
@@ -240,8 +241,9 @@ export const DRIVER_MODE_MS = 10 * 60000;
 // How old a record the `mode` command still takes for one the hook has just written.
 export const MODE_FRESH_MS = 60000;
 // The settings file a launched session gets with --settings: it turns off Claude Code's bg isolation guard, under which
-// the subagents of a bg session that has not isolated cannot write to the shared checkout. The start lock keeps one
-// unattended run per working tree instead. A path, not a JSON string: cmd /C on Windows breaks the quotes.
+// the subagents of a bg session that has not isolated cannot write to the shared checkout. Instead, otherRuns under the
+// start lock lets one unattended run at a time use the repository folder, while stages in worktrees overlap, and the stage
+// hook keeps each stage to its own worktree. A path, not a JSON string: cmd /C on Windows breaks the quotes.
 export const RELAY_SETTINGS = path.join(OWN_ROOT, 'scripts', 'relay-session-settings.json');
 // The variables of the parent Claude Code session: a launched session must not take them for its own.
 export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
@@ -748,9 +750,10 @@ async function start(argv, o) {
     if (Date.now() - looked > o.pollMs * 2 + o.settleMs) settleUntil = Date.now() + o.settleMs;
     looked = Date.now();
     const trust = Date.now() < settleUntil;
-    const lock = takeLock(lockFile, { now, alive });
+    // 오래된 잠금도 빼앗지 않는다: 돌려받은 suspect 는 다시 넘기지 않고, 다 기다린 뒤의 오류 이유로만 쓴다.
+    const lock = takeLock(lockFile, { now, alive, staleMs: o.agentStaleMs });
     let blocked;
-    if (lock && lock.busy !== undefined) blocked = { kind: 'repo', text: `another stage of this repository is starting (pid ${lock.busy ?? '?'})` };
+    if (lock && lock.busy !== undefined) blocked = { kind: 'repo', text: `another stage of this repository is starting (pid ${lock.busy ?? '?'})`, stale: trust ? null : staleStartLock(lock, now) };
     else {
       try {
         blocked = await look(lock, trust);
@@ -766,7 +769,7 @@ async function start(argv, o) {
     }
     const left = o.waitMs - (Date.now() - waitBegan);
     if (left <= 0) {
-      // 활동이 끊긴 머지 주인은 다 기다린 뒤에만 오류로 낸다: 절전에서 막 깬 멀쩡한 작업일 수 있다.
+      // 활동이 끊긴 머지 주인과 오래된 시작 잠금은 다 기다린 뒤에만 오류로 낸다: 절전에서 막 깬 멀쩡한 작업일 수 있다.
       if (blocked.stale) return fail(blocked.stale);
       return result(o.out, startLine({ wait: blocked.kind === 'task' ? `waiting for this task's open stage: ${blocked.text}` : `waiting for another run of this repository: ${blocked.text}`, note }));
     }

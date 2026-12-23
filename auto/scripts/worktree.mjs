@@ -44,7 +44,8 @@
 // and everything about the original folder is read after it. Otherwise both locks are given back and the command runs again
 // from the start after a pause (POLL_MS), until TURN_WAIT_MS from the start of the call: then it prints wait, also when its
 // turn came only after that time, and the caller runs the same command again. A merge whose task shows no activity is
-// stopped instead, and so is a lock file older than AGENT_STALE_MS; neither is before the end of the wait. While it waits
+// stopped instead, and so is a lock file (.worktree.lock or the start lock) a live pid has held for longer than
+// AGENT_STALE_MS, which is never taken away; neither is before the end of the wait. While it waits
 // it writes `note` lines to .am/<task>/progress.jsonl as agent-stage.mjs start does (stage wait or wait-merge, place
 // folder), again only when the stage changes, and a note with the stage turn when its turn came while such a line is open;
 // only when the owner has a progress.jsonl or the task's dispatch.json is claimed (never for a Codex run).
@@ -78,7 +79,7 @@ import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
 import { NO_TRACK, partOwner } from './agent-stage.mjs';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_STALE_MS, BRANCH_MESSAGE, GRACE_MS, POLL_MS, RECORD_SETTLE_MS, RESULT_RENAME_WAITS_MS, WORKTREE_FILE, ensureIgnored, exec, folderWaitOpen, otherRuns, readDispatch, readWorktree, sameFolder, spacedMessage, takeLock } from './stage.mjs';
+import { AGENT_STALE_MS, BRANCH_MESSAGE, GRACE_MS, POLL_MS, RECORD_SETTLE_MS, RESULT_RENAME_WAITS_MS, WORKTREE_FILE, ensureIgnored, exec, folderWaitOpen, otherRuns, readDispatch, readWorktree, sameFolder, spacedMessage, staleStartLock, takeLock } from './stage.mjs';
 
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
@@ -381,9 +382,10 @@ class Run {
       this.save();
     }
     const trustStale = clock.look();
-    const lock = takeLock(path.join(cwd, '.am', START_LOCK), { now, alive });
+    // 오래된 잠금도 빼앗지 않는다: 돌려받은 suspect 는 다시 넘기지 않고, 다 기다린 뒤의 멈춤 이유로만 쓴다.
+    const lock = takeLock(path.join(cwd, '.am', START_LOCK), { now, alive, staleMs: agentStaleMs });
     if (!lock) throw new NotYet(`the start lock .am/${START_LOCK} cannot be made now`);
-    if (lock.busy !== undefined) throw new NotYet(`another stage of this repository is starting (pid ${lock.busy ?? '?'})`);
+    if (lock.busy !== undefined) throw new NotYet(`another stage of this repository is starting (pid ${lock.busy ?? '?'})`, { stale: trustStale ? null : staleStartLock(lock, now) });
     let other;
     let late = false;
     let free;

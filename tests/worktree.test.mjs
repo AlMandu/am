@@ -1238,6 +1238,35 @@ test('merge: a merge whose task shows no activity stops it after the whole wait;
   assert.match((await runWith(dir, LONG, 'merge', 'demo')).error, /in the middle of a git operation \(MERGE_HEAD\)/);
 });
 
+test('merge: a start lock an old live pid holds stops it after the whole wait and the settle time, and is never taken away', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  const hold = (minutes) => {
+    const at = new Date(Date.now() - minutes * 60000);
+    put(dir, START_LOCK, JSON.stringify({ pid: OTHER, t: at.getTime() }));
+    utimesSync(path.join(dir, START_LOCK), at, at);
+    return read(dir, START_LOCK);
+  };
+  const text = hold(21);
+  const began = Date.now();
+  const r = await runWith(dir, { ...SHORT, waitMs: 1500, alive }, 'merge', 'demo');
+  assert.ok(Date.now() - began >= 1000, 'not before the wait is over');
+  assert.deepEqual([r.state, r.notice, merging(dir)], ['stopped', null, false]);
+  assert.match(r.error, /^the start lock \.am\/\.admission\.lock has been held by pid 101 for 21 minutes.*delete the file \.am\/\.admission\.lock/);
+  assert.equal(record(dir).error.text, r.error);
+  assert.equal(read(dir, START_LOCK), text);
+  // 막 시작했거나 절전에서 깬 동안, 그리고 20분이 안 된 잠금은 기다린다.
+  assert.equal((await runWith(dir, { ...SHORT, settleMs: 60000, alive }, 'merge', 'demo')).state, 'wait');
+  assert.equal(read(dir, START_LOCK), text);
+  hold(19);
+  assert.equal((await runWith(dir, { ...SHORT, alive }, 'merge', 'demo')).state, 'wait');
+  // 죽은 pid 의 잠금은 전처럼 걷어 낸다.
+  hold(21);
+  assert.equal((await runWith(dir, { ...LONG, alive: (pid) => pid === process.pid }, 'merge', 'demo')).state, 'merged');
+  assert.ok(!has(dir, START_LOCK));
+});
+
 test('the wait and turn lines: only for a task Claude Code runs, and a line an earlier call left is closed', async (t) => {
   const dir = await bothReady(t);
   // Codex 의 작업에는 파일을 만들지 않는다.

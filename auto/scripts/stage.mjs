@@ -464,7 +464,9 @@ function trialRule(slug, root, ownRoot, codex = false) {
   // Codex 하위 에이전트는 cd 규칙이 없으므로 작업 폴더를 이름으로 준다.
   const from = codex ? `with the repository root ${root} as the working folder, not the worktree` : 'from the repository root, without the cd';
   const there = codex ? `with ${root} as the working folder` : 'without the cd';
-  return `- Editor check: only when a runtime check of the plan can be done only with a program that holds the repository folder ${root} open (a Unity editor, for example) and the worktree cannot stand in for it, run ${run('trial')} ${from}; it prints one JSON line. On \`trial\`, this task's work is merged into ${root} without a commit for a while: do only that check there (${there}), change no file outside .am/${slug}/, and write what you saw in .am/${slug}/check.md. Whatever its result, also when it fails or you stop early, run ${run('untrial')} the same way before you end, and copy its \`notice\` and \`files\` into check.md. On \`nothing\`, do that check in ${root} as it is. When \`trial\` prints \`stopped\`, skip that check and write a line \`Left to the end check: <the check> - <its error>\` in check.md. When \`untrial\` prints \`stopped\`, write its error in check.md and end with BLOCKED: the temporary merge is still in ${root}.
+  // 차례를 기다리는 동안 셸의 기본 제한(2분)이면 끊긴다. Codex 의 도구는 명령이 끝나기 전에 돌아올 수 있다.
+  const patience = codex ? ' When your tool returns before one of these two commands ended, wait for that command and never start a second one.' : '';
+  return `- Editor check: only when a runtime check of the plan can be done only with a program that holds the repository folder ${root} open (a Unity editor, for example) and the worktree cannot stand in for it, run ${run('trial')} ${from}, with a 10-minute timeout, because it may wait for its turn in that folder; it prints one JSON line.${patience} On \`trial\`, this task's work is merged into ${root} without a commit for a while: do only that check there (${there}), change no file outside .am/${slug}/, and write what you saw in .am/${slug}/check.md. Whatever its result, also when it fails or you stop early, run ${run('untrial')} the same way before you end, and copy its \`notice\` and \`files\` into check.md. On \`nothing\`, do that check in ${root} as it is. When \`trial\` prints \`wait\`, another task is using ${root} and nothing there was changed: run the same command again, at most 3 more times; when it still prints \`wait\`, skip that check and write a line \`Left to the end check: <the check> - <its notice>\` in check.md. When \`trial\` prints \`stopped\`, skip that check and write a line \`Left to the end check: <the check> - <its error>\` in check.md; when that error says that a temporary merge of this task is open or recorded, run \`untrial\` at once, before anything else, because other tasks wait for that folder meanwhile. When \`untrial\` prints \`wait\`, run it again until it prints something else. When \`untrial\` prints \`stopped\`, write its error in check.md and end with BLOCKED: the temporary merge is still in ${root}.
 `;
 }
 
@@ -490,7 +492,7 @@ export function worktreeRule(stage, slug, { dir = null, root = '', merge = false
   const restore = codex ? 'While the merge is open, do not run git merge (also `git merge --abort`), reset, restore, stash, rebase, clean or checkout, and do not commit chosen paths (`git commit <paths>`).' : '`git restore` is refused while the merge is open.';
   // 부분의 계획: 앞 부분은 워크트리의 브랜치에만 있다. 훅이 다른 폴더의 명령을 거절하므로 읽기 도구와 브랜치 이름으로 본다.
   if (stage === 'plan') return `- Worktree: this part is implemented in the git worktree ${dir}, on the branch ${branch}, not in the repository folder ${root}, and the work of the earlier parts is only there. Read the project's files under ${dir}, by their absolute paths, and always give Grep and Glob (or any other search) that folder as the path: a search in ${root} finds the old code without the earlier parts.
-- Run every command from the repository root ${root}. \`git status\`, \`git diff\`, \`git log\` and \`git ls-files\` do not show the earlier parts there: use \`git log ${branch} --\` for their commits and \`git diff HEAD ${branch} --\` for their changes.
+- Run every command from the repository root ${root}. \`git status\`, \`git diff\`, \`git log\` and \`git ls-files\` do not show the earlier parts there: use \`git log ${branch} --\` for their commits and \`git diff HEAD...${branch} --\` for their changes.
 - In plan.md write each file of the project by its path from the repository root (such as \`src/a.js\`), never by an absolute path under ${dir}: the later checks do not recognize a file named that way.
 - Write only in ${root}/.am/${slug}/; the worktree has no .am/ folder, and this stage changes nothing in it. ${elsewhere} Run the skill's second-opinion commands as they are given, from the repository root, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.
 `;
@@ -1268,6 +1270,16 @@ export function takeLock(file, { now = Date.now, alive = pidAlive, fields = {}, 
     rmSync(aside, { force: true });
   }
   return { busy: readJson(file)?.pid ?? null };
+}
+
+/**
+ * Why waiting for the start lock .am/.admission.lock does not end, from what takeLock returned with a staleMs, and what
+ * ends it; null when that lock is not `suspect`. Never pass the `suspect` back for this lock: the live pid would lose it.
+ */
+export function staleStartLock(lock, now = Date.now) {
+  if (!lock?.suspect) return null;
+  const minutes = Math.max(0, Math.floor((now() - lock.suspect.mtimeMs) / 60000));
+  return `the start lock .am/.admission.lock has been held by pid ${lock.busy ?? '?'} for ${minutes} minutes, longer than any start takes: only when that process does not run agent-stage.mjs, worktree.mjs or stage.mjs (its pid was used again), delete the file .am/.admission.lock, then run this again`;
 }
 
 // ------------------------------------------------------------------ running claude

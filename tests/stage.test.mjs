@@ -481,6 +481,10 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   const own = 'C:/p/auto';
   const trialCheck = worktreeRule('check', 'demo', { ...worktree, inWorktree: true, ownRoot: own });
   for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', '`node "C:/p/auto/scripts/worktree.mjs" untrial demo`', 'a Unity editor', 'also when it fails or you stop early', 'change no file outside .am/demo/', 'skip that check and write a line `Left to the end check:', 'end with BLOCKED: the temporary merge is still in C:/r']) assert.ok(trialCheck.includes(s), s);
+  // 차례를 기다리는 `wait` 는 실패가 아니다: 정한 만큼 다시 부르고, 임시 머지를 열어 둔 채 넘어가지 않는다 (두 도구 모두).
+  const waits = ['with a 10-minute timeout', 'When `trial` prints `wait`', 'run the same command again, at most 3 more times', '`Left to the end check: <the check> - <its notice>`', 'a temporary merge of this task is open or recorded, run `untrial` at once', 'When `untrial` prints `wait`, run it again until it prints something else'];
+  for (const s of waits) assert.ok(trialCheck.includes(s), s);
+  assert.ok(!trialCheck.includes('never start a second one'), 'only the Codex tool returns early');
   assert.ok(agentRules('check', 'demo', { runId, ownRoot: own, worktree: { ...worktree, inWorktree: true } }).includes('`node "C:/p/auto/scripts/worktree.mjs" untrial demo`'), 'agentRules passes ownRoot');
   for (const [stage, o] of [['check', {}], ['check', { parts: true }], ['do', {}], ['do', { fix: true, inWorktree: true }], ['do', { fix: true }], ['commit', {}], ['commit', { push: true }]]) assert.ok(!worktreeRule(stage, 'demo', { ...worktree, ...o, ownRoot: own }).includes('worktree.mjs" trial'), `${stage} ${JSON.stringify(o)}`);
   const endCheck = worktreeRule('check', 'demo', { ...worktree, parts: true });
@@ -514,16 +518,16 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   const planRule = worktreeRule('plan', 'demo-p2', { ...worktree, merge: false, inWorktree: true });
   const codexPlan = worktreeRule('plan', 'demo-p2', { ...worktree, merge: false, inWorktree: true, codex: true });
   for (const rule of [planRule, codexPlan]) {
-    for (const s of ['C:/r/.claude/worktrees/demo', '`git log feat/demo --`', '`git diff HEAD feat/demo --`', 'by its path from the repository root', 'give Grep and Glob (or any other search) that folder', 'Write only in C:/r/.am/demo-p2/', 'say in the brief that the code to read is under C:/r/.claude/worktrees/demo']) assert.ok(rule.includes(s), s);
+    for (const s of ['C:/r/.claude/worktrees/demo', '`git log feat/demo --`', '`git diff HEAD...feat/demo --`', 'by its path from the repository root', 'give Grep and Glob (or any other search) that folder', 'Write only in C:/r/.am/demo-p2/', 'say in the brief that the code to read is under C:/r/.claude/worktrees/demo']) assert.ok(rule.includes(s), s);
     for (const s of ['already committed', 'cd "', 'git -C']) assert.ok(!rule.includes(s), s);
   }
   assert.ok(planRule.includes('refused by the am stage hook') && codexPlan.includes('Change no file anywhere else.'));
   const oldBranch = worktreeRule('plan', 'demo-p2', { ...worktree, inWorktree: true, branch: 'demo' });
-  assert.ok(oldBranch.includes('`git log demo --`') && oldBranch.includes('`git diff HEAD demo --`') && !oldBranch.includes('feat/'));
+  assert.ok(oldBranch.includes('`git log demo --`') && oldBranch.includes('`git diff HEAD...demo --`') && !oldBranch.includes('feat/'));
   const codexDo = codexRule({ stage: 'do' });
   for (const s of ['working directory', '`cd "C:/r/.claude/worktrees/demo" && `', 'file-editing tool', 'from the repository root C:/r']) assert.ok(codexDo.includes(s), s);
   const codexCheck = codexRule({ stage: 'check', inWorktree: true });
-  for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', 'with the repository root C:/r as the working folder']) assert.ok(codexCheck.includes(s), s);
+  for (const s of ['`node "C:/p/auto/scripts/worktree.mjs" trial demo`', 'with the repository root C:/r as the working folder', ...waits, 'wait for that command and never start a second one']) assert.ok(codexCheck.includes(s), s);
   const codexFix = codexRule({ stage: 'do', fix: true, inWorktree: true });
   for (const s of ['file-editing tool', 'Do not commit']) assert.ok(codexFix.includes(s), s);
   // 브랜치 커밋 메시지를 쓰는 두 단계는 두 도구 모두 형식 문장을 한 번 받는다.

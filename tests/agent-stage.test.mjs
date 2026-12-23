@@ -119,6 +119,39 @@ test('start: another run of the working tree makes it wait (one note, nothing wr
   assert.match((await run(held, ['start', 'plan', 'demo'])).json.wait, /another stage of this repository is starting \(pid 103\)/);
 });
 
+/** Leaves a start lock of `pid` made `minutes` ago; {file, kept}: kept checks that it is still there as it was. */
+function oldStartLock(dir, minutes, pid = OTHER) {
+  const file = path.join(dir, '.am', '.admission.lock');
+  const at = new Date(Date.now() - minutes * 60000);
+  const text = JSON.stringify({ pid, t: at.getTime() });
+  writeFileSync(file, text);
+  utimesSync(file, at, at);
+  return { file, kept: () => assert.equal(readFileSync(file, 'utf8'), text, 'the lock is not taken away') };
+}
+
+test('start: a start lock an old live pid holds is an error after the whole wait and the settle time, and is never taken away', async (t) => {
+  const repo = makeRepo(t);
+  const start = async (opts) => (await run(repo, ['start', 'plan', 'demo'], opts)).json;
+  const old = oldStartLock(repo.dir, 21);
+  const began = Date.now();
+  const r = await start({ waitMs: 300 });
+  assert.ok(Date.now() - began >= 290, 'not before the wait is over');
+  assert.deepEqual([r.wait, r.runId], [null, null]);
+  assert.match(r.error, /^the start lock \.am\/\.admission\.lock has been held by pid 103 for 21 minutes.*agent-stage\.mjs, worktree\.mjs or stage\.mjs.*delete the file \.am\/\.admission\.lock/);
+  old.kept();
+  assert.ok(!existsSync(path.join(repo.dir, '.am', 'demo', AGENT_RECORD)));
+  // 막 시작했거나 절전에서 깬 동안, 그리고 20분이 안 된 잠금은 기다린다.
+  assert.match((await start({ settleMs: 60000 })).wait, /is starting \(pid 103\)/);
+  old.kept();
+  const young = oldStartLock(repo.dir, 19);
+  assert.match((await start()).wait, /is starting \(pid 103\)/);
+  young.kept();
+  // 죽은 pid 의 잠금은 전처럼 걷어 낸다.
+  const dead = oldStartLock(repo.dir, 21, DEAD);
+  assert.equal((await start()).agent, 'am-auto:stage-plan');
+  assert.ok(!existsSync(dead.file));
+});
+
 test('start: push, fix and part', async (t) => {
   const repo = makeRepo(t, { plan: SMALL });
   const push = await run(repo, ['start', 'commit', 'demo', '--push']);
@@ -350,6 +383,10 @@ test('rules --codex: refusals and waits write nothing; bad arguments print the u
   const lock = path.join(dir, '.am', '.admission.lock');
   writeFileSync(lock, JSON.stringify({ pid: OTHER, t: Date.now() }));
   await waits(/^waiting for another run of this repository: another stage of this repository is starting \(pid 103\)$/);
+  // start 와 달리 오래된 잠금에도 오류를 내지 않고 기다린다.
+  const old = oldStartLock(dir, 21);
+  await waits(/^waiting for another run of this repository: another stage of this repository is starting \(pid 103\)$/);
+  old.kept();
   rmSync(lock);
   // A live stage of another task.
   taskEvents(dir, 'a', [{ ev: 'start', text: 's', pid: OTHER, stage: 'do' }]);
