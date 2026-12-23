@@ -32,6 +32,12 @@ export const COPIES = [
     // The copy reads the reviewer instructions from the copy beside it, not from an agents/ folder.
     replace: [["'..', 'agents', 'second-opinion.md')", "'second-opinion.md')"]],
   },
+  {
+    source: 'plugin/scripts/reviewers.mjs',
+    copies: ['util/scripts/reviewers.mjs', 'auto/scripts/reviewers.mjs'],
+    // The copy reads the reviewer instructions from the copy beside it, not from an agents/ folder.
+    replace: [["'..', 'agents', 'second-opinion.md')", "'second-opinion.md')"]],
+  },
   { source: 'plugin/scripts/opinion-in-codex.md', copies: ['util/scripts/opinion-in-codex.md', 'auto/scripts/opinion-in-codex.md'] },
   { source: 'plugin/agents/second-opinion.md', copies: ['util/scripts/second-opinion.md', 'auto/scripts/second-opinion.md'] },
 ];

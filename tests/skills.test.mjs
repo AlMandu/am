@@ -1030,14 +1030,14 @@ test('with neither Codex nor Antigravity installed, the common rules have two Cl
   assert.ok(run !== -1 && run < agy && agy < send && send < all && all < two && two < pass, 'both scripts, then subagent, then the condition for two, then the reviewer line');
   assert.match(block, /otherwise do not override the ones pinned in its definition \(both calls when there are two\)/);
   const agent = readFileSync(AGENT, 'utf8');
-  assert.ok(agent.includes('Claude 1') && agent.includes('Claude 2'));
-  // The rule for Claude 2 is in the instructions, so the subagent and claude-opinion.mjs get the same one,
-  // and it holds only when the prompt names the reader, not when a brief shows a pick labelled Claude 2.
-  assert.match(agent, /Only when the prompt tells you that you are Claude 2 \(not when a brief merely shows a pick labelled Claude 2\)/);
+  assert.ok(agent.includes('Codex 1 and Codex 2') && agent.includes('Claude 2'));
+  // The rule for the second reviewer of a tool is in the instructions, so the subagent and the three scripts get the same
+  // one, and it holds only when the prompt names the reader, not when a brief shows a pick with that label.
+  assert.match(agent, /Only when the prompt tells you that you are Claude 2, Codex 2 or Antigravity 2 \(not when a brief merely shows a pick with such a label\)/);
   assert.match(agent, /first write the strongest argument against the option you lean toward and the best case for another option, then decide/);
   assert.match(agent, /in the Why line of that choice, in the first round and in every later round/);
-  assert.match(agent, /This rule does not apply when you run as Claude 1 or through Codex or Antigravity\./);
-  assert.match(agent, /Claude \(the am:second-opinion subagent\), Codex or Antigravity; yours is the one under the name of the tool you run in\. When neither Codex nor Antigravity is installed, both reviewers are this subagent/);
+  assert.match(agent, /This rule does not apply when you are number 1 or have no number\./);
+  assert.match(agent, /Claude \(the am:second-opinion subagent\), Codex or Antigravity; yours is the one under the name of the tool you run in\. When only one of the tools can be used, the two reviewers are two sessions of that tool, labelled with a number \(Codex 1 and Codex 2, for example\), and the prompt tells you which of the two you are\./);
   assert.match(agent, /never just to agree or because more reviewers picked another option/);
   // The ban on web searches is only in the head of the Antigravity request (second opinion): in here it would change Codex too.
   assert.doesNotMatch(agent, /\bsearch/i);
@@ -1082,9 +1082,9 @@ test('with a person present, later Codex and Antigravity rounds continue the sam
   // The script side of the same words: change the rule, the script and this test together.
   const script = readFileSync(path.resolve(ROOT, '..', 'scripts', 'codex-opinion.mjs'), 'utf8');
   assert.ok(script.includes('`Codex session: ${'));
-  assert.ok(script.includes("const USAGE = 'usage: node codex-opinion.mjs <brief .md file under .am/> [--resume=<Codex session id>]';"));
+  assert.ok(script.includes("const USAGE = 'usage: node codex-opinion.mjs <brief .md file under .am/> [--as 1|2] [--resume=<Codex session id>]';"));
   const agy = readFileSync(path.resolve(ROOT, '..', 'scripts', 'antigravity-opinion.mjs'), 'utf8');
-  assert.ok(agy.includes("const USAGE = 'usage: node antigravity-opinion.mjs <brief .md file under .am/> [--resume=<Antigravity session id>]';"));
+  assert.ok(agy.includes("const USAGE = 'usage: node antigravity-opinion.mjs <brief .md file under .am/> [--as 1|2] [--resume=<Antigravity session id>]';"));
   // auto/ and util/ ship the script as copies; the orchestrator ships none.
   for (const copy of ['auto', 'util']) assert.ok(existsSync(path.join(REPO_ROOT, copy, 'scripts', 'antigravity-opinion.mjs')), copy);
   assert.ok(!existsSync(path.join(REPO_ROOT, 'orchestrator', 'scripts', 'antigravity-opinion.mjs')));

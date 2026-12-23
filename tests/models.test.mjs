@@ -149,6 +149,7 @@ test('sync-shared writes missing or changed copies, stops on a lost replacement 
   assert.ok(read(base, 'util/scripts/codex-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   assert.ok(read(base, 'util/scripts/claude-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   assert.ok(read(base, 'util/scripts/antigravity-opinion.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
+  assert.ok(read(base, 'util/scripts/reviewers.mjs').includes("\nconst AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'second-opinion.md');\n"));
   // One character changed in a source: both of its copies differ, and apply puts them back in line.
   const gate = path.join(base, 'plugin', 'hooks', 'gate.mjs');
   const gateText = read(base, 'plugin/hooks/gate.mjs');

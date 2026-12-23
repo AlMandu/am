@@ -114,10 +114,11 @@ async function ended(t) {
 
 // --- Input ---
 
-test('parseArgs: the brief alone, or the brief and --resume=<UUID>; anything else is a usage error', async () => {
-  assert.deepEqual(parseArgs([BRIEF]), { brief: BRIEF, resume: null });
-  assert.deepEqual(parseArgs([BRIEF, `--resume=${ID(7)}`]), { brief: BRIEF, resume: ID(7) });
-  const bad = [[], [''], ['--resume'], [`--resume=${ID(1)}`], ['a', '--resume=abc'], ['a', '--resume='], ['a', '--resume'], ['a', '--dangerously-skip-permissions'], ['a', `--resume=${ID(1)}\n`], ['a', `--resume=${ID(1)}`, 'b']];
+test('parseArgs: the brief, then --as 1|2 and --resume=<UUID> in any order, each once; anything else is a usage error', async () => {
+  assert.deepEqual(parseArgs([BRIEF]), { brief: BRIEF, as: null, resume: null });
+  assert.deepEqual(parseArgs([BRIEF, `--resume=${ID(7)}`]), { brief: BRIEF, as: null, resume: ID(7) });
+  for (const argv of [['--as', '2', `--resume=${ID(7)}`], [`--resume=${ID(7)}`, '--as', '2']]) assert.deepEqual(parseArgs([BRIEF, ...argv]), { brief: BRIEF, as: '2', resume: ID(7) });
+  const bad = [[], [''], ['--resume'], [`--resume=${ID(1)}`], ['a', '--resume=abc'], ['a', '--resume='], ['a', '--resume'], ['a', '--dangerously-skip-permissions'], ['a', `--resume=${ID(1)}\n`], ['a', `--resume=${ID(1)}`, 'b'], ['a', '--as'], ['a', '--as', '3'], ['a', '--as=1'], ['a', '--as', '1', '--as', '1'], ['a', `--resume=${ID(1)}`, `--resume=${ID(1)}`]];
   for (const argv of bad) assert.equal(parseArgs(argv), null, JSON.stringify(argv));
   const t = setup();
   const r = await call(t, [BRIEF, '--model=x']);
@@ -222,6 +223,21 @@ test('the fixed flags in order, the deny rules in the settings file, the request
   assert.match(c.request, /Another agent is planning or changing code/);
   assert.ok(!c.request.includes('\n---\n'), 'frontmatter left out');
   assert.match(c.request, /# Brief\n\n## Choices\n1\. Cache: A or B\n$/);
+});
+
+test('--as N: the name line first and the label with the number; without it the request is as before', async () => {
+  const t = setup();
+  for (const argv of [[], ['--as', '1'], ['--as', '2'], [`--resume=${ID(1)}`, '--as', '2']]) {
+    const r = await call(t, [BRIEF, ...argv]);
+    assert.equal(r.code, 0, r.text);
+  }
+  const [plain, one, two, again] = calls(t).map((c) => c.request);
+  const first = 'You are the second opinion of the am workflow, run through Antigravity next to other reviewers that answer the same brief. A pick labelled Antigravity is yours.\n';
+  assert.ok(plain.startsWith(first));
+  const numbered = (n) => `You are Antigravity ${n}, one of two Antigravity reviewers that answer this brief independently.\n\nYou are the second opinion of the am workflow, run through Antigravity next to another Antigravity reviewer that answers the same brief. A pick labelled Antigravity ${n} is yours.\n`;
+  assert.equal(one, plain.replace(first, numbered(1)));
+  assert.equal(two, plain.replace(first, numbered(2)));
+  assert.equal(again, two, 'a resumed conversation gets the name again');
 });
 
 test("the user's antigravity-opinion model replaces the built-in one; default does not", async () => {
