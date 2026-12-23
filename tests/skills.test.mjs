@@ -39,6 +39,8 @@ const read = (name) => readFileSync(path.join(skillDir(name), 'SKILL.md'), 'utf8
 const readFlow = (name) => withFlow(path.join(skillDir(name), 'SKILL.md'));
 const FLOW = path.join(AUTO, 'flow');
 const flowFile = (name) => readFileSync(path.join(FLOW, name), 'utf8');
+// The Part done command: only in loop step 4 of parts.md, which am-auto:agent and am-auto:relay read.
+const PART_DONE = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/;
 const frontmatter = (text) => {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(m, 'frontmatter');
@@ -275,9 +277,10 @@ test('am-auto:agent runs in one session in Codex and logs a done part there by a
   const text = read('agent');
   assert.match(frontmatter(text).description, /Codex 에서는 이 세션 하나가/);
   assert.ok(!text.includes('If you are not Claude Code'), 'no stop line');
-  const step = text.split('\n- Loop step 4: ')[1].split('\n- ')[0];
-  const [claude, codex] = step.split('\n  In Codex, ');
-  assert.ok(claude.startsWith('in Claude Code, log the part with exactly this command'), 'the command is for Claude Code');
+  const step = flowFile('parts.md').split('\n  4. ')[1].split('\n- ')[0];
+  const [claude, codex] = step.split('\n     In Codex, ');
+  assert.ok(claude.includes('in Claude Code, log the part with exactly this command'), 'the command is for Claude Code');
+  assert.match(claude, PART_DONE);
   assert.ok(codex, 'the Codex way');
   for (const s of ['run no command for this', 'file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'last line of its `## Change log` section', 'already there, add nothing', 'no `## Change log` section, stop', 'search that file by its own path', 'exactly once']) assert.ok(codex.includes(s), s);
 });
@@ -548,7 +551,7 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   // It reads the Parts rules from flow/parts.md and runs neither the orchestrator nor stage sessions.
   for (const text of [lean, stageAgents]) for (const s of ['skills/one/SKILL.md', 'skills/run/SKILL.md', 'scripts/stage.mjs', 'progress.mjs', '--solo']) assert.ok(!text.includes(s), s);
   // The fixed command that logs a part as done, run as written on copies of a parent plan.
-  const m = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/.exec(lean);
+  const m = PART_DONE.exec(flowFile('parts.md'));
   assert.ok(m, 'the Part done command');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'am-lean-'));
   try {
@@ -572,14 +575,11 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   }
 });
 
-// The Part done command of am-auto:agent and am-auto:relay (a copy each; the test above runs am-auto:agent's).
-const PART_DONE = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/;
-
 test('am-auto:relay hands each part out itself, tells its start, progress and end, and acts on every state of dispatch and wait', () => {
   const relay = withoutCommon(read('relay'));
   const shared = withoutCommon(readFlow('relay'));
   const cmd = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs"';
-  for (const s of ['${CLAUDE_PLUGIN_ROOT}/flow/run.md', '${CLAUDE_PLUGIN_ROOT}/flow/parts.md', '${CLAUDE_PLUGIN_ROOT}/flow/stage-agents.md', 'step 7', 'the am-auto:relay skill']) assert.ok(relay.includes(s), s);
+  for (const s of ['${CLAUDE_PLUGIN_ROOT}/flow/run.md', '${CLAUDE_PLUGIN_ROOT}/flow/parts.md', '${CLAUDE_PLUGIN_ROOT}/flow/stage-agents.md', 'step 7']) assert.ok(relay.includes(s), s);
   assert.ok(shared.includes('\n## Stage agents (Claude Code)\n'), 'reads the stage agents flow');
   for (const s of ['skills/multi/SKILL.md', 'skills/one/SKILL.md', 'skills/agent/SKILL.md', 'stage-sessions.md', 'scripts/stage.mjs', 'progress.mjs', '--solo', '`HANDED`']) assert.ok(!relay.includes(s), s);
   const parts = relay.split('\n## Parts\n')[1];
@@ -632,11 +632,14 @@ test('am-auto:relay hands each part out itself, tells its start, progress and en
   assert.ok(relay.split('\n## Parts\n')[0].includes('follow `## Stops` below before you stop'), 'the additions point at Stops');
   for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
   assert.ok(!withoutCommon(read('agent')).includes('## Stops'), 'am-auto:agent has no Stops section');
-  // The Part done command is the same in both skills.
-  const a = PART_DONE.exec(withoutCommon(read('agent')));
-  const r = PART_DONE.exec(relay);
-  assert.ok(a && r, 'the Part done command');
-  assert.equal(r[0], a[0]);
+});
+
+test('the Part done command and the shared Parts rules are only in parts.md, not in am-auto:agent or am-auto:relay', () => {
+  const texts = { agent: read('agent'), relay: read('relay'), ...Object.fromEntries(readdirSync(FLOW).map((n) => [n, flowFile(n)])) };
+  const count = (text) => text.split(PART_DONE.exec(flowFile('parts.md'))[0]).length - 1;
+  assert.deepEqual(Object.keys(texts).filter((n) => PART_DONE.test(texts[n])), ['parts.md']);
+  assert.equal(count(texts['parts.md']), 1);
+  for (const name of ['agent', 'relay']) for (const s of ['Loop start', 'Loop step 4', 'a fresh session']) assert.ok(!texts[name].includes(s), `${name}: ${s}`);
 });
 
 test('the flow files keep the anchors the skills refer to', () => {
@@ -755,7 +758,7 @@ test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the p
   for (const name of ['agent', 'relay']) {
     const parts = read(name).split('\n## Parts\n')[1];
     assert.ok(parts, `${name}: the Parts section`);
-    const steps = [...parts.matchAll(/\n- Loop step (\d+): /g)].map((m) => Number(m[1]));
+    const steps = [...parts.matchAll(/^- Loop step (\d+): /gm)].map((m) => Number(m[1]));
     for (const n of steps) assert.ok(numbers.includes(n), `${name}: loop step ${n}`);
     assert.ok(steps.includes(3), `${name}: loop step 3`);
   }
