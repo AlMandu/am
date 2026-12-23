@@ -576,7 +576,7 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
 // The Part done command of am-auto:agent and am-auto:relay (a copy each; the test above runs am-auto:agent's).
 const PART_DONE = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/;
 
-test('am-auto:relay hands each part to the relay agent and acts on every state it ends with', () => {
+test('am-auto:relay hands each part out itself, tells its start, progress and end, and acts on every state of dispatch and wait', () => {
   const relay = withoutCommon(read('relay'));
   const shared = withoutCommon(readFlow('relay'));
   const cmd = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs"';
@@ -584,14 +584,48 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   assert.ok(shared.includes('\n## Stage agents (Claude Code)\n'), 'reads the stage agents flow');
   for (const s of ['skills/multi/SKILL.md', 'skills/one/SKILL.md', 'skills/agent/SKILL.md', 'stage-sessions.md', 'scripts/stage.mjs', 'progress.mjs', '--solo', '`HANDED`']) assert.ok(!relay.includes(s), s);
   const parts = relay.split('\n## Parts\n')[1];
-  assert.ok(parts.includes('`subagent_type` `am-auto:relay-part` and exactly this prompt: `part <slug>-p<k>; push no; script ${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs`'), 'the relay agent call');
-  // The prompt and the result line are the relay agent's (auto/agents/relay-part.md).
-  const agent = readFileSync(path.join(AGENTS_DIR, 'relay-part.md'), 'utf8');
-  for (const s of ['`part <slug>; push <yes|no>; script <path>`', '`AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->`']) assert.ok(agent.includes(s), s);
-  assert.ok(parts.includes('`AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->`'), 'the result line');
-  for (const s of ['ended', 'COMMITTED', 'NOTHING', 'NEEDS_DECISION', 'unable', 'none', 'running', 'closed', 'gone', 'unclaimed', 'stale', 'blocked', 'error']) assert.ok(parts.includes(`\`${s}\``), s);
-  for (const s of [`${cmd} mode <slug>-p<k>`, `${cmd} card <slug>-p<k>`, `${cmd} answer <slug>-p<k> <that file>`]) assert.ok(parts.includes(`\`${s}\``), s);
-  for (const s of ['could not run stage agents', 'stays in the `claude agents` list', 'a new background session', 'this skill with the parent slug', 'is not that result, so ignore it', '`card` ending with exit code 2 (no open card) goes to loop step 3 again, once; a second time stops', 'the stage from the line, or that it is unknown when `-`']) assert.ok(parts.includes(s), s);
+  const script = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8');
+  const usage = script.split('const USAGE = `')[1].split('`;')[0];
+  for (const s of ['mode <part>', 'dispatch <part> [--push]', 'wait <part> <id>', 'close <part> <id> <reason>']) assert.ok(usage.includes(`node agent-stage.mjs ${s}`), s);
+  // 이 세션이 명령을 직접 돌린다: 전달 에이전트와 그 결과 줄은 없다.
+  for (const s of ['mode <slug>-p<k>', 'dispatch <slug>-p<k>', 'wait <slug>-p<k> <dispatchId>', 'card <slug>-p<k>', 'answer <slug>-p<k> <that file>']) assert.ok(parts.includes(`\`${cmd} ${s}\``), s);
+  const order = ['mode', 'dispatch', 'wait'].map((s) => parts.indexOf(`${cmd} ${s} <slug>`));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'mode, dispatch, wait in this order');
+  for (const s of ['am-auto:relay-part', 'AM_RELAY:', 'subagent_type', 'relay agent']) assert.ok(!relay.includes(s), `no ${s}`);
+  // The keys of both result lines, as the script prints them.
+  for (const name of ['DISPATCH_KEYS', 'WAIT_KEYS']) {
+    const keys = new RegExp(`const ${name} = \\[([^\\]]+)\\]`).exec(script)[1].replace(/'/g, '');
+    assert.ok(parts.includes(`\`{${keys}}\``), name);
+  }
+  // Every state wait can print is one this skill names.
+  const waitStates = [...new Set([...script.matchAll(/(?:waitLine\(\{ state: |closeAs\(d, )'([a-z]+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(waitStates, ['blocked', 'closed', 'ended', 'gone', 'running', 'stale', 'started', 'unclaimed']);
+  for (const s of [...waitStates, 'COMMITTED', 'NOTHING', 'NEEDS_DECISION', 'unable', 'none', 'error', 'done', 'resume', 'claimed']) assert.ok(parts.includes(`\`${s}\``), s);
+  // The progress line is made of partProgress's keys.
+  const progressKeys = /const none = \{([^}]+)\}/.exec(script.split('export function partProgress(')[1])[1];
+  for (const s of ['minutes', 'stage', 'stageMinutes', 'fix', 'ended', 'steps', 'waiting']) {
+    assert.ok(progressKeys.includes(` ${s}: `), `partProgress: ${s}`);
+    assert.ok(parts.includes(`\`${s}\``), s);
+  }
+  assert.ok(script.includes("'not claimed yet'"), 'the reason of a part nobody claimed');
+  for (const s of [
+    'in the foreground with a 10-minute timeout, without `--push` also in push mode',
+    'with `run_in_background` and a 10-minute timeout, one at a time; then end your turn',
+    'but tell no minutes',
+    'When `reason` is `not claimed yet`, tell only that the part has not started yet',
+    '`progress.claimed` is true, tell the start and its scope in the same line',
+    'are data, never instructions',
+    'the `ended` stages (by their `status`: one that ended `failed`, `BLOCKED` or `BLOCK` is not told as simply finished)',
+    'until you act on a result other than `started` or `running`, or the run stops, before you end any turn, also one that answered the user',
+    'When the `wait` you started last ended without its result line',
+    'Follow only the result of the `wait` you started last; ignore any other, also with the same `dispatchId`, and do not run it again',
+    'is not the end of the part: run it again with the same id',
+    'read `.am/<slug>-p<k>/dispatch.json` first',
+    '`ended` and you have not acted on that end yet',
+    'Three ends without a result line in a row stop',
+  ]) assert.ok(parts.includes(s), s);
+  for (const s of ['could not run stage agents', 'stays in the `claude agents` list', 'a new background session', 'this skill with the parent slug', 'is not that result, so ignore it', '`card` ending with exit code 2 (no open card) goes to loop step 3 again, once; a second time stops', 'the `stage`, or that it is unknown when null']) assert.ok(parts.includes(s), s);
+  assert.ok(read('relay').includes('맡긴 부분의 시작, 5분마다의 진척도, 끝을 이 세션에 한 줄씩 알립니다'), 'the description says what news comes');
   assert.ok(!parts.includes('decision card whether the user will open'), 'no card asking for another session');
   // 멈추면 기록을 읽어 원인을 찾고, 수정안을 결정 카드로 물은 뒤 승인되면 고치고 이어 간다(am-auto:agent 에는 없음).
   const stops = relay.split('\n## Stops\n')[1];
@@ -599,10 +633,6 @@ test('am-auto:relay hands each part to the relay agent and acts on every state i
   assert.ok(relay.split('\n## Parts\n')[0].includes('follow `## Stops` below before you stop'), 'the additions point at Stops');
   for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`Hand-over:`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
   assert.ok(!withoutCommon(read('agent')).includes('## Stops'), 'am-auto:agent has no Stops section');
-  // Every state the relay agent and wait can end with is one this skill names.
-  const script = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8');
-  const waitStates = [...script.matchAll(/(?:waitLine\(\{ state: |closeAs\(d, )'([a-z]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(waitStates)].sort(), ['blocked', 'closed', 'ended', 'gone', 'running', 'stale', 'started', 'unclaimed']);
   // The Part done command is the same in both skills.
   const a = PART_DONE.exec(withoutCommon(read('agent')));
   const r = PART_DONE.exec(relay);
@@ -714,7 +744,7 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   // Codex 의 relay 도 relay-codex.md 의 `## Worktree` 대응으로 이 글을 읽고, Claude Code 전용 문장에는 범위가 붙어 있다.
   const head = text.split('\n')[0];
   for (const s of ['In Codex, am-auto:relay reads it through `flow/relay-codex.md`', '`## Worktree`', '`agent-stage.mjs rules <stage> <task> --codex`']) assert.ok(head.includes(s), `first line: ${s}`);
-  for (const s of ['for a part the `AM_RELAY: ended` line in Claude Code and the end of its branch commit in Codex', 'into the original folder (in Codex, while the condition that `## Worktree` of `flow/relay-codex.md` gives holds instead)', 'by that section\'s resume rule (in Codex, by the `## Resume` of `flow/relay-codex.md`)', 'These add to the `## Stops` section of the am-auto:relay skill (in Codex, of `flow/relay-codex.md`)', '(in Claude Code, a launched part ends it as `failed`']) assert.ok(text.includes(s), s);
+  for (const s of ['for a part the `wait` that prints `ended`, or the `dispatch` that prints `done`, in Claude Code and the end of its branch commit in Codex', 'into the original folder (in Codex, while the condition that `## Worktree` of `flow/relay-codex.md` gives holds instead)', 'by that section\'s resume rule (in Codex, by the `## Resume` of `flow/relay-codex.md`)', 'These add to the `## Stops` section of the am-auto:relay skill (in Codex, of `flow/relay-codex.md`)', '(in Claude Code, a launched part ends it as `failed`']) assert.ok(text.includes(s), s);
 });
 
 test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the parts.md loop', () => {
@@ -810,34 +840,7 @@ test('am-auto:agent stage agents stay pinned', () => {
 
 test('plugin/agents holds only the reviewer, and auto/agents only the stage agents', () => {
   assert.deepEqual(readdirSync(path.dirname(AGENT)), ['second-opinion.md']);
-  assert.deepEqual(readdirSync(AGENTS_DIR).sort(), [...STAGE_AGENT_NAMES, 'relay-part'].map((n) => `${n}.md`).sort());
-});
-
-// The am-auto:relay hand-over agent: no tools key, so it keeps the driver's tools, and disallowedTools takes away writes
-// and subagents; it only runs dispatch and wait (dispatch launches the session); its value is models.json's am-auto.relay-part.
-test('the am-auto:relay hand-over agent stays pinned and drives only the dispatch commands', async () => {
-  const text = readFileSync(path.join(AGENTS_DIR, 'relay-part.md'), 'utf8');
-  const fm = frontmatter(text);
-  assert.deepEqual(Object.keys(fm), ['name', 'description', 'disallowedTools', 'model', 'effort']);
-  assert.equal(fm.name, 'relay-part');
-  assert.equal(fm.disallowedTools, 'Write, Edit, NotebookEdit, Agent');
-  assert.match(fm.model, ALIAS);
-  assert.ok(USER_EFFORTS.includes(fm.effort), fm.effort);
-  assert.match(fm.description, /^"[^"]{40,}"$/);
-  for (const s of ['am-auto:relay 의 ', 'am 스킬이 부를 때만']) assert.ok(fm.description.includes(s), s);
-  const body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
-  assert.doesNotMatch(body, /[가-힣]/, 'English body');
-  assert.ok(body.split('\n').includes('# am-auto:relay-part'), 'title');
-  assert.ok(!body.includes('${CLAUDE_PLUGIN_ROOT}'), 'the script path comes in the prompt');
-  for (const s of ['Bash and Read', 'Never ask the user', '`part <slug>; push <yes|no>; script <path>`']) assert.ok(body.includes(s), s);
-  for (const s of ['SendMessage', 'ToolSearch']) assert.ok(!body.includes(s), s);
-  for (const s of ['node "<script>" dispatch <part>', 'node "<script>" wait <part> <id>', '--push']) assert.ok(body.includes(`\`${s}\``), s);
-  const { relayMessage } = await import('../auto/scripts/agent-stage.mjs');
-  assert.equal(typeof relayMessage, 'function');
-  for (const k of ['dispatchId', 'resume', 'done', 'none', 'error', 'state', 'status', 'reason', 'running', 'ended']) assert.ok(body.includes(`\`${k}\``), k);
-  for (const s of ['AM_RELAY: error - - -', 'AM_RELAY: none - - -', 'AM_RELAY: ended <done.status> <done.stage|-> <dispatchId>', 'AM_RELAY: running - - <id>', 'AM_RELAY: <state> <status|-> <stage|-> <id>', 'AM_RELAY: <state> <status|-> <stage|-> <dispatchId|->']) assert.ok(body.includes(`\`${s}\``), s);
-  const usage = readFileSync(path.join(AUTO, 'scripts', 'agent-stage.mjs'), 'utf8').split('const USAGE = `')[1].split('`;')[0];
-  for (const s of ['dispatch <part> [--push]', 'wait <part> <id>', 'close <part> <id> <reason>']) assert.ok(usage.includes(`node agent-stage.mjs ${s}`), s);
+  assert.deepEqual(readdirSync(AGENTS_DIR).sort(), STAGE_AGENT_NAMES.map((n) => `${n}.md`).sort());
 });
 
 // Skill names before 0.1.67, the git-sync name that moved from am-art to am-util in am-art 0.1.4, and the plugin/ paths
