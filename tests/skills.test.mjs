@@ -283,6 +283,36 @@ test('am-auto:agent runs in one session in Codex and logs a done part there by a
   for (const s of ['run no command for this', 'file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'last line of its `## Change log` section', 'already there, add nothing', 'no `## Change log` section, stop', 'search that file by its own path', 'exactly once']) assert.ok(codex.includes(s), s);
 });
 
+// 스킬 본문의 한 절(제목 줄 다음부터 다음 `## ` 앞까지).
+const sectionOf = (text, heading) => {
+  const parts = text.split(`\n## ${heading}\n`);
+  assert.equal(parts.length, 2, `## ${heading}`);
+  return parts[1].split('\n## ')[0];
+};
+// 적힌 문구가 모두 있고 이 순서로 처음 나온다.
+const inOrder = (text, list) => {
+  let last = -1;
+  for (const s of list) {
+    const at = text.indexOf(s);
+    assert.ok(at > last, at < 0 ? `missing: ${s}` : `out of order: ${s}`);
+    last = at;
+  }
+};
+
+test('am-util:git-sync compares with the remote copy before a push and names the way that works', () => {
+  const text = read('git-sync');
+  const push = sectionOf(text, '올리기');
+  inOrder(push, ['git fetch origin', 'git rev-list --left-right --count', 'code check']);
+  assert.ok(push.includes('git log --cherry-pick --right-only'));
+  // update-branch 는 기본 브랜치 위에서 뒤처졌을 때만 답이다: 이미 올린 브랜치에서는 또 거부된다.
+  const lines = push.split('\n').filter((l) => l.includes('am-util:update-branch'));
+  assert.equal(lines.length, 1, 'one line names update-branch');
+  assert.ok(lines[0].includes('<default>'), lines[0]);
+  // 점 두 개로 견주면 그사이 개발자가 올린 코드까지 잡힌다.
+  assert.ok(text.includes('origin/<target>...HEAD'));
+  assert.ok(!text.includes('code check on `origin/<target>..HEAD`'));
+});
+
 test('am-util:git-sync is Claude Code only and keeps its pattern list in am-util', () => {
   const text = read('git-sync');
   const lines = text.split('\n');
@@ -463,6 +493,42 @@ test('am-util:tidy-commits rewrites only through commit-tree and update-ref afte
   for (const line of skill.split('\n').filter((l) => l.includes('git push'))) assert.doesNotMatch(line, /--force|-f |\+/, line);
   // A checkout only takes one side of a conflicted file (the temporary worktree's `--no-checkout` is not one).
   assert.doesNotMatch(skill, /(?<!no-)checkout (?!--(ours|theirs) -- <path>)/);
+});
+
+test('going back to a backup stops on the other skill\'s temporary commit before anything is saved', () => {
+  const update = sectionOf(read('update-branch'), 'Back to the backup');
+  inOrder(update, ['starts with `WIP 임시 (am-util:tidy-commits `', '2. Save']);
+  const tidy = sectionOf(read('tidy-commits'), 'Back to the backup');
+  inOrder(tidy, ['starts with `WIP 임시 (am-util:update-branch `', '3. Save']);
+  assert.ok(!tidy.includes('that this skill made'));
+});
+
+test('am-util:update-branch asks before it moves a branch that is already on the remote', () => {
+  const skill = withoutCommon(read('update-branch'));
+  // 묻지 않는 경우에도 원격에만 있는 동료 커밋은 적어 둔다: 8단계가 그것으로 land 를 권할지 정한다.
+  inOrder(skill, ['always note the commits only it has', 'ask before moving anything', 'Local base:']);
+  assert.ok(skill.includes('am-util:land'));
+  assert.ok(skill.includes('Name the commits step 3 noted'));
+});
+
+test('am-util:tidy-commits writes new messages by the same rules as am:commit', () => {
+  for (const name of ['commit', 'tidy-commits']) assert.ok(read(name).includes("any commit rules in the user's or project's instructions"), name);
+  assert.ok(!read('tidy-commits').includes('never carry `Co-Authored-By`'));
+});
+
+test('am-util:worktree close checks what the removal would lose, and prepare does not send relay into the worktree', () => {
+  const skill = withoutCommon(read('worktree'));
+  const close = sectionOf(skill, 'Close');
+  // 안쪽 워크트리는 상태에 나오지 않으므로 그 확인이 먼저다.
+  inOrder(close, ['git worktree list --porcelain', 'status --porcelain']);
+  for (const s of ['--untracked-files=normal --ignored', 'every folder under <wt>/.am/', 'detached HEAD']) assert.ok(close.includes(s), s);
+  const next = sectionOf(skill, 'Steps').split('\n').filter((l) => /^\s*- Next:/.test(l));
+  assert.ok(next.some((l) => l.includes('am-auto:agent')), 'next names am-auto:agent');
+  for (const l of sectionOf(skill, 'Steps').split('\n').filter((s) => s.includes('relay'))) assert.ok(l.includes('not in this worktree'), l);
+});
+
+test('am-art:ad-review allows the approved replacement of a canonical file in its Never list', () => {
+  assert.ok(sectionOf(read('ad-review'), 'Never').includes('overwrite a canonical file, except the approved replacement of Step 7'));
 });
 
 test('am-util:worktree is model-invocable, prepares a feature branch worktree and never merges, pushes or deletes the branch', () => {
