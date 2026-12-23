@@ -88,6 +88,13 @@ export function readFrom(file, offset) {
   return { events: items.map((i) => i.event), next };
 }
 
+/**
+ * Whether an event is a wait line of a stage that has not started: a `note` with the stage `wait`, or `wait-merge` while
+ * another task's merge is open. Its `place` says what it waits for: `folder` (the repository folder; also a line without
+ * the field, from an older version), `worktree`, or `unknown` (not decided yet).
+ */
+export const isWaitNote = (e) => e.ev === 'note' && (e.stage === 'wait' || e.stage === 'wait-merge');
+
 /** One output line for an event. pid and unknown fields are not printed. */
 export function formatEvent(event) {
   const fields = SHOWN.filter((k) => event[k] !== undefined && event[k] !== null && oneLine(event[k]) !== '').map((k) => `${k}=${oneLine(event[k])}`);
@@ -183,7 +190,7 @@ async function waitLoop(paths, o) {
     const last = snap.items.filter((i) => i.event.ev === 'start').pop();
     const events = snap.items.map((i) => i.event);
     // A stage that waits for another run of the repository before its start (stage.mjs) leaves a wait note.
-    const note = events.slice(events.findLastIndex((e) => e.ev === 'start' || e.ev === 'end') + 1).findLast((e) => e.ev === 'note' && e.stage === 'wait');
+    const note = events.slice(events.findLastIndex((e) => e.ev === 'start' || e.ev === 'end') + 1).findLast(isWaitNote);
     const waiting = Boolean(note) && o.now() - Date.parse(note.t) <= o.quietMs;
     return { unread: items, next, run: runningStart(events, o.alive), lastStart: last ? `${last.pos}:${last.line}` : '', waiting };
   };

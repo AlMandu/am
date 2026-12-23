@@ -2,9 +2,15 @@
 // The am-auto:agent driver runs each stage as a subagent of the user's session and calls this script around it, so that it
 // starts, ends and relays nothing by its own judgment:
 //   start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
-//     Under the start lock .am/.admission.lock, waits while another unattended run of this working tree goes on
-//     (otherRuns of stage.mjs) or an open stage of this task does (any pid: the subagents share CLAUDE_PID), up to
-//     WAIT_MS; then writes .am/<slug>/stage.json (this stage's record; its pid is CLAUDE_PID), skill-<stage>.md (the
+//     Under the start lock .am/.admission.lock, first finds where the stage works: in the task's worktree (with --worktree,
+//     by stageWorktree of worktree.mjs; its error ends the start at once) or in the repository folder, as a commit stage
+//     always does. Then it waits, up to WAIT_MS, while an open stage of this task goes on (any pid: the subagents share
+//     CLAUDE_PID) or otherRuns of stage.mjs finds a run in the way of that `place`: a worktree stage waits only for another
+//     stage of the same task and its parts, a folder stage for every run that uses the folder and for another task's open
+//     merge. A merge whose task still shows no activity at the end of the wait is an error that says how to end it, and so
+//     is a start lock a live pid has held for longer than AGENT_STALE_MS (never taken away; `rules` waits on). While
+//     it waits it writes a `note` event with the stage `wait` (`wait-merge` for another task's merge) and `place` (folder,
+//     worktree, or unknown before it could look), again only when one of them changes. Then it writes .am/<slug>/stage.json (this stage's record; its pid is CLAUDE_PID), skill-<stage>.md (the
 //     skill with its arguments filled in), rules-<stage>.md (agentRules of stage.mjs) and a `start` event. Prints one
 //     JSON line {agent, rules, skill, runId, model, effort, wait, note, error}: the Agent call to make, or why to wait or
 //     what failed (the other keys null). --part: the slug is <owner>-p<k>, a part of <owner> (as in am-auto:one).
@@ -93,8 +99,8 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, takeLock, taskState, worktreeRule } from './stage.mjs';
+import { appendEvent, isWaitNote, pidAlive, readFrom } from './progress.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, staleStartLock, takeLock, taskState, worktreeRule } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore, installedPaths, planSteps, pluginList } from '../hooks/handover.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
@@ -235,8 +241,9 @@ export const DRIVER_MODE_MS = 10 * 60000;
 // How old a record the `mode` command still takes for one the hook has just written.
 export const MODE_FRESH_MS = 60000;
 // The settings file a launched session gets with --settings: it turns off Claude Code's bg isolation guard, under which
-// the subagents of a bg session that has not isolated cannot write to the shared checkout. The start lock keeps one
-// unattended run per working tree instead. A path, not a JSON string: cmd /C on Windows breaks the quotes.
+// the subagents of a bg session that has not isolated cannot write to the shared checkout. Instead, otherRuns under the
+// start lock lets one unattended run at a time use the repository folder, while stages in worktrees overlap, and the stage
+// hook keeps each stage to its own worktree. A path, not a JSON string: cmd /C on Windows breaks the quotes.
 export const RELAY_SETTINGS = path.join(OWN_ROOT, 'scripts', 'relay-session-settings.json');
 // The variables of the parent Claude Code session: a launched session must not take them for its own.
 export const PARENT_SESSION_VARS = ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_EFFORT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SSE_PORT'];
@@ -335,7 +342,7 @@ export function partProgress(dir, d, at) {
     claimed: true,
     minutes: minutesBetween(since, at),
     ended: got.failed ? null : news.filter((e) => e.ev === 'end').map((e) => ({ stage: e.stage ?? null, status: e.status ?? null, min: e.min ?? null })),
-    waiting: got.failed ? null : last?.ev === 'note' && last.stage === 'wait',
+    waiting: got.failed ? null : Boolean(last) && isWaitNote(last),
   };
   // 맡기 전에 시작한 기록은 앞 시도의 것이다.
   const rec = readJson(path.join(dir, AGENT_RECORD));
@@ -651,9 +658,11 @@ async function start(argv, o) {
     owner = p.owner;
   }
   let tree = null;
-  // 커밋 단계에서는 스테이징을 건드리므로, 다른 실행이 없는 것을 확인한 뒤 시작 잠금 안에서 부른다. 오류 글 또는 null.
+  const baseNote = note;
+  // 시작 잠금 안에서 볼 때마다 새로 부른다. 커밋 단계에서는 스테이징을 건드리므로 다른 실행이 없는 것을 확인한 뒤에만 부른다. 오류 글 또는 null.
   const findTree = async () => {
     if (!args.worktree) return null;
+    note = baseNote;
     try {
       // worktree.mjs 가 이 파일을 가져다 쓰므로 여기서는 쓸 때만 읽는다. 시험은 o.stageWorktree 로 가짜를 넘긴다.
       const stageWorktree = o.stageWorktree ?? (await import('./worktree.mjs')).stageWorktree;
@@ -708,6 +717,30 @@ async function start(argv, o) {
     }
     return { agent: `am-auto:${agentName}`, rules: rel(`rules-${stage}.md`), skill: rel(`skill-${stage}.md`), runId, model: picked.model, effort: picked.effort, note };
   };
+  // 어디서 일하는지와 남의 머지를 기다리는지: 잠금이 잡혀 보지 못한 때에는 마지막으로 본 값을 그대로 둔다.
+  let place = args.worktree && stage !== 'commit' ? 'unknown' : 'folder';
+  let noteStage = 'wait';
+  // One look under the lock (null: no lock file could be made, and as in stage.mjs the stage goes on unchecked): {line} the
+  // result to print, or what blocks {kind, text, stale}.
+  const look = async (lock, trust) => {
+    // Checked even when no lock file could be made, and never waited for.
+    const problem = dispatchProblem();
+    if (problem) return { line: { error: problem } };
+    const own = lock ? ownOpen(trust) : null;
+    if (own) return { kind: 'task', text: own };
+    if (stage !== 'commit') {
+      const treeError = await findTree();
+      if (treeError) return { line: { error: treeError } };
+      place = tree?.inWorktree === true ? 'worktree' : 'folder';
+    }
+    const other = lock ? otherRuns(cwd, slug, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: trust, owner: owner ?? slug, place }) : { runs: [] };
+    if (other.runs.length) {
+      noteStage = other.merge ? 'wait-merge' : 'wait';
+      return { kind: 'repo', text: other.text, stale: other.stale };
+    }
+    const treeError = stage === 'commit' ? await findTree() : null;
+    return { line: treeError ? { error: treeError } : write(o.newRunId()) };
+  };
   const lockFile = path.join(cwd, '.am', '.admission.lock');
   const waitBegan = Date.now();
   let settleUntil = Date.now() + o.settleMs;
@@ -717,34 +750,29 @@ async function start(argv, o) {
     if (Date.now() - looked > o.pollMs * 2 + o.settleMs) settleUntil = Date.now() + o.settleMs;
     looked = Date.now();
     const trust = Date.now() < settleUntil;
-    const lock = takeLock(lockFile, { now, alive });
+    // 오래된 잠금도 빼앗지 않는다: 돌려받은 suspect 는 다시 넘기지 않고, 다 기다린 뒤의 오류 이유로만 쓴다.
+    const lock = takeLock(lockFile, { now, alive, staleMs: o.agentStaleMs });
     let blocked;
-    if (lock && lock.busy !== undefined) blocked = { kind: 'repo', text: `another stage of this repository is starting (pid ${lock.busy ?? '?'})` };
+    if (lock && lock.busy !== undefined) blocked = { kind: 'repo', text: `another stage of this repository is starting (pid ${lock.busy ?? '?'})`, stale: trust ? null : staleStartLock(lock, now) };
     else {
-      // Checked even when no lock file could be made, and never waited for.
-      const problem = dispatchProblem();
-      if (problem) {
+      try {
+        blocked = await look(lock, trust);
+      } finally {
         lock?.release();
-        return fail(problem);
       }
-      // No lock file could be made: as stage.mjs, the stage goes on unchecked.
-      const own = lock ? ownOpen(trust) : null;
-      const other = lock && !own ? otherRuns(cwd, slug, { now, alive, graceMs: o.graceMs, agentStaleMs: o.agentStaleMs, trustStale: trust, owner }) : { runs: [] };
-      if (!own && !other.runs.length) {
-        const treeError = await findTree();
-        const done = treeError ? { error: treeError } : write(o.newRunId());
-        lock?.release();
-        return result(o.out, startLine(done));
-      }
-      lock.release();
-      blocked = own ? { kind: 'task', text: own } : { kind: 'repo', text: other.text };
+      if (blocked.line) return result(o.out, startLine(blocked.line));
     }
-    if (noted !== blocked.kind) {
-      noted = blocked.kind;
-      event({ ev: 'note', text: blocked.kind === 'task' ? `waiting for this task's open stage to end: ${blocked.text}` : `waiting for another run of this repository to end: ${blocked.text}`, stage: 'wait' });
+    const kind = `${blocked.kind} ${place} ${noteStage}`;
+    if (noted !== kind) {
+      noted = kind;
+      event({ ev: 'note', text: blocked.kind === 'task' ? `waiting for this task's open stage to end: ${blocked.text}` : `waiting for another run of this repository to end: ${blocked.text}`, stage: noteStage, place });
     }
     const left = o.waitMs - (Date.now() - waitBegan);
-    if (left <= 0) return result(o.out, startLine({ wait: blocked.kind === 'task' ? `waiting for this task's open stage: ${blocked.text}` : `waiting for another run of this repository: ${blocked.text}`, note }));
+    if (left <= 0) {
+      // 활동이 끊긴 머지 주인과 오래된 시작 잠금은 다 기다린 뒤에만 오류로 낸다: 절전에서 막 깬 멀쩡한 작업일 수 있다.
+      if (blocked.stale) return fail(blocked.stale);
+      return result(o.out, startLine({ wait: blocked.kind === 'task' ? `waiting for this task's open stage: ${blocked.text}` : `waiting for another run of this repository: ${blocked.text}`, note }));
+    }
     await sleep(Math.min(o.pollMs * (1 + Math.random() * 0.5), left));
   }
 }

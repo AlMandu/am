@@ -96,7 +96,7 @@ import { findCore, findOrchestrator, handedRun, handedStartBranch, readPlan, wit
 import { SEARCH_INCOMPLETE_NOTE, SEARCH_PREFIX } from './antigravity-opinion.mjs';
 import { HEARTBEAT_MS, holdRecord, liveRecords, memoryShortMB, sessionsDirOf } from './memory-guard.mjs';
 import { createTracker } from './proc-tree.mjs';
-import { appendEvent, pidAlive, readFrom, runningStart } from './progress.mjs';
+import { appendEvent, isWaitNote, pidAlive, readFrom, runningStart } from './progress.mjs';
 import { FRONTMATTER, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { readUserSettings, userSettingsFile } from './user-settings.mjs';
 
@@ -464,7 +464,9 @@ function trialRule(slug, root, ownRoot, codex = false) {
   // Codex 하위 에이전트는 cd 규칙이 없으므로 작업 폴더를 이름으로 준다.
   const from = codex ? `with the repository root ${root} as the working folder, not the worktree` : 'from the repository root, without the cd';
   const there = codex ? `with ${root} as the working folder` : 'without the cd';
-  return `- Editor check: only when a runtime check of the plan can be done only with a program that holds the repository folder ${root} open (a Unity editor, for example) and the worktree cannot stand in for it, run ${run('trial')} ${from}; it prints one JSON line. On \`trial\`, this task's work is merged into ${root} without a commit for a while: do only that check there (${there}), change no file outside .am/${slug}/, and write what you saw in .am/${slug}/check.md. Whatever its result, also when it fails or you stop early, run ${run('untrial')} the same way before you end, and copy its \`notice\` and \`files\` into check.md. On \`nothing\`, do that check in ${root} as it is. When \`trial\` prints \`stopped\`, skip that check and write a line \`Left to the end check: <the check> - <its error>\` in check.md. When \`untrial\` prints \`stopped\`, write its error in check.md and end with BLOCKED: the temporary merge is still in ${root}.
+  // 차례를 기다리는 동안 셸의 기본 제한(2분)이면 끊긴다. Codex 의 도구는 명령이 끝나기 전에 돌아올 수 있다.
+  const patience = codex ? ' When your tool returns before one of these two commands ended, wait for that command and never start a second one.' : '';
+  return `- Editor check: only when a runtime check of the plan can be done only with a program that holds the repository folder ${root} open (a Unity editor, for example) and the worktree cannot stand in for it, run ${run('trial')} ${from}, with a 10-minute timeout, because it may wait for its turn in that folder; it prints one JSON line.${patience} On \`trial\`, this task's work is merged into ${root} without a commit for a while: do only that check there (${there}), change no file outside .am/${slug}/, and write what you saw in .am/${slug}/check.md. Whatever its result, also when it fails or you stop early, run ${run('untrial')} the same way before you end, and copy its \`notice\` and \`files\` into check.md. On \`nothing\`, do that check in ${root} as it is. When \`trial\` prints \`wait\`, another task is using ${root} and nothing there was changed: run the same command again, at most 3 more times; when it still prints \`wait\`, skip that check and write a line \`Left to the end check: <the check> - <its notice>\` in check.md. When \`trial\` prints \`stopped\`, skip that check and write a line \`Left to the end check: <the check> - <its error>\` in check.md; when that error says that a temporary merge of this task is open or recorded, run \`untrial\` at once, before anything else, because other tasks wait for that folder meanwhile. When \`untrial\` prints \`wait\`, run it again until it prints something else. When \`untrial\` prints \`stopped\`, write its error in check.md and end with BLOCKED: the temporary merge is still in ${root}.
 `;
 }
 
@@ -490,7 +492,7 @@ export function worktreeRule(stage, slug, { dir = null, root = '', merge = false
   const restore = codex ? 'While the merge is open, do not run git merge (also `git merge --abort`), reset, restore, stash, rebase, clean or checkout, and do not commit chosen paths (`git commit <paths>`).' : '`git restore` is refused while the merge is open.';
   // 부분의 계획: 앞 부분은 워크트리의 브랜치에만 있다. 훅이 다른 폴더의 명령을 거절하므로 읽기 도구와 브랜치 이름으로 본다.
   if (stage === 'plan') return `- Worktree: this part is implemented in the git worktree ${dir}, on the branch ${branch}, not in the repository folder ${root}, and the work of the earlier parts is only there. Read the project's files under ${dir}, by their absolute paths, and always give Grep and Glob (or any other search) that folder as the path: a search in ${root} finds the old code without the earlier parts.
-- Run every command from the repository root ${root}. \`git status\`, \`git diff\`, \`git log\` and \`git ls-files\` do not show the earlier parts there: use \`git log ${branch} --\` for their commits and \`git diff HEAD ${branch} --\` for their changes.
+- Run every command from the repository root ${root}. \`git status\`, \`git diff\`, \`git log\` and \`git ls-files\` do not show the earlier parts there: use \`git log ${branch} --\` for their commits and \`git diff HEAD...${branch} --\` for their changes.
 - In plan.md write each file of the project by its path from the repository root (such as \`src/a.js\`), never by an absolute path under ${dir}: the later checks do not recognize a file named that way.
 - Write only in ${root}/.am/${slug}/; the worktree has no .am/ folder, and this stage changes nothing in it. ${elsewhere} Run the skill's second-opinion commands as they are given, from the repository root, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.
 `;
@@ -803,10 +805,10 @@ export function spacedMessage(text) {
   return `${head}${eol}${text.slice(head.length)}`;
 }
 
-/** The latest modification time (ms) of a task's dispatch.json, stage.json and progress.jsonl; 0 when none exists. */
-export function dispatchActivity(dir) {
+/** The latest modification time (ms) of a task's dispatch.json, stage.json and progress.jsonl (and of `more`); 0 when none exists. */
+export function dispatchActivity(dir, more = []) {
   let latest = 0;
-  for (const name of [DISPATCH_FILE, AGENT_RECORD, 'progress.jsonl']) {
+  for (const name of [DISPATCH_FILE, AGENT_RECORD, 'progress.jsonl', ...more]) {
     try {
       latest = Math.max(latest, statSync(path.join(dir, name)).mtimeMs);
     } catch {
@@ -835,6 +837,279 @@ export const claimedText = (slug, claim) => `part ${slug} is being run by sessio
 // slept with the PC has touched it again. After that such a record is one a dead run left, with its pid reused.
 export const RECORD_SETTLE_MS = 45000;
 
+/** The same folder, whatever the spelling (real paths, case on Windows). */
+export function sameFolder(a, b) {
+  const key = (p) => {
+    let real;
+    try {
+      real = realpathSync.native(p);
+    } catch {
+      real = path.resolve(p);
+    }
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  };
+  return key(a) === key(b);
+}
+
+/**
+ * The task families of an .am folder, sorted by name: Map(owner -> its task folders). A folder <owner>-p<k> whose request.md
+ * starts with `Part <k> of <N> of .am/<owner>/plan.md:` belongs to <owner>; any other folder is a family of its own.
+ */
+function taskFamilies(am) {
+  let names = [];
+  try {
+    names = readdirSync(am, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+  } catch {
+    // No .am folder: no task.
+  }
+  const families = new Map();
+  for (const name of names) {
+    const m = /^(.+)-p(\d+)$/.exec(name);
+    let owner = name;
+    if (m) {
+      try {
+        const request = readFileSync(path.join(am, name, 'request.md'), 'utf8').replace(/^\uFEFF/, '');
+        const line = /^Part (\d+) of \d+ of \.am\/(.+?)\/plan\.md:/.exec(request);
+        if (line && line[1] === m[2] && line[2] === m[1]) owner = m[1];
+      } catch {
+        // No request: a task of its own.
+      }
+    }
+    families.set(owner, [...(families.get(owner) ?? []), name]);
+  }
+  return new Map([...families].sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** Whether a wait line waits for the repository folder; a line without `place` is an older version's, which only knew that. */
+const waitsForFolder = (e) => isWaitNote(e) && (e.place === undefined || e.place === 'folder');
+
+/**
+ * Whether a task still waits for the repository folder, from its own event lines (copied run lines left out): its last such
+ * wait line is within graceMs and no `start`, `end` or `turn` note (its turn came: worktree.mjs) follows it.
+ */
+export function folderWaitOpen(events, { now = Date.now, graceMs = GRACE_MS } = {}) {
+  const own = events.filter((e) => e.src !== 'run');
+  const at = own.findLastIndex(waitsForFolder);
+  return at >= 0 && now() - timeOf(own[at]) <= graceMs && !own.slice(at + 1).some((e) => e.ev === 'start' || e.ev === 'end' || (e.ev === 'note' && e.stage === 'turn'));
+}
+
+/**
+ * Where one task of the family `owner` stands: {name, live (the stage's name, or null), inWorktree (that stage works in the
+ * worktree), gap (it is between two stages of the repository folder), waiting (it waits for that folder), seat (ms, else NaN)}.
+ */
+function memberState(cwd, owner, name, { now, alive, graceMs, staleMs, agentStaleMs, trustStale }) {
+  const dir = path.join(cwd, '.am', name);
+  const own = readFrom(path.join(dir, 'progress.jsonl'), 0).events.filter((e) => e.src !== 'run');
+  const rec = readJson(path.join(dir, AGENT_RECORD));
+  const recent = (e) => Boolean(e) && now() - timeOf(e) <= graceMs;
+  const s = taskState(own, { now, alive, graceMs });
+  const lease = s.live ? leaseOf(dir, s.pid, { staleMs, agentStaleMs }) : null;
+  const live = s.live && !(lease && !trustStale && ownerState(lease.file, { now, alive, staleMs: lease.ms }) !== 'live');
+  const inWorktree = live && rec?.pid === s.pid && rec.stage === s.stage && !rec.ended && rec.inWorktree === true;
+  const endAt = own.findLastIndex((e) => e.ev === 'end');
+  const end = own[endAt];
+  let gap = false;
+  if (!live && end && goesOn(GOES_ON, end)) {
+    // 표시 없는 옛 대기 줄은 틈을 늘리지 않는다: 늘리면 옛 세션과 새 세션이 서로를 끝없이 기다린다.
+    gap = recent(end) || recent(own.slice(endAt + 1).findLast((e) => isWaitNote(e) && e.place === 'folder'));
+    // 끝난 단계나, 그 뒤에 시작했다가 끊긴 단계가 워크트리의 것이면 폴더의 틈이 아니다.
+    const cut = own.slice(endAt + 1).findLast((e) => e.ev === 'start');
+    if (gap && rec?.inWorktree === true && (rec.ended ? rec.stage === end.stage : Boolean(cut) && rec.stage === cut.stage && rec.pid === cut.pid)) gap = false;
+    if (gap && name === owner && end.stage === 'plan') {
+      // 전체 계획 뒤에 워크트리가 열렸으면 다음 단계는 거기서 돈다.
+      const w = readWorktree(dir);
+      if (w && w.created === true && !w.closed && typeof w.original === 'string' && sameFolder(w.original, cwd)) gap = false;
+    }
+  }
+  const waiting = folderWaitOpen(own, { now, graceMs });
+  const lastFinal = own.findLastIndex((e) => e.ev === 'end' && !goesOn(GOES_ON, e));
+  const seat = timeOf(own.slice(lastFinal + 1).find((e) => e.ev === 'start' || isWaitNote(e)));
+  return { name, live: live ? s.stage || 'a' : null, inWorktree, gap, waiting, seat };
+}
+
+/**
+ * Where a task family stands, for the asking family and for the others alike: {name, live: [memberState], gap, waiting (the
+ * first member's name, or null), seat}. The seat is the earliest of the owner's, the asking task's and that of each part
+ * that is live, in a gap or waiting; an ended part keeps its first line for good, so its seat does not count. Infinity: none.
+ */
+function familyState(cwd, name, members, o, asking = null) {
+  const states = members.map((m) => memberState(cwd, name, m, o));
+  const seats = states.filter((s) => s.name === name || s.name === asking || s.live || s.gap || s.waiting).map((s) => s.seat).filter((t) => !Number.isNaN(t));
+  return { name, live: states.filter((s) => s.live), gap: states.find((s) => s.gap)?.name ?? null, waiting: states.find((s) => s.waiting)?.name ?? null, seat: Math.min(...seats, Infinity) };
+}
+
+/** This folder's MERGE_HEAD, read without git: {sha}, {} when no merge is open, or {unreadable} for any other failure. */
+function mergeHead(cwd) {
+  try {
+    let git = path.join(cwd, '.git');
+    if (!statSync(git).isDirectory()) {
+      const m = /^gitdir:[ \t]*(.+?)[ \t]*\r?$/m.exec(readFileSync(git, 'utf8'));
+      if (!m) return { unreadable: true };
+      git = path.resolve(cwd, m[1]);
+    }
+    const sha = readFileSync(path.join(git, 'MERGE_HEAD'), 'utf8').split('\n')[0].trim();
+    return sha ? { sha } : { unreadable: true };
+  } catch (err) {
+    return err?.code === 'ENOENT' ? {} : { unreadable: true };
+  }
+}
+
+/** A task's worktree.json when it is open and belongs to this folder: {rec}, {} when there is none, or {unreadable}. */
+function openWorktree(cwd, name) {
+  let text;
+  try {
+    text = readFileSync(path.join(cwd, '.am', name, WORKTREE_FILE), 'utf8');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? {} : { unreadable: true };
+  }
+  try {
+    const w = JSON.parse(text);
+    return w && typeof w === 'object' && !Array.isArray(w) && !w.closed && typeof w.original === 'string' && sameFolder(w.original, cwd) ? { rec: w } : {};
+  } catch {
+    return {}; // broken: as readWorktree, no record
+  }
+}
+
+/**
+ * The one task family that holds this folder with a merge, or null: {owner, task, kind, active, idleMin}. `kind` is `merge`
+ * (MERGE_HEAD is the branch commit of one of its tasks), `trial` (its temporary merge; also one recorded but not open, left
+ * by a stop) or `command` (a live process marked `folder` within agentStaleMs). MERGE_HEAD decides first; else the earliest
+ * mark or trial, by name on a tie, so that a left trial and another family's open merge never hold each other. `active`: a
+ * stage of the family is live or one of its records changed within agentStaleMs; idleMin: minutes since the last change.
+ * {unreadable: <what>} when a record or MERGE_HEAD exists but cannot be read now: look again. With `owner` (who asks),
+ * an unreadable MERGE_HEAD is null when no other family has an open record here. A MERGE_HEAD no record names is not looked at.
+ */
+export function folderHolder(cwd, { now = Date.now, alive = pidAlive, graceMs = GRACE_MS, staleMs = WORKER_STALE_MS, agentStaleMs = AGENT_STALE_MS, trustStale = false, owner = null } = {}) {
+  const families = taskFamilies(path.join(cwd, '.am'));
+  const records = [];
+  for (const name of [...families.values()].flat().sort()) {
+    const { rec, unreadable } = openWorktree(cwd, name);
+    if (unreadable) return { unreadable: `.am/${name}/${WORKTREE_FILE}` };
+    if (rec) records.push({ name, rec });
+  }
+  if (!records.length) return null;
+  // 기록을 모두 읽은 뒤에 읽는다: 거꾸로면 표시를 지우고 머지가 열린 순간을 비었다고 본다.
+  const head = mergeHead(cwd);
+  if (head.unreadable) return records.some((r) => r.name !== owner) ? { unreadable: 'MERGE_HEAD' } : null;
+  let found = null;
+  if (head.sha) {
+    for (const { name, rec } of records) {
+      const task = Object.entries(rec.tasks ?? {}).filter(([, t]) => t?.branchCommit === head.sha).map(([n]) => n);
+      if (rec.trial?.commit === head.sha) found = { owner: name, task: rec.trial.task ?? name, kind: 'trial' };
+      else if (task.length) found = { owner: name, task: task.includes(name) ? name : task[0], kind: 'merge' };
+      if (found) break;
+    }
+  }
+  if (!found) {
+    const claims = [];
+    for (const { name, rec } of records) {
+      const f = rec.folder;
+      if (rec.trial) claims.push({ owner: name, task: rec.trial.task ?? name, kind: 'trial', t: Number(rec.trial.t) || 0 });
+      if (f && Number.isInteger(f.pid) && f.pid > 0 && alive(f.pid) && now() - f.t <= agentStaleMs) claims.push({ owner: name, task: f.task ?? name, kind: 'command', t: f.t });
+    }
+    // records 가 이름 순이고 정렬이 안정적이라 같은 때면 이름 순이다.
+    const first = claims.sort((a, b) => a.t - b.t)[0];
+    if (!first) return null;
+    found = { owner: first.owner, task: first.task, kind: first.kind };
+  }
+  const members = [...new Set([found.owner, ...(families.get(found.owner) ?? [])])];
+  let latest = 0;
+  for (const m of members) {
+    const dir = path.join(cwd, '.am', m);
+    // codex-stage.json: Codex 의 단계는 stage.json 을 남기지 않는다.
+    latest = Math.max(latest, dispatchActivity(dir, ['codex-stage.json', WORKTREE_FILE]));
+  }
+  const o = { now, alive, graceMs, staleMs, agentStaleMs, trustStale };
+  const active = now() - latest <= agentStaleMs || members.some((m) => memberState(cwd, found.owner, m, o).live);
+  return { ...found, active, idleMin: Math.max(0, Math.floor((now() - latest) / 60000)) };
+}
+
+/** What a folderHolder does in this folder, for the line that names what blocks. */
+function holderText({ owner, task, kind, active, idleMin }) {
+  const what = kind === 'merge' ? 'its merge is open in this folder' : kind === 'trial' ? `the temporary merge of ${task} is open in this folder` : 'it is merging in this folder';
+  return `${owner} (${what}${active ? '' : `, no activity for ${idleMin} minutes`})`;
+}
+
+/** Why waiting for a holder without activity does not end, and what ends it. */
+function staleText({ owner, task, kind, idleMin }) {
+  const what = kind === 'trial' ? `the temporary merge of ${task}` : `the merge of ${task}`;
+  const how = kind === 'trial' ? `go on with the am-auto:relay run of ${owner}, or undo it with \`worktree.mjs untrial ${task}\`` : `go on with the am-auto:relay run of ${owner}, which concludes the merge`;
+  return `${what} is open in this folder and ${owner} has shown no activity for ${idleMin} minutes, so waiting does not end it: ${how}`;
+}
+
+/**
+ * otherRuns with a `place`: see there. The task families are compared as one, by one order that both sides compute alike
+ * (rank, then seat, then name), so two of them never block each other for good.
+ */
+function placedRuns(cwd, slug, place, { owner, ...o }) {
+  const families = taskFamilies(path.join(cwd, '.am'));
+  const mineName = owner ?? slug;
+  // owner 를 받지 않은 쪽은 혼자 한 묶음이다.
+  const members = owner ? [...new Set([owner, slug, ...(families.get(owner) ?? [])])] : [slug];
+  const mine = familyState(cwd, mineName, members, o, slug);
+  const running = (s) => ({ name: s.name, text: `${s.name} (${s.live} stage running)` });
+  const found = mine.live.filter((s) => s.name !== slug).map(running);
+  let merge = false;
+  let stale = null;
+  if (place !== 'worktree') {
+    const holder = folderHolder(cwd, { ...o, owner: mineName });
+    const rank = (f) => (holder && holder.owner === f.name ? 3 : f.gap ? 2 : f.waiting ? 1 : 0);
+    const myRank = Math.max(1, rank(mine));
+    for (const [name, all] of families) {
+      const others = all.filter((m) => !members.includes(m));
+      if (!others.length) continue;
+      const f = familyState(cwd, name, others, o);
+      const inFolder = f.live.filter((s) => !s.inWorktree);
+      const r = rank(f);
+      found.push(...inFolder.map(running));
+      // 머지를 쥔 묶음(3)은 아래에서 한 번만 적는다.
+      if (inFolder.length || r === 0 || r === 3 || r < myRank) continue;
+      if (r > myRank || f.seat < mine.seat || (f.seat === mine.seat && name < mineName)) found.push(f.gap ? { name: f.gap, text: `${f.gap} (between stages)` } : { name: f.waiting, text: `${f.waiting} (waiting for this folder before this task)` });
+    }
+    if (holder?.unreadable) {
+      merge = true;
+      found.push({ name: holder.unreadable, text: `whether a merge is open in this folder (${holder.unreadable} cannot be read now)` });
+    } else if (holder && holder.owner !== mineName) {
+      merge = true;
+      found.push({ name: holder.owner, text: holderText(holder) });
+      if (!holder.active && !o.trustStale) stale = staleText(holder);
+    }
+    found.push(...orchestratorRuns(cwd, slug, o));
+  }
+  return { runs: [...new Set(found.map((f) => f.name))], text: found.map((f) => f.text).join(', '), merge, stale };
+}
+
+/** The am-orchestrator run that keeps slug's stage from starting, as [{name, text}] (none or one): see otherRuns. */
+function orchestratorRuns(cwd, slug, { now, alive, graceMs, trustStale }) {
+  // A record of a live pid whose owner stopped touching it, with no reason to wait for the owner.
+  const left = (file, ms) => !trustStale && existsSync(file) && ownerState(file, { now, alive, staleMs: ms }) !== 'live';
+  const found = [];
+  const orch = path.join(cwd, '.orchestrator');
+  const lock = readJson(path.join(orch, 'lock.json'));
+  const lockFile = path.join(orch, 'lock.json');
+  const leased = lock && Number.isInteger(lock.leaseMs) && lock.leaseMs > 0;
+  if (lock && Number.isInteger(lock.pid) && lock.pid > 0 && alive(lock.pid) && !(leased && left(lockFile, lock.leaseMs))) found.push({ name: 'am-orchestrator', text: `am-orchestrator ${lock.command || 'command'} (pid ${lock.pid})` });
+  else {
+    let run = '';
+    try {
+      run = readFileSync(path.join(orch, 'current'), 'utf8').trim();
+    } catch {
+      // No orchestrator run.
+    }
+    let plan = '';
+    try {
+      plan = readFileSync(path.join(cwd, '.am', slug, 'plan.md'), 'utf8');
+    } catch {
+      // No plan yet: nothing was handed over.
+    }
+    if (run && run !== handedRun(plan)) {
+      const last = readFrom(path.join(orch, 'runs', run, 'progress.jsonl'), 0).events.findLast((e) => e.ev === 'end');
+      if (last && goesOn(ORCH_GOES_ON, last) && now() - timeOf(last) <= graceMs) found.push({ name: `am-orchestrator run ${run}`, text: `am-orchestrator run ${run} (between commands)` });
+    }
+  }
+  return found;
+}
+
 /**
  * The other unattended runs of this working tree that keep slug's stage from starting: {runs: [names], text: one line}.
  * Another task blocks while a stage session of it runs, and in a gap when its seat comes before ours (slug order on a
@@ -844,8 +1119,16 @@ export const RECORD_SETTLE_MS = 45000;
  * The record is the one leaseOf picks by the start's pid (an am-auto:agent stage.json: agentStaleMs); with none, the pid alone.
  * A part (owner other than slug) is held by its owner only while an owner stage runs, and takes the owner's seat when
  * that is earlier.
+ * With `place` (agent-stage.mjs start) it judges by task families (the owner and its parts) and by where they work instead,
+ * and also returns `merge` (another family's merge is among what blocks) and `stale` (why waiting for that merge does not
+ * end, when its family shows no activity; null with trustStale). `worktree`: only another live stage of the same family
+ * blocks. `folder`: another family's live stage in this folder, another live stage of the same family, another family's
+ * merge (folderHolder) and the orchestrator always block; else only a family that comes first: one that holds the merge, then
+ * one between two stages of this folder, then one that waits for it, and of equal ones the earlier seat, then the name.
+ * Pass the task's own slug as `owner` to count its parts in its family; without `owner` the task is a family alone.
  */
-export function otherRuns(cwd, slug, { now = Date.now, alive = pidAlive, graceMs = GRACE_MS, staleMs = WORKER_STALE_MS, agentStaleMs = AGENT_STALE_MS, trustStale = false, owner = null } = {}) {
+export function otherRuns(cwd, slug, { now = Date.now, alive = pidAlive, graceMs = GRACE_MS, staleMs = WORKER_STALE_MS, agentStaleMs = AGENT_STALE_MS, trustStale = false, owner = null, place = null } = {}) {
+  if (place) return placedRuns(cwd, slug, place, { now, alive, graceMs, staleMs, agentStaleMs, trustStale, owner });
   const o = { now, alive, graceMs };
   const part = owner && owner !== slug ? owner : null;
   // A record of a live pid whose owner stopped touching it, with no reason to wait for the owner.
@@ -871,29 +1154,7 @@ export function otherRuns(cwd, slug, { now = Date.now, alive = pidAlive, graceMs
     if (s.live) found.push({ name, text: `${name} (${s.stage || 'a'} stage running)` });
     else if (s.gap && name !== part && (Number.isNaN(mine.seat) || s.seat < mine.seat || (s.seat === mine.seat && name < slug))) found.push({ name, text: `${name} (between stages)` });
   }
-  const orch = path.join(cwd, '.orchestrator');
-  const lock = readJson(path.join(orch, 'lock.json'));
-  const lockFile = path.join(orch, 'lock.json');
-  const leased = lock && Number.isInteger(lock.leaseMs) && lock.leaseMs > 0;
-  if (lock && Number.isInteger(lock.pid) && lock.pid > 0 && alive(lock.pid) && !(leased && left(lockFile, lock.leaseMs))) found.push({ name: 'am-orchestrator', text: `am-orchestrator ${lock.command || 'command'} (pid ${lock.pid})` });
-  else {
-    let run = '';
-    try {
-      run = readFileSync(path.join(orch, 'current'), 'utf8').trim();
-    } catch {
-      // No orchestrator run.
-    }
-    let plan = '';
-    try {
-      plan = readFileSync(path.join(am, slug, 'plan.md'), 'utf8');
-    } catch {
-      // No plan yet: nothing was handed over.
-    }
-    if (run && run !== handedRun(plan)) {
-      const last = readFrom(path.join(orch, 'runs', run, 'progress.jsonl'), 0).events.findLast((e) => e.ev === 'end');
-      if (last && goesOn(ORCH_GOES_ON, last) && now() - timeOf(last) <= graceMs) found.push({ name: `am-orchestrator run ${run}`, text: `am-orchestrator run ${run} (between commands)` });
-    }
-  }
+  found.push(...orchestratorRuns(cwd, slug, { now, alive, graceMs, trustStale }));
   return { runs: found.map((f) => f.name), text: found.map((f) => f.text).join(', ') };
 }
 
@@ -1009,6 +1270,16 @@ export function takeLock(file, { now = Date.now, alive = pidAlive, fields = {}, 
     rmSync(aside, { force: true });
   }
   return { busy: readJson(file)?.pid ?? null };
+}
+
+/**
+ * Why waiting for the start lock .am/.admission.lock does not end, from what takeLock returned with a staleMs, and what
+ * ends it; null when that lock is not `suspect`. Never pass the `suspect` back for this lock: the live pid would lose it.
+ */
+export function staleStartLock(lock, now = Date.now) {
+  if (!lock?.suspect) return null;
+  const minutes = Math.max(0, Math.floor((now() - lock.suspect.mtimeMs) / 60000));
+  return `the start lock .am/.admission.lock has been held by pid ${lock.busy ?? '?'} for ${minutes} minutes, longer than any start takes: only when that process does not run agent-stage.mjs, worktree.mjs or stage.mjs (its pid was used again), delete the file .am/.admission.lock, then run this again`;
 }
 
 // ------------------------------------------------------------------ running claude
