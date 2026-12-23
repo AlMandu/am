@@ -29,7 +29,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 명령과 함께 두 가지 장치가 돕니다.
 
 - 커밋 게이트: 에이전트가 `git commit` 을 실행하기 직전에 프로젝트의 `am-gate.json` 명령을 돌리고, 실패하면 커밋을 막습니다.
-- 2차 의견(`am:second-opinion`): 기술적 선택을 작업 세션이 자기 추천안으로 정하지 않습니다. 대화를 보지 못한 별도 서브에이전트(기본 모델·effort 는 아래 "모델과 effort 기본값" 표, 사용자 설정 파일로 바꿀 수 있음)가 코드를 직접 읽고 고른 안을 적용합니다. PC 에 codex CLI 나 Antigravity CLI(`agy`)가 있으면 Codex 와 Antigravity 도(둘 다 없으면 두 번째 Claude 서브에이전트가) 같은 선택을 따로 고르고, 갈리면 서로의 답을 보며 다시 고르게 해 셋 중 둘이 같으면 다수결로, 그래도 정해지지 않은 것만 사용자에게 묻습니다. Codex 안에서도 같은 검토자(깔린 것만)가 정합니다(아래 "Codex 안에서 쓸 때").
+- 2차 의견(`am:second-opinion`): 기술적 선택을 작업 세션이 자기 추천안으로 정하지 않습니다. 대화를 보지 못한 별도 서브에이전트(기본 모델·effort 는 아래 "모델과 effort 기본값" 표, 사용자 설정 파일로 바꿀 수 있음)가 코드를 직접 읽고 고른 안을 적용합니다. 시작하기 전에 Claude Code, codex CLI, Antigravity CLI(`agy`) 중 실행할 수 있고 사용량이 남은 도구를 확인해, 둘 이상이면 그 도구들이, 하나뿐이면 그 도구 둘이 같은 선택을 따로 고릅니다. 갈리면 서로의 답을 보며 다시 고르게 해 셋 중 둘이 같으면 다수결로, 그래도 정해지지 않은 것만 사용자에게 묻습니다. Codex 안에서도 같은 방식으로 정합니다(아래 "Codex 안에서 쓸 때").
 
 작은 수정(파일 몇 개, 결과가 분명한 일)은 스킬 없이 그냥 요청하면 됩니다. 커밋 게이트는 그때도 동작합니다.
 
@@ -55,7 +55,7 @@ Claude Code 나 Codex 를 써 봤다면 바로 쓸 수 있습니다. 플러그�
 - Node.js 18 이상(`node` 가 PATH 에 있어야 게이트 훅이 돎)
 - Claude Code 또는 Codex CLI(0.160 에서 확인)
 - 2차 의견의 Claude 검토자는 Claude Code 2.1.280 이상(Opus 5.5 를 쓸 수 있는 버전)이 필요합니다. Codex 안에서 쓸 때도 `claude` 명령이 PATH 에 있고 로그인돼 있어야 Claude 가 들어갑니다(없으면 남은 검토자가 정함).
-- 선택: codex CLI(0.160 에서 확인, 로그인된 상태)나 Antigravity CLI(`agy`, 1.5.32 에서 확인, 로그인된 상태)가 있으면 2차 의견에 함께 들어갑니다(아래 "Codex·Antigravity 와 함께 정하기"). `agy` 가 있으면 요약과 읽은 코드가 Google 로 가니 그 절의 "Antigravity 를 쓰기 전에 알아 둘 것" 을 먼저 봅니다.
+- 선택: codex CLI(0.160 에서 확인, 로그인된 상태)나 Antigravity CLI(`agy`, 1.5.32 에서 확인, 로그인된 상태)가 있고 사용량이 남아 있으면 2차 의견에 함께 들어갑니다(아래 "Codex·Antigravity 와 함께 정하기"). `agy` 가 있으면 요약과 읽은 코드가 Google 로 가니 그 절의 "Antigravity 를 쓰기 전에 알아 둘 것" 을 먼저 봅니다.
 
 ## 설치
 
@@ -227,7 +227,7 @@ am-auto 플러그인의 명령입니다(위 "설치"). Claude Code 와 Codex 에
 - 세션 하나가 계획 → 구현 → 점검 → 커밋을 차례로 합니다. 단계 에이전트와 단계별 허용 목록은 없습니다.
 - 샌드박스를 켠 세션에서는 2차 의견 검토자와 커밋에서 승인 창이 뜰 수 있고, 자리를 비우면 거기서 기다립니다(검토자 승인은 아래 "Codex 안에서 쓸 때").
 - 모델과 effort 는 Codex 세션의 것을 씁니다.
-- am 0.1.75 이상을 am-auto 와 같은 방법으로 Codex 에 설치해야 합니다. 없거나 더 옛 버전이면 시작하지 않고 설치 명령을 알려 줍니다.
+- am 0.1.76 이상을 am-auto 와 같은 방법으로 Codex 에 설치해야 합니다. 없거나 더 옛 버전이면 시작하지 않고 설치 명령을 알려 줍니다.
 - 커밋 게이트는 Codex 에서 am 의 훅을 신뢰해야 돕니다(위 "설치").
 - 큰 작업은 부분으로 나눠도 한 대화에서 이어지므로 대화가 길어질 수 있습니다. 끊기면 `$am-auto:agent <slug>` 로 남은 곳부터 이어 갑니다.
 
@@ -300,7 +300,7 @@ am-auto 플러그인의 명령입니다(Claude Code·Codex).
 - 승인 설정, 모델과 effort 는 부른 세션 것을 씁니다. 샌드박스를 켠 세션에서는 워크트리, 머지, 커밋, 검토자에서 승인 창이 뜰 수 있고 답할 때까지 기다리며, 거절하면 멈춥니다.
 - 세션을 닫으면 멈춥니다. `$am-auto:relay <slug>` 로 남은 곳부터 이어 가며, 구현이 끝나고 커밋 전이던 작업은 점검을 다시 합니다.
 - Claude Code 에서 하다 만 relay 작업은 이어 가지 않고, Claude Code 에서 이어 가라고 알립니다. 같은 폴더에서 Claude Code 와 Codex 의 relay 를 동시에 돌리지 마세요. Codex 는 Claude Code 쪽 실행을 알아채고 기다리지만, Codex 실행은 그런 기록을 남기지 않아 Claude Code 는 Codex 실행을, Codex relay 둘은 서로를 알아채지 못합니다.
-- am 0.1.75 이상이 필요한 것, 커밋 게이트가 am 의 훅을 신뢰해야 도는 것은 `am-auto:agent` 와 같고, git 2.38 이상이 필요한 것은 위와 같습니다.
+- am 0.1.76 이상이 필요한 것, 커밋 게이트가 am 의 훅을 신뢰해야 도는 것은 `am-auto:agent` 와 같고, git 2.38 이상이 필요한 것은 위와 같습니다.
 
 ### `am-util:land`: 지금 브랜치를 대상 브랜치에 합쳐 push
 
@@ -428,7 +428,7 @@ am-auto 플러그인의 명령입니다(Claude Code 전용).
 - 대상: 구조·동작·비용이 달라지는 선택지가 둘 이상인 설계·구현 선택. 답이 하나뿐이면 보내지 않고 그대로 진행합니다. 화면·범위·되돌리기 어려운 선택은 지금처럼 사용자에게 묻습니다.
 - 적용: 2차 의견이 고른 안을 적용합니다. 계획 문서의 "기본값 적용" 각 줄에 2차 의견이 골랐다는 표시가 붙고, 작업 세션의 안과 달랐으면 그 안도 함께 적힙니다. `am:plan` 과 `am:do` 는 답에서, `am-auto:agent`·`am-auto:relay` 는 마지막 답의 "대신 정한 것" 에서 달랐던 선택을 따로 알려 줍니다. 사용자 결정은 언제나 2차 의견보다 우선합니다.
 - 비용: 호출 한 번이 아래 "모델과 effort 기본값" 표의 모델·effort 로(사용자 설정 파일에 적었으면 그 값으로) 도는 별도 실행입니다. 그래서 선택을 모아 한 번에 보내고, `am:plan` 은 계획당 한 번을 기본으로 합니다.
-- 쓸 수 없을 때: 실패한 검토자가 있으면 남은 검토자의 답으로 정합니다. 아무도 답하지 못할 때(부를 수 있는 검토자가 없거나 모두 실패할 때)만 작업 세션이 정하고, 그 줄에 2차 의견 없이 정했다는 표시를 남깁니다.
+- 쓸 수 없을 때: 실패한 검토자가 있으면 남은 검토자들의 답으로 정합니다. 첫 라운드에 한 명만 답하면 그 도구를 하나 더 불러 둘로 정하고, 그것도 실패하면 한 명의 답으로 정합니다. 아무도 답하지 못할 때(부를 수 있는 검토자가 없거나 모두 실패할 때)만 작업 세션이 정하고, 그 줄에 2차 의견 없이 정했다는 표시를 남깁니다.
 
 <details>
 <summary>요청을 보내는 방식, 다시 여는 경우, 모델과 effort, 바꾸는 방법</summary>
@@ -441,15 +441,17 @@ am-auto 플러그인의 명령입니다(Claude Code 전용).
 
 ### Codex·Antigravity 와 함께 정하기
 
-Claude Code 에서 쓰고 PC 에 codex CLI 나 Antigravity CLI(`agy`)가 깔려 있으면(명령이 PATH 에 있으면) 2차 의견에 그 검토자가 하나씩 함께 들어갑니다. 따로 설정할 것은 없습니다.
+검토자 후보는 Claude Code, codex CLI, Antigravity CLI(`agy`) 셋입니다. 2차 의견을 시작하기 전에 셋 중 지금 쓸 수 있는 도구(깔려 있고 사용량이 남은 도구)를 확인하고, 그 도구로만 진행합니다. 따로 설정할 것은 없습니다.
 
-| codex | `agy` | 검토자 |
-|---|---|---|
-| 없음 | 없음 | Claude 둘(Claude 1, Claude 2) |
-| 있음 | 없음 | Claude, Codex |
-| 없음 | 있음 | Claude, Antigravity |
-| 있음 | 있음 | Claude, Codex, Antigravity |
+| 쓸 수 있는 도구 | 검토자 |
+|---|---|
+| 셋 | Claude, Codex, Antigravity |
+| 둘 | 그 두 도구가 하나씩 |
+| 하나 | 그 도구 둘(예: `Codex 1`, `Codex 2`) |
+| 없음 | 작업 세션이 정하고 `(no second opinion)` 표시를 남김 |
 
+- 확인: 결정 요약마다 한 번, 첫 라운드 앞에서 하고 길어야 약 20초 걸립니다. 세 도구에 남은 사용량만 묻고, 모델을 부르지 않으며 요약과 코드는 보내지 않습니다. 사용량 때문에 빼는 것은 한도가 바닥난 것을 분명히 읽었을 때뿐입니다. 사용량을 읽지 못한 도구는 남아 있다고 보고 부르며, 읽지 못했다고 알립니다. Codex 와 Antigravity 는 설정 문제로도 빠질 수 있습니다(깨진 사용자 모델 파일, 아래 Antigravity 의 허용 규칙).
+- 빠진 도구: 어느 도구가 왜 빠졌는지, 한도 때문이면 언제 풀리는지(시각을 읽었을 때) 알려 줍니다. 깔려 있지 않은 도구는 말하지 않습니다. 사람이 없는 실행에서는 빠진 도구와 이유가 계획의 표시(아래 표)에 남습니다. `am-auto` 에서 사용량을 읽지 못했다는 알림은 그 작업의 기록 파일(계획 단계면 `.am/<slug>/reply-plan.md`)에 남습니다.
 - 토론: 검토자들은 서로의 답을 모른 채 고릅니다. 답한 검토자가 모두 같은 안을 고르면 그대로 정하고, 다르게 고른 선택만 원래 요약에 지난 라운드 모두의 안과 이유를 붙여 모두에게 다시 묻습니다. 최대 2라운드 더 묻습니다(오케스트레이터 세션은 시간 제한 때문에 1라운드).
 - 마지막 라운드 뒤에도 갈리면: 셋 중 둘이 같으면 다수결로 정하고 반대 의견을 남깁니다. 셋이 모두 다르거나 둘만 답해 갈렸으면, 그 선택만 모두의 안과 이유를 담은 결정 카드로 사용자에게 묻습니다. `am-auto:agent`·`am-auto:relay` 와 오케스트레이터도 이때는 멈추고 묻습니다.
 - 계획에 남는 표시: "기본값 적용" 줄에 누가 동의했는지가 붙습니다.
@@ -458,40 +460,44 @@ Claude Code 에서 쓰고 PC 에 codex CLI 나 Antigravity CLI(`agy`)가 깔려 
 |---|---|
 | Claude 와 Codex 가 같음 | `(second opinion, Codex agreed)` |
 | Claude 와 Antigravity 가 같음 | `(second opinion, Antigravity agreed)` |
-| 셋이 모두 같음 | `(second opinion, Codex and Antigravity agreed)` |
+| 셋이 모두 같음(Claude 가 빠졌으면 Codex 와 Antigravity 둘이 같음) | `(second opinion, Codex and Antigravity agreed)` |
 | 다수결 | `(second opinion, majority; <다르게 고른 검토자> picked <그 안>)` |
 | Claude 둘이 같음 | `(second opinion, Claude reviewers agreed)` |
+| Codex 둘이 같음 | `(second opinion, Codex reviewers agreed)` |
+| Antigravity 둘이 같음 | `(second opinion, Antigravity reviewers agreed)` |
 | 한 검토자의 답만 남음 | `(second opinion)` |
 
-- 깔려 있지만 실패하면(로그인 안 됨, 사용량 소진, 오류, 시간 초과) 그 검토자만 빠지고 이유가 그 줄에 남습니다. Claude 를 하나 더 띄우지는 않습니다. 갈린 선택이 있어 다시 묻는 라운드가 열리면 실패한 검토자도 그때마다 다시 부릅니다. 한 번 부를 때 최대 9분이 걸립니다.
-- Claude 둘일 때(둘 다 깔려 있지 않을 때만): 동시에 띄워 같은 방식으로 토론합니다. Claude 2 에게는 고르기 전에 기울어진 안에 대한 가장 강한 반론과 다른 안의 가장 좋은 근거를 먼저 쓰게 해서, 두 Claude 가 같은 답을 그냥 따라가지 않게 합니다(손으로 부른 스킬과 `am-auto:agent` 계획 단계 모두). 서브에이전트 호출이 두 배로 듭니다.
-- 비용과 시간: 기술 선택을 보낼 때마다 깔린 검토자의 실행이 하나씩 더 들고(사용자의 Codex·Antigravity 사용량), 갈리면 모두 다시 돕니다.
+실패한 검토자와, 한도 등으로 확인에서 빠진 도구는(깔려 있지 않은 도구는 빼고) 괄호 안 `;` 뒤에 이유와 함께 붙습니다.
+
+- 부른 검토자가 실패하면(로그인 안 됨, 오류, 시간 초과 등) 그 검토자만 빠집니다. 둘 이상이 답해 갈렸으면, 다시 묻는 라운드마다 실패한 검토자도 다시 부릅니다. 한 번 부를 때 최대 9분이 걸립니다.
+- 첫 라운드에 한 명만 답하면(나머지가 실패한 이유는 가리지 않음) 답한 도구의 새 세션을 요약당 한 번 더 띄워 둘로 정합니다. 새 세션에는 첫 답을 알려 주지 않습니다. 이 세션이 실패한 검토자를 모두 대신하므로, 그 검토자들은 이 요약에서 다시 부르지 않습니다. 새 세션도 실패하면 한 명의 답으로 정합니다.
+- 같은 도구 둘일 때: 서로 다른 세션 둘이 1번과 2번으로 같은 방식의 토론을 합니다. 2번(Claude 2, Codex 2, Antigravity 2)에게는 고르기 전에 기울어진 안에 대한 가장 강한 반론과 다른 안의 가장 좋은 근거를 먼저 쓰게 해서, 둘이 같은 답을 그냥 따라가지 않게 합니다. 그 도구의 사용량이 두 배로 듭니다.
+- 비용과 시간: 기술 선택을 보낼 때마다 검토자 수만큼 실행이 들고(그 도구들의 사용량), 갈리면 모두 다시 돕니다.
 - Codex 의 읽기 전용 샌드박스는 디스크의 파일을 읽을 수 있으므로, Codex 가 읽은 내용은 OpenAI 로 갑니다.
-- Codex 안에서 am 을 쓸 때는 검토자 구성과 부르는 방식이 조금 다릅니다(아래 "Codex 안에서 쓸 때").
+- Codex 안에서 am 을 쓸 때는 부르는 방식이 조금 다릅니다(아래 "Codex 안에서 쓸 때").
 
 #### Antigravity 를 쓰기 전에 알아 둘 것
 
-`agy` 가 PATH 에 있으면 자동으로 들어가고, 이 검토자만 끄는 설정은 따로 없습니다.
+`agy` 가 PATH 에 있고 사용량이 남아 있으면 자동으로 들어가고, 이 검토자만 끄는 설정은 따로 없습니다. 남은 사용량을 확인할 때도 `agy` 를 한 번 부릅니다.
 
 - Google 로 가는 것: 결정 요약과 Antigravity 가 읽은 코드가 Google 로 갑니다.
 - 웹 검색이 열려 있습니다. 검색하지 말라고 지시하지만 막을 방법이 없어, 검색했으면 검색어를 보여 줍니다. 이미 검색한 뒤에 알리는 것이고, 프로젝트에서 읽은 내용이 검색어에 섞여 나갈 수 있습니다. 검색어를 다 찾지 못했으면 보이지 않는 검색이 있을 수 있다고 알립니다. 사람이 없는 실행에서는 마지막 답(오케스트레이터는 보고서에도)에 나옵니다.
 - 프로젝트 안의 비밀 파일(`.env` 등)은 읽힐 수 있습니다.
 - 파일 고치기, 명령 실행, 주소 열기, 프로젝트 폴더 밖 읽기는 거절 규칙으로 막습니다. 다만 밖을 막는 규칙은 부를 때 있던 이웃 폴더와 파일을 하나씩 적는 방식이라, 부른 뒤 새로 생긴 것은 막지 못합니다.
 - 네트워크 공유 폴더는 am 이 넣은 규칙이 아니라 Antigravity 의 기본 거절로만 막힙니다. 공유 폴더를 읽으려 한 검토는 답 없이 실패로 끝납니다.
-- Antigravity 설정에 허용 규칙이 있거나 묻지 않고 허용하는 "자동" 방식인 PC 에서는 이 검토자를 쓰지 못합니다(실패로 빠지고 이유가 남음). am 은 그 설정을 고치지 않습니다.
+- Antigravity 설정에 허용 규칙이 있거나 묻지 않고 허용하는 "자동" 방식인 PC 에서는 이 검토자를 쓰지 못합니다. 허용 규칙이 있으면(설정 파일을 읽을 수 없을 때도) 시작 전 확인에서 `agy` 를 부르지 않고 빼며 이유를 알립니다. "자동" 방식은 확인에서 가려내지 못해, 부른 뒤 바로 끝내고 실패로 빠지며 이유가 남습니다. am 은 그 설정을 고치지 않습니다.
 - Antigravity 에 등록한 훅은 그대로 돕니다. 등록한 MCP 서버는 시작될 수 있고, 그 도구를 부르는 것은 막습니다.
 - 대화는 이 PC 의 Antigravity 기록에 남습니다.
 - 막히는지는 Windows 에서 agy 1.5.32 로 쟀습니다. 다른 버전이나 운영체제에서는 다를 수 있습니다. 방식과 허용 규칙을 보고 끝내는 안전장치는 가짜 `agy` 로만 확인했습니다.
 
 ### Codex 안에서 쓸 때
 
-Codex 에서 am, am-util 스킬이나 `am-auto:agent`·`am-auto:relay` 를 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2, am-auto 는 agent 0.1.15, relay 0.1.16 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 깔린 것이고, 토론·다수결·계획에 남는 표시는 위와 같습니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
+Codex 에서 am, am-util 스킬이나 `am-auto:agent`·`am-auto:relay` 를 쓸 때도 기술 선택은 작업 세션이 아니라 검토자가 정합니다(am 0.1.75, am-util 0.3.2, am-auto 는 agent 0.1.15, relay 0.1.16 부터). 검토자는 Claude, 새로 띄운 Codex, Antigravity 중 쓸 수 있는 것이고, 시작 전 확인·토론·다수결·계획에 남는 표시는 위와 같습니다. 시작 전 확인과 같은 도구 둘은 am 0.1.76, am-util 0.3.5, am-auto 0.1.25 부터입니다. 따로 켤 것은 없고 끄는 설정도 없습니다.
 
-- 검토자는 작업 중인 대화를 모르는 새 실행입니다. 셋을 동시에 돌리고, 한 라운드에 최대 9분이 걸리며, 깔린 서비스마다 사용량이 듭니다.
-- 하나만 깔려 있으면 그 검토자의 답으로 정합니다. Claude 를 둘 띄우지는 않습니다.
-- `claude` 명령이 없는 PC 에서 `(second opinion, Codex and Antigravity agreed)` 는 셋이 아니라 Codex 와 Antigravity 둘이 같다는 뜻입니다.
+- 검토자는 작업 중인 대화를 모르는 새 실행입니다. 모두 동시에 돌리고, 한 번 부를 때 최대 9분이 걸리며, 부른 도구마다 사용량이 듭니다.
+- 쓸 수 있는 도구가 하나뿐이면 그 도구를 둘 띄웁니다. 첫 라운드에 한 명만 답하면 그 도구를 하나 더 띄우는 것도 위와 같습니다.
 - Codex 검토자는 `codex` 명령이 PATH 에 있어야 들어갑니다. 명령 없이 Codex 앱만 깔린 PC 에서는 빠집니다.
-- 샌드박스를 켠 세션: 샌드박스 안에서는 네트워크가 막혀 검토자가 답할 수 없으므로, 샌드박스 밖에서 실행할 승인을 검토자마다 묻습니다(한 라운드에 최대 세 번). 승인한 명령은 사용자 권한 전체로 돕니다. 거절하면 그 검토자만 빠지고 그 선택들을 정하는 동안 다시 묻지 않습니다. 승인을 저장해 두라고 권하지는 않습니다.
+- 샌드박스를 켠 세션: 샌드박스 안에서는 네트워크가 막혀 검토자가 답할 수 없으므로, 샌드박스 밖에서 실행할 승인을 명령마다 묻습니다. 시작 전 확인에 한 번(남은 사용량만 묻는다는 설명이 함께 나옵니다), 그 뒤 라운드마다 검토자 수만큼(최대 세 번)이고, 첫 라운드에 한 명만 답해 새 세션을 띄우면 한 번 더 묻습니다. 승인한 명령은 사용자 권한 전체로 돕니다. 확인을 거절하면 남은 사용량을 모른 채 도구마다 하나씩 부릅니다. 검토자를 거절하면 그 검토자만 빠지고, 그 선택들을 정하는 동안 다시 묻지 않으며 그 도구를 하나 더 띄우지도 않습니다. 승인을 저장해 두라고 권하지는 않습니다.
 - 샌드박스가 켜져 있는데 승인을 묻지 않는 설정(`never`)이면 검토자를 부르지 않고 작업 세션이 정하며, 그 줄에 `(no second opinion; Codex sandbox)` 가 남습니다.
 - 나가는 내용: 결정 요약과 검토자가 읽은 코드가 Claude 는 Anthropic, Codex 는 OpenAI, Antigravity 는 Google 로 갑니다.
 - Claude 검토자는 프로젝트의 `.claude/` 설정 없이 돕니다. 저장소에 든 훅이 샌드박스 밖에서 돌지 않게 하려는 것이고, 그래서 프로젝트 설정의 거절 규칙(예: 특정 파일 읽기 금지)도 이 검토자에게는 적용되지 않습니다. 사용자 설정은 그대로 적용됩니다.
@@ -500,23 +506,24 @@ Codex 에서 am, am-util 스킬이나 `am-auto:agent`·`am-auto:relay` 를 쓸 �
 
 Claude Code 에서 사람이 지켜보는 세션(손으로 부른 `am:plan` 등)이면, Claude 2차 의견은 서브에이전트 대신 작업 세션이 스스로 띄운 백그라운드 Claude 세션이 맡습니다. 창을 따로 열어 둘 필요는 없습니다.
 
-- 보이는 것: 검토하는 동안 `claude agents` 목록에 `am-opinion-…` 세션이 잠깐 보였다가, 답을 받으면 멈추고 목록에서 사라집니다. 그 대화는 `claude --resume` 으로 다시 볼 수 있습니다. codex 와 `agy` 가 모두 없어 Claude 검토자가 둘이면 두 세션이 동시에 돕니다.
-- 다시 묻는 라운드: 앞 라운드와 같은 대화로 이어서 묻습니다. Claude 는 같은 검토 세션을 다시 이어 띄우고, Codex 와 Antigravity 도 앞 라운드의 자기 대화를 이어 갑니다.
-- 못 띄우면: 세션이 시작되지 않거나 권한 확인에서 멈추면 그 검토자만 이 요약의 남은 라운드 동안 서브에이전트가 맡습니다. 세션이 답 없이 끝나면 그 검토자는 실패로 보고 남은 검토자의 답으로 정합니다.
+- 보이는 것: 검토하는 동안 `claude agents` 목록에 `am-opinion-…` 세션이 잠깐 보였다가, 답을 받으면 멈추고 목록에서 사라집니다. 그 대화는 `claude --resume` 으로 다시 볼 수 있습니다. 쓸 수 있는 도구가 Claude 뿐이라 Claude 검토자가 둘이면 두 세션이 동시에 돕니다.
+- 다시 묻는 라운드: 앞 라운드와 같은 대화로 이어서 묻습니다. Claude 는 같은 검토 세션을 다시 이어 띄우고, Codex 와 Antigravity 도 앞 라운드의 자기 대화를 이어 갑니다. 같은 도구가 둘이면 1번과 2번이 각자 자기 대화를 이어 갑니다.
+- 못 띄우면: 세션이 시작되지 않거나 권한 확인에서 멈추면 그 검토자만 이 요약의 남은 라운드 동안 서브에이전트가 맡습니다. 세션이 답 없이 끝나면 그 검토자는 실패로 보고 위 규칙대로 진행합니다.
 - 모델과 effort: 사용자 설정 파일의 `second-opinion` 키가 그대로 적용됩니다(없으면 서브에이전트와 같은 기본값).
 - 쓰기: 검토 세션은 읽기 도구와, 요약 옆에 정해 둔 답 파일 하나에만 쓰는 허용을 받습니다. 사용자 설정에 넓은 쓰기 허용이 있으면 그것까지 막지는 못하므로, 답 파일 밖은 고치지 말라는 지침으로 막습니다.
 - 사람이 없는 실행(`am-auto` 단계, `am-auto:relay` 의 부분, 오케스트레이터 세션, 서브에이전트)은 지금처럼 서브에이전트나 별도 `claude -p` 검토자와 `codex exec`, `agy` 를 씁니다.
 
 <details>
-<summary>Codex 와 Antigravity 를 부르는 방식과 실행 조건</summary>
+<summary>검토자를 확인하고 부르는 방식과 실행 조건</summary>
 
-- 방식: 작업 세션이 결정 요약을 `.am/` 아래 파일로 쓰고, `plugin/scripts/codex-opinion.mjs` 로 Codex 를, `plugin/scripts/antigravity-opinion.mjs` 로 Antigravity 를 한 번씩 돌린 뒤 같은 요약을 Claude 2차 의견에도 보냅니다. 사람이 지켜보는 세션이면 Codex 와 Antigravity 를 함께 돌리고, 아니면 차례로 돌립니다. Claude 는 그 둘이 끝난 뒤에 돕니다. 둘 다 깔려 있지 않으면(두 스크립트 모두 종료 코드 2) Claude 2차 의견 둘(서브에이전트, 사람이 지켜보는 세션이면 백그라운드 세션)을 한 번에 띄우고, 각 호출에 자기가 Claude 1 인지 Claude 2 인지 한 줄로 알려 줍니다.
-- 스크립트는 대화 id 를 `Codex session: <id>`, `Antigravity session: <id>` 줄로 알려 주고, 사람이 지켜보는 세션의 다음 라운드는 `--resume=<id>` 로 같은 대화를 이어 갑니다. 이어 가도 전체 사정은 다시 넘깁니다. 이어 가지 못하면 그 라운드는 그 검토자의 실패로 봅니다(같은 라운드에 새 대화로 다시 묻지 않음). 상대 이유는 주장으로 보고 코드로 확인하며, 놓친 사실이 있을 때만 바꾸게 합니다.
+- 방식: 작업 세션이 결정 요약을 `.am/` 아래 파일로 쓰고, `plugin/scripts/reviewers.mjs` 로 쓸 수 있는 도구를 확인한 뒤, 그 출력의 `Reviewer:` 줄에 나온 검토자만 띄웁니다. Codex 는 `plugin/scripts/codex-opinion.mjs`, Antigravity 는 `plugin/scripts/antigravity-opinion.mjs`, Claude 는 서브에이전트(사람이 지켜보는 세션이면 백그라운드 세션)이고 모두 같은 요약을 받습니다. 사람이 지켜보는 세션이면 함께 돌리고, 아니면 차례로 돌립니다. 이름에 번호가 있으면(`Codex 1`, `Codex 2`) 자기가 몇 번인지 함께 알려 줍니다(스크립트에는 `--as 1`, `--as 2`).
+- 확인이 실패했을 때(스크립트가 없거나, 거절됐거나, 오류로 끝남)만 도구마다 하나씩 부르고, 이때만 스크립트의 종료 코드 2 를 "깔려 있지 않음" 으로 봅니다.
+- 두 스크립트는 대화 id 를 `Codex session: <id>`, `Antigravity session: <id>` 줄로 알려 주고, 사람이 지켜보는 세션의 다음 라운드는 `--resume=<id>` 로 검토자마다 자기 앞 대화를 이어 갑니다. 이어 가도 전체 사정은 다시 넘깁니다. 이어 가지 못하면 그 라운드는 그 검토자의 실패로 봅니다(같은 라운드에 새 대화로 다시 묻지 않음). 상대 이유는 주장으로 보고 코드로 확인하며, 놓친 사실이 있을 때만 바꾸게 합니다.
 - Codex 실행: 읽기 전용 샌드박스, 승인 요청 없음, 모델과 effort 는 기본이 아래 "모델과 effort 기본값" 표의 값(모델을 비워 두면 사용자의 codex 설정 그대로)이고, 사용자 설정 파일에 `codex-opinion` 키가 있으면 그 값입니다.
 - 사용자의 MCP 서버와 실행 규칙(`.rules`)은 싣지 않습니다. 실행은 Codex 기록에 남습니다(`codex resume` 으로 볼 수 있음).
 - Antigravity 실행: 거절 규칙을 담은 임시 설정으로 돌립니다(막는 것과 못 막는 것은 위 "Antigravity 를 쓰기 전에 알아 둘 것"). 모델은 기본이 아래 "모델과 effort 기본값" 표의 값이고, 사용자 설정 파일에 `antigravity-opinion` 키가 있으면 그 값입니다.
 - 두 스크립트 모두 9분 안에 답이 없으면 끝냅니다.
-- 두 스크립트는 `.am/` 안의 `.md` 요약 하나와 `--resume=<세션 id>` 만 받고 다른 인자는 거부합니다.
+- 두 스크립트는 `.am/` 안의 `.md` 요약 하나와 `--as 1|2`, `--resume=<세션 id>` 만 받고 다른 인자는 거부합니다. 확인 스크립트는 요약 하나만 받습니다.
 
 </details>
 
@@ -728,13 +735,13 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
   - 적용: 단계 세션만이 아니라 Claude Code 에서 2차 의견이 도는 모든 곳(손으로 부른 `am:plan` 등, `am-auto:agent`, 오케스트레이터의 계획 세션)과 Codex 안에서 쓰는 am·am-util·am-auto 의 2차 의견에 쓰입니다.
   - `default` 를 물려받지 않습니다. 적지 않으면 위 "모델과 effort 기본값" 표의 값 그대로입니다. 이미 `default` 를 적어 둔 사용자의 2차 의견이 모르는 새 바뀌지 않게 하려는 것이고, Codex 와 Antigravity 는 Claude 모델 이름을 쓸 수 없기 때문입니다.
   - 값: `second-opinion` 의 모델은 별칭 `opus`·`sonnet`·`haiku`·`fable` 중 하나(전체 모델 ID 는 안 됨), effort 는 위 목록입니다. `codex-opinion` 의 모델은 글자로 시작하고 글자·숫자·`.`·`_`·`:`·`-` 만 쓴 이름(따옴표·공백은 안 됨), effort 는 `minimal`·`low`·`medium`·`high`·`xhigh` 중 하나(`max` 는 안 됨)입니다. `antigravity-opinion` 의 모델은 `codex-opinion` 과 같은 글자 규칙이고, effort 는 모델 이름에 들어 있어(예: 이름 끝의 `-high`) 따로 적으면 오류입니다.
-  - 동작: `codex-opinion` 은 codex CLI 가, `antigravity-opinion` 은 `agy` 가 깔려 있을 때만 쓰입니다. `second-opinion` 은 둘 다 없어도 적용됩니다. Codex 2차 의견 스크립트가 먼저 이 파일을 읽고 첫 줄 `Claude reviewer: model …, effort … (from the user's setting …)` 로 알려 주며, 값이 기본값과 같으면 그 줄은 나오지 않습니다. 파일이 깨졌으면 Codex 와 Antigravity 2차 의견 스크립트가 첫 줄에 파일 경로와 이유를 알립니다. 깔려 있는 쪽은 실패로 표시되고 Claude 2차 의견은 기본값으로 돕니다. 둘 다 없으면 Claude 2차 의견 둘이 기본값으로 돕니다. `am-auto:agent` 는 단계를 시작할 때 파일이 깨져 있으면 시작하지 않고, 실행 도중 깨지면 계획 단계의 Claude 2차 의견 스크립트가 경고 한 줄 뒤 기본값으로 돕니다. 사람이 지켜보는 세션이 띄우는 Claude 검토 세션(`claude-opinion.mjs`)도 같은 키를 씁니다.
+  - 동작: `codex-opinion` 은 codex CLI 가, `antigravity-opinion` 은 `agy` 가 깔려 있을 때만 쓰입니다. `second-opinion` 은 두 도구가 없어도 적용됩니다. 시작 전 확인 스크립트가 먼저 이 파일을 읽고(적어 둔 모델의 한도를 봅니다) 첫 줄 `Claude reviewer: model …, effort … (from the user's setting …)` 로 알려 주며, 값이 기본값과 같으면 그 줄은 나오지 않습니다. 확인이 실패했을 때만 Codex 2차 의견 스크립트의 첫 줄에서 읽습니다. 파일이 깨졌으면 확인이 첫 줄에 파일 경로와 이유를 알리고 깔려 있는 Codex 와 Antigravity 를 이유와 함께 뺍니다. Claude 를 쓸 수 있으면 Claude 2차 의견 둘이 기본값으로 돕니다. `am-auto:agent` 는 단계를 시작할 때 파일이 깨져 있으면 시작하지 않고, 실행 도중 깨지면 계획 단계의 Claude 2차 의견 스크립트가 경고 한 줄 뒤 기본값으로 돕니다. 사람이 지켜보는 세션이 띄우는 Claude 검토 세션(`claude-opinion.mjs`)도 같은 키를 씁니다.
   - 필요한 버전: am 0.1.29, am-orchestrator 0.8.1 이상. `antigravity-opinion` 키는 am 0.1.74, am-auto 0.1.14, am-util 0.3.1, am-orchestrator 0.9.17 이상. 그보다 옛 버전은 모르는 키로 보고 오류로 멈추므로, 깔아 둔 플러그인을 모두 함께 업데이트한 뒤에 적습니다.
 - 정하는 순서: 모델과 effort 따로, 그 세션의 키 → `default` → 위 "모델과 effort 기본값" 표의 값입니다. 오케스트레이터에서는 대상 저장소의 `.orchestrator/config.json` 이 이 파일보다 먼저입니다(자세한 순서는 [orchestrator/README.md](orchestrator/README.md) 의 "모델과 effort").
 - 적용 방식: 단계 에이전트는 정해진 값을 그 에이전트 호출에 넘깁니다. 오케스트레이터는 정해진 값이 그 스킬의 기본값(위 표)과 다른 단계만 스킬 본문을 머리말 없이 넘기는 inline 으로 부르고 `--model`·`--effort` 를 붙입니다. 슬래시로 부르면 스킬 머리말의 값도 함께 실리는데, 넘긴 플래그와 어느 쪽이 쓰이는지 Claude Code 문서에 없기 때문입니다. 이때 오케스트레이터는 실행 첫 줄과 `run --dry-run` 의 "스킬 호출 방식"에 inline 으로 바뀐 단계를 보여 줍니다. 값이 같거나 파일에 적지 않은 단계는 지금과 똑같이 돕니다.
 - `am-auto:agent`·`am-auto:relay` 는 단계를 시작할 때마다 파일을 다시 읽으므로, 실행 도중 고치면 다음 단계부터 고친 값이 쓰입니다.
 - 쓰이지 않는 곳: 직접 부른 스킬의 차례(`am-auto:agent`·`am-auto:relay` 를 부른 대화 자체, 손으로 부른 `am:plan` 등, 손으로 부른 `am-orchestrator:run`, relay 가 띄운 세션 자신의 차례. 2차 의견 키는 예외, 위 참고), Codex 안에서 쓰는 am·am-util·am-auto(역시 2차 의견 키는 예외), 단계 에이전트를 띄우지 못해 한 세션으로 진행하는 경우.
-- 잘못 적으면: 깨진 JSON, 모르는 키, 빈 모델 이름, 목록에 없는 effort, 읽을 수 없는 파일이면 세션을 하나도 띄우지 않고 파일 경로와 문제를 알리며 멈춥니다(`am-auto:agent` 는 단계를 시작하지 않고 알림, 오케스트레이터는 한국어 안내). 파일을 고치거나 지우면 예전처럼 돕니다. 2차 의견 키의 값이 규칙에 어긋나도 같습니다. 손으로 부른 스킬에서는 깔려 있는 Codex·Antigravity 2차 의견이 실패로 표시되고, 둘 다 없으면 Claude 2차 의견 둘이 기본값으로 돕니다.
+- 잘못 적으면: 깨진 JSON, 모르는 키, 빈 모델 이름, 목록에 없는 effort, 읽을 수 없는 파일이면 세션을 하나도 띄우지 않고 파일 경로와 문제를 알리며 멈춥니다(`am-auto:agent` 는 단계를 시작하지 않고 알림, 오케스트레이터는 한국어 안내). 파일을 고치거나 지우면 예전처럼 돕니다. 2차 의견 키의 값이 규칙에 어긋나도 같습니다. 손으로 부른 스킬에서는 깔려 있는 Codex·Antigravity 가 시작 전 확인에서 이유와 함께 빠지고, Claude 를 쓸 수 있으면 Claude 2차 의견 둘이 기본값으로 돕니다.
 - 확인하지 못한 점: 고른 모델에서 쓸 수 없는 effort(예: 일부 모델의 `xhigh`·`max`)나 조직이 막은 모델을 적었을 때 Claude Code 가 어떻게 하는지는 확인하지 못했습니다. 2차 의견 키 셋을 뺀 모델 이름은 파일 검사에서 확인하지 않으므로(빈 이름만 막음) 오타는 세션이 뜬 뒤에야 드러납니다. Agent 호출에 넘긴 effort 가 서브에이전트 머리말보다 우선하는지도 문서로 확인하지 못했습니다(실행 중 `/tasks` 의 서브에이전트 줄로 확인할 수 있습니다). 이 파일로 넘긴 2차 의견 값과 위 환경 변수(`CLAUDE_CODE_EFFORT_LEVEL` 등) 중 어느 쪽이 쓰이는지도 확인하지 못했습니다.
 
 ## 남은 메모리 기준 (사용자 설정 파일)
@@ -786,12 +793,12 @@ Claude Code 에서는 스킬을 부르면 그 차례가 스킬에 정해 둔 모
 
 저장소 루트가 마켓플레이스이고, 플러그인 여섯이 각자의 폴더에 있습니다. 설치하면 플러그인마다 따로 복사되므로, 여러 플러그인이 쓰는 파일은 폴더마다 사본을 둡니다.
 
-- `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), Codex·Antigravity 2차 의견 스크립트(`codex-opinion.mjs`·`antigravity-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), Codex 안에서 검토자를 부르는 절차 글(`opinion-in-codex.md`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
-- `auto/`(am-auto, am 필요): 스킬 셋(`agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달, Codex relay 의 단계 규칙 준비·확인 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`, 두 도구 공용), 계획 단계 에이전트의 2차 의견 스크립트(`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
-- `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`worktree`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
+- `plugin/`(am): 스킬 넷(`plan`·`do`·`check`·`commit`), 2차 의견 서브에이전트(`agents/second-opinion.md`), 커밋 게이트 훅(`hooks/hook.mjs`·`gate.mjs`·`hooks.json`), 쓸 검토자를 확인하는 스크립트(`reviewers.mjs`), Codex·Antigravity 2차 의견 스크립트(`codex-opinion.mjs`·`antigravity-opinion.mjs`), Claude 검토 세션 스크립트(`claude-opinion.mjs`), Codex 안에서 검토자를 부르는 절차 글(`opinion-in-codex.md`), 사용자 설정 파일(모델·effort)과 PC 설정 파일(남은 메모리 기준·단계 세션 MCP)을 읽는 스크립트(`user-models.mjs`·`user-settings.mjs`), 두 파일이 없을 때 기본값을 메모로 적어 만드는 스크립트(`user-files.mjs`).
+- `auto/`(am-auto, am 필요): 스킬 셋(`agent`·`relay` 는 Claude Code·Codex, `sessions` 는 Claude Code 전용), 두 실행 명령과 relay 가 띄운 세션이 실행 중에 읽는 진행 규칙 글(`flow/`, 스킬이 아니라 명령 목록에 나오지 않음), 단계 에이전트 다섯(`agents/stage-*.md`), 단계 에이전트 감시 훅(`hooks/stage-hook.mjs`·`stage-guard.mjs`·`hooks.json`), am 플러그인 찾기(`handover.mjs`, 예전 넘김 훅 코드도 남음, 지금은 훅으로 걸려 있지 않음), 단계 에이전트 시작·끝과 relay 부분 전달, Codex relay 의 단계 규칙 준비·확인 스크립트(`agent-stage.mjs`), relay 의 워크트리·머지 스크립트(`worktree.mjs`, 두 도구 공용), 계획 단계 에이전트의 검토자 확인·2차 의견 스크립트(`reviewers.mjs`·`claude-opinion.mjs`·`codex-opinion.mjs`·`antigravity-opinion.mjs`, am 사본)와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본, 단계 세션 실행기(지금은 부르는 명령 없음)와 그 도구(`stage.mjs`·`progress.mjs`·`memory-guard.mjs`·`proc-tree.mjs`), 세션 보고(`sessions.mjs`).
+- `util/`(am-util): 스킬 `land`·`update-branch`·`tidy-commits`·`worktree`·`git-sync`, git-sync 의 패턴 목록 스크립트(`git-sync-settings.mjs`), 검토자 확인(`reviewers.mjs`)·2차 의견 스크립트와 Codex 절차 글(`opinion-in-codex.md`)의 am 사본.
 - `orchestrator/`(am-orchestrator): 아래 오케스트레이터 플러그인.
 - `board/`(am-board, Claude Code 전용, 파이썬 필요): 스킬 `board`, 게시판 앱(`app/`, 파이썬 서버·글쓰기 도구·전달), 설치·설정·켜기·끄기 스크립트(`scripts/board-setup.mjs`).
-- 사본: `plugin/` 의 게이트·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다(Codex 절차 글 `opinion-in-codex.md` 도 함께). `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).
+- 사본: `plugin/` 의 게이트·검토자 확인·2차 의견·사용자 설정 파일 스크립트를 `auto/`·`util/` 에 복사해 둡니다(Codex 절차 글 `opinion-in-codex.md` 도 함께). `plugin/` 원본만 고치고 `node scripts/sync-shared.mjs` 로 반영합니다(`--check` 는 어긋난 사본만 알려 줍니다).
 
 플러그인을 고치는 사람은 저장소 주소 대신 로컬 경로(예: `C:\Projects\am`)로 설치하면, 커밋하지 않은 수정도 바로 시험할 수 있습니다.
 

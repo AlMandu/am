@@ -10,7 +10,7 @@ The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rul
 - `plugin.json` must not list `hooks`, `skills` or `agents` (the default folders are scanned; listing registers twice), except am-art's two `skills` paths.
 - Hooks always exit 0; stdout is empty or exactly one JSON object; block with `hookSpecificOutput.permissionDecision: "deny"` plus a non-empty reason.
 - `plugin/hooks/hooks.json` is frozen byte for byte (SHA-256 pinned in `tests/gate.test.mjs`): changing a `hooks.json` makes every Codex user re-trust the hook. `plugin/hooks/hook.mjs` ends with no output and loads nothing for input whose `agent_type` starts with `am-auto:stage-`.
-- Shared copies: edit only the `plugin/` source of files that `auto/` and `util/` ship as copies (the gate, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `claude-opinion.mjs`, `antigravity-opinion.mjs`, `second-opinion.md`, `opinion-in-codex.md`; `COPIES` of `scripts/sync-shared.mjs`), then run `node scripts/sync-shared.mjs` (`--check` lists drift).
+- Shared copies: edit only the `plugin/` source of files that `auto/` and `util/` ship as copies (the gate, `user-models.mjs`, `user-settings.mjs`, `reviewers.mjs`, `codex-opinion.mjs`, `claude-opinion.mjs`, `antigravity-opinion.mjs`, `second-opinion.md`, `opinion-in-codex.md`; `COPIES` of `scripts/sync-shared.mjs`), then run `node scripts/sync-shared.mjs` (`--check` lists drift).
 - Skills: English bodies; frontmatter `description` and `argument-hint`, README and CHANGELOG in Korean. The shared blocks are edited only in their sources (`shared/common.md`, `shared/art.md`, `shared/ask.md`); `node scripts/skills.mjs` writes each one into the skills that carry it (`BLOCKS` of that script). Size limits are enforced by `tests/skills.test.mjs`. Refer to other skills as "the am:check skill", not by slash command.
 - Model and effort: change values only in `models.json`, then run `node scripts/models.mjs` (it rewrites every frontmatter and code target; `--check` lists drift). Write models as aliases (`opus`), never full IDs.
 - The repository is public: company values (work folders, tool paths, page IDs, personal mail addresses) never go into it (`tests/art.test.mjs`).
@@ -23,10 +23,10 @@ The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rul
 ## Detailed rules (CLAUDE.full.md)
 Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep that file current (see its header). Entries are named as "section, bullet label".
 - `auto/hooks/stage-hook.mjs`, `stage-guard.mjs`, `auto/hooks/hooks.json`, `auto/scripts/agent-stage.mjs` -> Rules, `Stage guard:`
-- `auto/hooks/handover.mjs` (`findCore`, `AM_MIN_VERSION`); any am skill file, am:do's done mark, the plan skeleton, `codex-opinion.mjs`, `antigravity-opinion.mjs` or plugin.json `name`/`version` -> Rules, `Core lookup:`
+- `auto/hooks/handover.mjs` (`findCore`, `AM_MIN_VERSION`); any am skill file, am:do's done mark, the plan skeleton, `reviewers.mjs`, `codex-opinion.mjs`, `antigravity-opinion.mjs` or plugin.json `name`/`version` -> Rules, `Core lookup:`
 - `auto/flow/`, the `## Parts` lines, the `## Back to the backup` sections of update-branch and tidy-commits, skill size limits and skill homes -> Rules, `Skills:`
 - `auto/flow/run.md`'s rules for running without stops -> also Rules, `Stage sessions:` and the Orchestrator plugin section's bullet beginning `Its rules for running without a user`
-- `plugin/agents/`, `auto/agents/`, `scripts/second-opinion.md` -> Rules, `Second opinion:`; `codex-opinion.mjs`, `antigravity-opinion.mjs`, `claude-opinion.mjs`, `opinion-in-codex.md` -> Rules, `Codex second opinion (and Antigravity):`
+- `plugin/agents/`, `auto/agents/`, `scripts/second-opinion.md` -> Rules, `Second opinion:`; `reviewers.mjs`, `codex-opinion.mjs`, `antigravity-opinion.mjs`, `claude-opinion.mjs`, `opinion-in-codex.md` -> Rules, `Codex second opinion (and Antigravity):`
 - `models.json`, `scripts/models.mjs`, skill frontmatter -> Rules, `Model and effort:` and `One source for model and effort:`
 - `plugin/scripts/user-files.mjs`, `user-models.mjs`, `user-settings.mjs`, `plugin/hooks/hook.mjs` -> Rules, `User files:`
 - The hand-over hook code (`auto/hooks/handover.mjs` `main`/`decide`; no skill declares it now) -> Rules, `Hand-over hook:`
@@ -39,7 +39,7 @@ Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep 
 - `art/`, `shared/art.md` -> Rules, ``Art plugin (`art/`):``
 - `shared/ask.md` -> Rules, `Skills:` and ``Art plugin (`art/`):``
 - `board/` -> Rules, ``Board plugin (`board/`):``
-- `orchestrator/`, or anything in `plugin/` or `auto/` it relies on (the gate, `shared/common.md`, the four am skills, `user-models.mjs`, `user-settings.mjs`, `codex-opinion.mjs`, `antigravity-opinion.mjs`, `memory-guard.mjs`, `proc-tree.mjs`, `auto/flow/run.md`, `stage.mjs`) -> the whole Orchestrator plugin section, including its own `Progress news:` and `Worker and follower:`; orchestrator state and record files (`lock.json`, `worker.json`, `state.json`, `tasks.json`, `.gate` records) -> also Rules, `Sessions report:`
+- `orchestrator/`, or anything in `plugin/` or `auto/` it relies on (the gate, `shared/common.md`, the four am skills, `user-models.mjs`, `user-settings.mjs`, `reviewers.mjs`, `codex-opinion.mjs`, `antigravity-opinion.mjs`, `memory-guard.mjs`, `proc-tree.mjs`, `auto/flow/run.md`, `stage.mjs`) -> the whole Orchestrator plugin section, including its own `Progress news:` and `Worker and follower:`; orchestrator state and record files (`lock.json`, `worker.json`, `state.json`, `tasks.json`, `.gate` records) -> also Rules, `Sessions report:`
 
 ## Before committing
 - `node --test tests/gate.test.mjs tests/skills.test.mjs tests/codex-opinion.test.mjs tests/antigravity-opinion.test.mjs tests/reviewers.test.mjs tests/models.test.mjs tests/handover.test.mjs tests/stage.test.mjs tests/progress.test.mjs tests/proc-tree.test.mjs tests/sessions.test.mjs tests/claude-opinion.test.mjs tests/agent-stage.test.mjs tests/stage-guard.test.mjs tests/worktree.test.mjs tests/art.test.mjs tests/git-sync.test.mjs tests/board.test.mjs`
