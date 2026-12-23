@@ -127,9 +127,9 @@ export function findAm(list = pluginList) {
 }
 
 // The lowest am version am-auto relies on. Raise it in the am commit that changes a shared contract; never above am's plugin.json version.
-export const AM_MIN_VERSION = '0.1.74';
+export const AM_MIN_VERSION = '0.1.76';
 // The same for am-auto in Codex, where it needs the second opinion in Codex (opinion-in-codex.md): never below AM_MIN_VERSION or above am's version.
-export const AM_MIN_VERSION_CODEX = '0.1.75';
+export const AM_MIN_VERSION_CODEX = '0.1.76';
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = /^\d+(\.\d+)*$/;
 const UPDATE = 'run `claude plugin marketplace update am-workflow`, then `claude plugin update am@am-workflow`, and start a new session';

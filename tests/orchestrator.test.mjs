@@ -169,9 +169,9 @@ test('claudeArgs: 단계별 권한과 이어 가기', () => {
   }
 });
 
-const OPINION_SCRIPTS = ['codex-opinion.mjs', 'antigravity-opinion.mjs'];
+const OPINION_SCRIPTS = ['reviewers.mjs', 'codex-opinion.mjs', 'antigravity-opinion.mjs'];
 
-test('claudeArgs: 계획 묶음 세션은 am 의 2차 의견 스크립트 둘만 더 실행할 수 있다', () => {
+test('claudeArgs: 계획 묶음 세션은 am 의 검토자 확인과 2차 의견 스크립트만 더 실행할 수 있다', () => {
   const cfg = defaults();
   const am = path.join(os.tmpdir(), 'am plugin');
   for (const phase of ['plan', 'answer', 'probe']) {
@@ -187,10 +187,10 @@ test('claudeArgs: 계획 묶음 세션은 am 의 2차 의견 스크립트 둘만
   }
   assert.deepEqual(opinionRules(''), [], 'am 경로를 모르면 열지 않는다');
   const without = claudeArgs(cfg, 'plan', { prompt: 'x' });
-  assert.ok(!without[without.indexOf('--allowedTools') + 1].includes('-opinion'));
+  assert.ok(!/-opinion|reviewers/.test(without[without.indexOf('--allowedTools') + 1]));
   for (const phase of ['split', 'implement', 'check', 'commit']) {
     const a = claudeArgs(cfg, phase, { prompt: 'x', amRoot: am });
-    assert.ok(!a.join(' ').includes('-opinion'), phase);
+    assert.ok(!/-opinion|reviewers/.test(a.join(' ')), phase);
   }
   assert.equal(cfg.timeoutMin.plan, 75, '2차 의견 토론까지 들어가는 계획 세션의 시간');
   assert.equal(cfg.timeoutMin.answer, 75);
@@ -207,7 +207,7 @@ test('claudeArgs: am 폴더를 여러 개 주면 계획 묶음 세션만 각 폴
   for (const root of [a, b]) for (const name of OPINION_SCRIPTS) assert.ok(rules.includes(`Bash(node "${path.join(root, 'scripts', name)}" *)`), `${root} ${name}`);
   assert.equal(rules.length, new Set(rules).size, '같은 규칙을 두 번 넣지 않는다');
   assert.deepEqual(allow('plan', [a]), allow('plan', a), '하나짜리 배열은 문자열과 같다');
-  for (const phase of ['implement', 'check', 'commit', 'split']) assert.ok(!allow(phase, [a, b]).some((r) => r.includes('-opinion')), phase);
+  for (const phase of ['implement', 'check', 'commit', 'split']) assert.ok(!allow(phase, [a, b]).some((r) => /-opinion|reviewers/.test(r)), phase);
 });
 
 test('pickInstalledAm: 설치된 am 이 기록과 다르면 그쪽을 쓰고, 고를 근거가 없으면 멈춘다', () => {

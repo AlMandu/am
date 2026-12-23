@@ -103,8 +103,8 @@ test('plan and commit: refused git options in every form', () => {
   s.done();
 });
 
-// The outside reviewers' scripts: both run from the same folders, with a brief and nothing else.
-const OUTSIDE = ['codex-opinion.mjs', 'antigravity-opinion.mjs'];
+// The reviewer check and the outside reviewers' scripts: all run from the same folders, with a brief and, for the reviewers, its number.
+const OUTSIDE = ['reviewers.mjs', 'codex-opinion.mjs', 'antigravity-opinion.mjs'];
 
 test('plan: only the second-opinion scripts of this plugin, with a brief of this task', () => {
   const s = setup('plan');
@@ -116,7 +116,9 @@ test('plan: only the second-opinion scripts of this plugin, with a brief of this
   assert.equal(s.bash('node -e "1"'), 'deny');
   for (const name of OUTSIDE) {
     assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', name);
-    for (const extra of ['--as 1', '--resume=0199a213-81c0-7800-8aa1-bbab2a035a53', 'x']) assert.equal(s.bash(`node ${PLUGIN}/scripts/${name} .am/task/opinion-1.md ${extra}`), 'deny', `${name} ${extra}`);
+    for (const n of [1, 2]) assert.equal(s.bash(`node ${PLUGIN}/scripts/${name} .am/task/opinion-1.md --as ${n}`), name === 'reviewers.mjs' ? 'deny' : 'allow', `${name} --as ${n}`);
+    const resume = '--resume=0199a213-81c0-7800-8aa1-bbab2a035a53';
+    for (const extra of ['--as 3', '--as', '--as=1', resume, `--as 1 ${resume}`, `${resume} --as 1`, 'x']) assert.equal(s.bash(`node ${PLUGIN}/scripts/${name} .am/task/opinion-1.md ${extra}`), 'deny', `${name} ${extra}`);
     assert.equal(s.bash(`node /elsewhere/scripts/${name} .am/task/opinion-1.md`), 'deny', name);
     for (const brief of ['.am/other/opinion-1.md', '.am/task/../x.md', 'notes.md', '']) assert.equal(s.bash(`node ${PLUGIN}/scripts/${name} ${brief}`), 'deny', `${name} ${brief}`);
   }
@@ -147,6 +149,8 @@ for (const name of OUTSIDE) test(`plan: the ${name} of the recorded core am outs
     writeRecord(s.root, 'task', { core });
     assert.equal(s.bash(outside(core)), 'allow');
     assert.equal(s.bash(`node "${slashed(core)}/scripts/${name}" ${brief}`), 'allow');
+    assert.equal(s.bash(`${outside(core)} --as 2`), name === 'reviewers.mjs' ? 'deny' : 'allow');
+    assert.equal(s.bash(`${outside(core)} --as 3`), 'deny');
     assert.equal(s.bash(claude(core)), 'deny');
     assert.equal(s.bash(`node ${slashed(core)}/scripts/stage.mjs ${brief}`), 'deny');
     // Not an am (manifest name) or a relative path: refused.
@@ -337,6 +341,7 @@ test('relay do stage in a worktree: writes only there and in its .am folder, com
   // The second-opinion scripts find their brief from the repository root only.
   for (const name of OUTSIDE) {
     assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', name);
+    assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md --as 2`), name === 'reviewers.mjs' ? 'deny' : 'allow', `${name} --as 2`);
     for (const c of [`node "${PLUGIN}/scripts/${name}" .am/other/opinion-1.md`, `node scripts/${name} .am/task/opinion-1.md`, `node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md && npm test`]) assert.equal(s.bash(c), 'deny', c);
   }
   s.done();

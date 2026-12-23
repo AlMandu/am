@@ -154,11 +154,11 @@ test('permissions: each stage gets only what it needs, push only in push mode', 
   // The compaction session reads, and writes only the picked task files: no shell at all.
   const compact = permissions('compact');
   assert.equal(compact.mode, 'dontAsk');
-  // Only the plan stage may run the Codex and Antigravity scripts: of the core am only, in both quote forms.
+  // Only the plan stage may run the reviewer check and the Codex and Antigravity scripts: of the core am only, in both quote forms.
   assert.deepEqual(CODEX_STAGES, ['plan']);
   for (const s of CODEX_STAGES) {
     const p = permissions(s, { amRoot: '/am' });
-    for (const name of ['codex-opinion', 'antigravity-opinion']) {
+    for (const name of ['reviewers', 'codex-opinion', 'antigravity-opinion']) {
       assert.ok(p.allow.includes(`Bash(node "/am/scripts/${name}.mjs" *)`) && p.allow.includes(`Bash(node /am/scripts/${name}.mjs *)`), `${s}: ${name}`);
       assert.ok(p.allow.filter((r) => r.includes(name)).every((r) => r.split('\\').join('/').includes(`/am/scripts/${name}.mjs`)), `${s}: ${name}`);
     }
@@ -167,7 +167,7 @@ test('permissions: each stage gets only what it needs, push only in push mode', 
   }
   for (const s of ['do', 'check', 'commit', 'handover', 'compact']) {
     const p = permissions(s, { amRoot: '/am', orchRoot: '/orch', slug: 'demo' });
-    assert.ok(!p.allow.some((r) => /(?:codex|antigravity)-opinion/.test(r)), s);
+    assert.ok(!p.allow.some((r) => /(?:codex|antigravity)-opinion|reviewers/.test(r)), s);
   }
   assert.ok(!permissions('commit', { amRoot: '/am' }).allow.some((r) => r.includes('node')), 'commit runs no node script');
   assert.deepEqual(compact.allow, ['Read', 'Glob', 'Grep']);
@@ -417,9 +417,9 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.equal(text.includes('claude-opinion.mjs'), stage === 'plan', name);
     if (stage === 'plan') {
       assert.ok(text.includes(`\`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\``) && text.includes('`--as 1`') && text.includes('`--as 2`'), name);
-      // Two Claude reviewers only when neither outside reviewer is installed; a failure (another exit code) keeps one.
-      assert.ok(text.includes('Run it once, except when the Codex command and the Antigravity command both ended with exit code 2 (neither is installed): then run it twice instead, with `--as 1` as Claude 1 and with `--as 2` as Claude 2.'), name);
-      assert.ok(text.includes("run read-only git commands, the Codex and Antigravity second-opinion commands of the skill's rules and the Claude reviewer command below."), name);
+      // The reviewer check's list decides how many Claude reviewers there are.
+      assert.ok(text.includes("Run it once in each round for every Claude name on the reviewer check's list, with `--as 1` or `--as 2` when the name has a number; once when the check failed and there is no list; and once more, as the skill's rule for a single answer says, when only Claude answered (both then run in each later round). A Claude reviewer that the skill's rules say is not called again is left out of the later rounds. Exit code 2 of this command means no Claude reviewer can run."), name);
+      assert.ok(text.includes("run read-only git commands, the second-opinion commands of the skill's rules (the reviewer check, Codex and Antigravity) and the Claude reviewer command below."), name);
       assert.equal(text.includes('## Parts'), !part, name);
       assert.equal(text.includes('This is a part plan'), part, name);
       assert.ok(!text.includes('solo-context'), name);
@@ -461,7 +461,7 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.doesNotMatch(rule, /session|AM_STAGE/i, name);
   }
   const doRule = worktreeRule('do', 'demo', worktree);
-  for (const s of ["The one exception is the skill's Codex and Antigravity second-opinion commands", '`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'left to the check stage', 'C:/r/.am/']) assert.ok(doRule.includes(s), s);
+  for (const s of ["The one exception is the skill's second-opinion commands (the reviewer check, Codex and Antigravity)", '`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'left to the check stage', 'C:/r/.am/']) assert.ok(doRule.includes(s), s);
   assert.ok(worktreeRule('do', 'demo', { ...worktree, fix: true }).includes('Work in this folder, not in the worktree'));
   for (const s of ['exactly one commit', 'Do not unstage anything']) assert.ok(worktreeRule('commit', 'demo', worktree).includes(s), s);
   assert.ok(worktreeRule('commit', 'demo', { push: true }).includes('the gate could not run'));
@@ -472,7 +472,7 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(doRule.includes('A script commits the worktree with it later (after this stage, or for a part of a larger task after its check)'));
   // A part's check and do --fix in the worktree, and the parent's end check and commit over its parts.
   const inCheck = worktreeRule('check', 'demo', { ...worktree, inWorktree: true });
-  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', 'Left to the end check:', 'C:/r/.am/', "The one exception is the skill's Codex and Antigravity second-opinion commands", 'Do not commit']) assert.ok(inCheck.includes(s), s);
+  for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', 'Left to the end check:', 'C:/r/.am/', "The one exception is the skill's second-opinion commands (the reviewer check, Codex and Antigravity)", 'Do not commit']) assert.ok(inCheck.includes(s), s);
   assert.ok(!inCheck.includes('Work in this folder, not in the worktree'));
   const inFix = worktreeRule('do', 'demo', { ...worktree, fix: true, inWorktree: true });
   for (const s of ['`cd "C:/r/.claude/worktrees/demo" && `', '.am/demo/branch-message.txt', 'Do not commit']) assert.ok(inFix.includes(s), s);
@@ -2860,13 +2860,13 @@ test('skillDefaults reads the frontmatter exactly; inlineSkill drops it and fill
   assert.equal(inlinePrompt('demo', 'check', 'am:check'), 'Follow the instructions in .am/demo/skill-check.md exactly. They are the am:check skill, invoked by the user with the arguments already filled in.');
 });
 
-test('the plan stage allows the Codex and Antigravity commands exactly as an inline skill body writes them', () => {
+test('the plan stage allows the reviewer check and the Codex and Antigravity commands exactly as an inline skill body writes them', () => {
   const roots = [AM, ...(process.platform === 'win32' ? ['C:\\Users\\me\\.claude\\plugins\\cache\\am-workflow\\am\\0.1.28'] : [])];
   for (const stage of ['plan']) {
     for (const root of roots) {
       const body = inlineSkill(skillText(stage), 'x', root);
       const { allow } = permissions(stage, { amRoot: root });
-      for (const name of ['codex-opinion', 'antigravity-opinion']) {
+      for (const name of ['reviewers', 'codex-opinion', 'antigravity-opinion']) {
         const file = new RegExp(`node "([^"]+${name}\\.mjs)"`).exec(body)[1];
         assert.equal(file, `${root.split(path.sep).join('/')}/scripts/${name}.mjs`);
         assert.ok(allow.includes(`Bash(node "${file}" *)`) && allow.includes(`Bash(node ${file} *)`), `${stage}: ${root}`);
