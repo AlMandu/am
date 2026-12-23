@@ -9,13 +9,14 @@
 //     JSON line {agent, rules, skill, runId, model, effort, wait, note, error}: the Agent call to make, or why to wait or
 //     what failed (the other keys null). --part: the slug is <owner>-p<k>, a part of <owner> (as in am-auto:one).
 //     A task another session claimed and still runs (liveClaim of stage.mjs) is refused at once; with --dispatch <id> the
-//     task's dispatch.json must be that dispatch, claimed by CLAUDE_PID. --worktree (am-auto:relay, not for plan): the task
-//     is implemented in the worktree its worktree.json names, so stage.json also holds that path (`worktree`) and whether
+//     task's dispatch.json must be that dispatch, claimed by CLAUDE_PID. --worktree (am-auto:relay; for plan
+//     only with --part): the task is implemented in the worktree its worktree.json names, so stage.json also holds that path (`worktree`) and whether
 //     its merge is open in this folder (`merge`), and the rules get worktreeRule; a record in another state is an error.
-//     When the stage works in the worktree too (`inWorktree`: a part's check or do --fix), stage.json holds
+//     When the stage works in the worktree too (`inWorktree`: do, a part's plan, check or do --fix), stage.json holds
 //     `inWorktree: true` for the stage hook; `parts` (the parent's end check and commit over its parts) goes to the rules.
-//   rules <do|check|commit> <task> [--fix] [--push] --codex
-//     For Codex's relay driver, which runs a worktree stage as its own subagent with no stage record or hook. Under the
+//   rules <plan|do|check|commit> <task> [--fix] [--push] --codex
+//     For Codex's relay driver, which runs a worktree stage as its own subagent with no stage record or hook. plan takes no
+//     other flag and a part only (stageWorktree refuses the whole task), and needs request.md instead of plan.md. Under the
 //     start lock it refuses at once while a live claim holds the task or a stage of the task is live in its
 //     progress.jsonl. While the lock is held or otherRuns finds another run it waits as start does, up to WAIT_MS and
 //     without the lock while it sleeps, then prints `wait`; but while a merge of this task is open in the original folder
@@ -30,12 +31,13 @@
 //     a skill file, and needs no CLAUDE_PID.
 //   rules merge <task> --codex
 //     Before Codex's relay driver opens the worktree or a merge: only the refusals and the wait of `rules`, writing nothing.
+//     A part needs no plan.md of its own yet: its worktree is opened before its plan stage.
 //     All four keys are null when no other run is in the way, also while the merge is open already.
 //   settle <task> --codex
 //     For Codex's relay driver after that stage: settleState of worktree.mjs compares the original folder with
 //     codex-stage.json. Not ok when a temporary merge (trial) is open, when during a stage in the worktree (`inWorktree`)
-//     files outside .am/ that the task's plan.md or do-result.md names appeared, changed, vanished or were committed, or
-//     HEAD no longer follows the recorded one, or when the recorded open merge is gone or replaced (a commit stage may
+//     files outside .am/ that the task's plan.md or do-result.md (after a plan stage that left no plan.md, the whole
+//     task's plan.md) names appeared, changed, vanished or were committed, or HEAD no longer follows the recorded one, or when the recorded open merge is gone or replaced (a commit stage may
 //     conclude it: HEAD's second parent is the recorded MERGE_HEAD). Files the task does not name are ok, with a `notice`.
 //     Prints one JSON line {ok, reason, files, saved, notice} (saved: the record's saving commit when not ok); a missing
 //     record or a git failure is ok false with the reason. It takes no lock, writes no file and needs no CLAUDE_PID.
@@ -94,7 +96,7 @@ import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `usage: node agent-stage.mjs start <plan|do|check|commit> <slug> [--push] [--fix] [--part] [--worktree] [--dispatch <id>]
-       node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex
+       node agent-stage.mjs rules <plan|do|check|commit> <task> [--fix] [--push] --codex
        node agent-stage.mjs rules merge <task> --codex
        node agent-stage.mjs settle <task> --codex
        node agent-stage.mjs end <slug> <runId> <status>
@@ -174,7 +176,8 @@ export function startArgs(argv) {
     else dispatch = rest[++i];
   }
   if (flags.some((f) => !['--push', '--fix', '--part', '--worktree'].includes(f)) || new Set(flags).size !== flags.length) return null;
-  if (stage === 'plan' && flags.includes('--worktree')) return null;
+  // 전체 계획은 원래 폴더에서 세우므로 plan 의 --worktree 는 부분만 받는다.
+  if (stage === 'plan' && flags.includes('--worktree') && !flags.includes('--part')) return null;
   return { stage, slug, push: flags.includes('--push'), fix: flags.includes('--fix'), part: flags.includes('--part'), worktree: flags.includes('--worktree'), dispatch };
 }
 
@@ -408,15 +411,15 @@ export function staleSessionNote(ownRoot, env, plugins, platform = process.platf
   return `this session runs am-auto from ${ownRoot}, but the installed am-auto is ${installed.join(', ')}: the plugin was updated after this session started, so open a new Claude Code session to use the update`;
 }
 
-/** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts}) from what stageWorktree returned. */
-const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true });
+/** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts, branch}) from what stageWorktree returned. */
+const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true, branch: tree.branch ?? null });
 
-/** The arguments of `rules`, or null: --codex is required, each flag once; `merge` takes no other flag. */
+/** The arguments of `rules`, or null: --codex is required, each flag once; `plan` and `merge` take no other flag. */
 export function rulesArgs(argv) {
   const [stage, task, ...flags] = argv;
-  if (!['do', 'check', 'commit', 'merge'].includes(stage) || !SLUG.test(task || '')) return null;
+  if (!['plan', 'do', 'check', 'commit', 'merge'].includes(stage) || !SLUG.test(task || '')) return null;
   if (flags.some((f) => !['--fix', '--push', '--codex'].includes(f)) || new Set(flags).size !== flags.length || !flags.includes('--codex')) return null;
-  if (stage === 'merge' && flags.length !== 1) return null;
+  if (['plan', 'merge'].includes(stage) && flags.length !== 1) return null;
   return { stage, task, fix: flags.includes('--fix'), push: flags.includes('--push') };
 }
 
@@ -490,7 +493,9 @@ async function rules(argv, o) {
   const { cwd, env, now, ownRoot } = o;
   const line = (fields) => result(o.out, { rules: fields.rules ?? null, wait: fields.wait ?? null, note: fields.note ?? null, error: fields.error ?? null });
   const dir = path.join(cwd, '.am', task);
-  if (!existsSync(path.join(dir, 'plan.md'))) return line({ error: `no .am/${task}/plan.md: run the plan stage first` });
+  if (stage === 'plan') {
+    if (!existsSync(path.join(dir, 'request.md'))) return line({ error: `no .am/${task}/request.md: write the request there first` });
+  } else if (!existsSync(path.join(dir, 'plan.md')) && !(stage === 'merge' && !partOwner(cwd, task).error)) return line({ error: `no .am/${task}/plan.md: run the plan stage first` });
   if (stage === 'merge') return line(await whenFree(o, task, () => ({})));
   try {
     ensureIgnored(cwd);

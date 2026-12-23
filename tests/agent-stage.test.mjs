@@ -65,6 +65,7 @@ const fm = (name) => frontmatterModels(path.join(OWN, 'agents', `${name}.md`));
 test('startArgs and newRunId: the stage, slug and flags, each flag once', () => {
   assert.deepEqual(startArgs(['do', 'demo', '--fix', '--push']), { stage: 'do', slug: 'demo', push: true, fix: true, part: false, worktree: false, dispatch: null });
   assert.equal(startArgs(['do', 'demo', '--worktree']).worktree, true);
+  assert.deepEqual(startArgs(['plan', 'demo-p1', '--part', '--worktree']), { stage: 'plan', slug: 'demo-p1', push: false, fix: false, part: true, worktree: true, dispatch: null });
   for (const bad of [['handover', 'demo'], ['plan', 'Demo'], ['plan'], ['plan', 'demo', '--push', '--push'], ['plan', 'demo', '--solo'], ['plan', 'demo', 'x'], ['plan', 'demo', '--worktree']]) assert.equal(startArgs(bad), null, bad.join(' '));
   assert.match(newRunId(), /^[a-z0-9]+-[a-f0-9]{6}$/);
 });
@@ -271,9 +272,9 @@ function gitRepo(t) {
   writeFileSync(path.join(dir, '.gitignore'), '.am/\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'start');
-  const tree = async (command) => {
+  const tree = async (command, task = 'demo') => {
     let out = '';
-    await worktreeMain([command, 'demo'], { cwd: dir, out: { write: (s) => (out += s) } });
+    await worktreeMain([command, task], { cwd: dir, out: { write: (s) => (out += s) } });
     return JSON.parse(out);
   };
   return { repo, dir, git, tree, root: path.resolve(dir).split(path.sep).join('/') };
@@ -281,8 +282,8 @@ function gitRepo(t) {
 
 // rules 는 CLAUDE_PID 없이 돌고 stage.json·progress.jsonl·skill 파일을 만들지 않는다.
 const codexRun = (repo, argv, opts = {}) => run(repo, argv, { ...opts, env: { CLAUDE_PID: undefined, ...(opts.env || {}) } });
-const noStageFiles = (dir) => {
-  for (const name of readdirSync(path.join(dir, '.am', 'demo'))) assert.ok(name !== AGENT_RECORD && name !== 'progress.jsonl' && !name.startsWith('skill-'), name);
+const noStageFiles = (dir, task = 'demo') => {
+  for (const name of readdirSync(path.join(dir, '.am', task))) assert.ok(name !== AGENT_RECORD && name !== 'progress.jsonl' && !name.startsWith('skill-'), name);
 };
 
 test('rules --codex: the Codex rules file and the original folder before the stage, with no stage record', async (t) => {
@@ -374,7 +375,7 @@ test('rules --codex: refusals and waits write nothing; bad arguments print the u
   writeFileSync(recFile, JSON.stringify(rec));
   const ok = await codexRun(repo, ['rules', 'do', 'demo', '--codex']);
   assert.equal(ok.json.error, null);
-  for (const bad of [['rules', 'plan', 'demo', '--codex'], ['rules', 'do', 'demo'], ['rules', 'do', 'demo', '--codex', '--codex'], ['rules', 'do', 'demo', '--codex', '--part'], ['rules', 'merge', 'demo'], ['rules', 'merge', 'demo', '--codex', '--fix'], ['rules', 'merge', 'demo', '--push', '--codex']]) {
+  for (const bad of [['rules', 'plan', 'demo'], ['rules', 'plan', 'demo', '--codex', '--fix'], ['rules', 'plan', 'demo', '--push', '--codex'], ['rules', 'do', 'demo'], ['rules', 'do', 'demo', '--codex', '--codex'], ['rules', 'do', 'demo', '--codex', '--part'], ['rules', 'merge', 'demo'], ['rules', 'merge', 'demo', '--codex', '--fix'], ['rules', 'merge', 'demo', '--push', '--codex']]) {
     const r = await codexRun(repo, bad);
     assert.equal(r.code, 1, bad.join(' '));
     assert.match(r.err, /^usage:/);
@@ -476,18 +477,99 @@ test('rules --codex and rules merge: the wait before a merge, and no wait while 
   assert.match((await codexRun(makeRepo(t), mergeCmd)).json.error, /no \.am\/demo\/plan\.md/);
 });
 
-/** settle 을 돌리고, .am/demo/ 의 파일 목록과 git status 가 그대로인지 본다. */
-async function settled({ repo, dir, git }) {
-  const seen = () => [readdirSync(path.join(dir, '.am', 'demo')).sort().join(','), git(dir, 'status', '--porcelain')];
+/** settle 을 돌리고, 그 작업 폴더의 파일 목록과 git status 가 그대로인지 본다. */
+async function settled({ repo, dir, git }, task = 'demo') {
+  const seen = () => [readdirSync(path.join(dir, '.am', task)).sort().join(','), git(dir, 'status', '--porcelain')];
   const before = seen();
-  const r = await codexRun(repo, ['settle', 'demo', '--codex']);
+  const r = await codexRun(repo, ['settle', task, '--codex']);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out.split('\n').length, 2, 'one line');
   assert.deepEqual(Object.keys(r.json), ['ok', 'reason', 'files', 'saved', 'notice']);
   assert.deepEqual(seen(), before, 'settle changes no file');
-  noStageFiles(dir);
+  noStageFiles(dir, task);
   return r.json;
 }
+
+/** Part k of demo as it is before its plan stage: only its request. */
+function unplanned(dir, k) {
+  mkdirSync(path.join(dir, '.am', `demo-p${k}`), { recursive: true });
+  writeFileSync(path.join(dir, '.am', `demo-p${k}`, 'request.md'), `Part ${k} of 2 of .am/demo/plan.md: steps ${k}`);
+  return `demo-p${k}`;
+}
+
+test('start plan --part --worktree: the plan stage of the next part is told of the worktree and its branch', async (t) => {
+  const { repo, dir, git, tree, root } = gitRepo(t);
+  const p1 = unplanned(dir, 1);
+  const { worktree } = await tree('open', p1);
+  writeFileSync(path.join(worktree, 'a.txt'), 'A1\n');
+  git(worktree, 'commit', '-q', '-am', 'feat: p1');
+  assert.equal((await tree('commit', p1)).state, 'committed');
+  const p2 = unplanned(dir, 2);
+  assert.match((await run(repo, ['start', 'plan', p2, '--part', '--worktree'])).json.error, /run worktree\.mjs open demo-p2 first/);
+  assert.ok(!existsSync(path.join(dir, '.am', p2, AGENT_RECORD)));
+  assert.equal((await tree('open', p2)).state, 'open');
+  const r = await run(repo, ['start', 'plan', p2, '--part', '--worktree']);
+  assert.equal(r.json.error, null);
+  const rules = read(dir, r.json.rules);
+  assert.equal(rules, agentRules('plan', p2, { part: true, owner: 'demo', runId: r.json.runId, ownRoot: OWN, worktree: { dir: worktree, root, merge: false, inWorktree: true, parts: false, branch: 'feat/demo' } }));
+  assert.ok(rules.includes(worktree) && rules.includes('git log feat/demo --'));
+  assert.equal(readFileSync(path.join(worktree, 'a.txt'), 'utf8'), 'A1\n');
+  const rec = JSON.parse(read(dir, `.am/${p2}/${AGENT_RECORD}`));
+  assert.deepEqual([rec.worktree, rec.merge, rec.inWorktree, 'branch' in rec], [worktree, false, true, false]);
+});
+
+test('rules plan and rules merge of a part before its plan: the wait writes nothing, the plan rules name the worktree', async (t) => {
+  const { repo, dir, tree, root } = gitRepo(t);
+  const p1 = unplanned(dir, 1);
+  const seen = () => readdirSync(path.join(dir, '.am', p1)).sort();
+  assert.deepEqual((await codexRun(repo, ['rules', 'merge', p1, '--codex'])).json, { rules: null, wait: null, note: null, error: null });
+  assert.deepEqual(seen(), ['request.md']);
+  // 아직 열지 않은 부분과 전체 작업은 거절하고 아무것도 쓰지 않는다.
+  assert.match((await codexRun(repo, ['rules', 'plan', p1, '--codex'])).json.error, /no \.am\/demo\/worktree\.json/);
+  const { worktree } = await tree('open', p1);
+  const whole = await codexRun(repo, ['rules', 'plan', 'demo', '--codex']);
+  assert.equal(whole.code, 0, whole.err);
+  assert.match(whole.json.error, /takes a part only/);
+  assert.ok(!existsSync(path.join(dir, '.am', 'demo', 'codex-stage.json')));
+  assert.deepEqual(seen(), ['request.md']);
+  const r = await codexRun(repo, ['rules', 'plan', p1, '--codex']);
+  assert.deepEqual(r.json, { rules: `.am/${p1}/rules-plan.md`, wait: null, note: null, error: null });
+  assert.deepEqual(seen(), ['codex-stage.json', 'request.md', 'rules-plan.md']);
+  assert.equal(read(dir, r.json.rules), worktreeRule('plan', p1, { dir: worktree, root, inWorktree: true, branch: 'feat/demo', ownRoot: OWN, codex: true }));
+  const rec = JSON.parse(read(dir, `.am/${p1}/codex-stage.json`));
+  assert.deepEqual(Object.keys(rec), ['stage', 'task', 'fix', 'push', 'worktree', 'merge', 'inWorktree', 'parts', 'head', 'mergeHead', 'saved', 'snapshot', 't']);
+  assert.deepEqual([rec.stage, rec.task, rec.worktree, rec.inWorktree], ['plan', p1, worktree, true]);
+  // 요청이 없는 계획, 부모 계획이 없는 부분의 merge, 계획 없는 부분의 do.
+  assert.match((await codexRun(repo, ['rules', 'plan', 'demo-p2', '--codex'])).json.error, /no \.am\/demo-p2\/request\.md: write the request there first/);
+  assert.match((await codexRun(repo, ['rules', 'do', p1, '--codex'])).json.error, /no \.am\/demo-p1\/plan\.md: run the plan stage first/);
+  const orphan = makeRepo(t);
+  unplanned(orphan.dir, 1);
+  assert.match((await codexRun(orphan, ['rules', 'merge', p1, '--codex'])).json.error, /no \.am\/demo-p1\/plan\.md/);
+});
+
+test('settle --codex: after a plan stage that left no plan the whole plan says which files are the task\'s', async (t) => {
+  const g = gitRepo(t);
+  const { repo, dir, tree } = g;
+  const p1 = unplanned(dir, 1);
+  writeFileSync(path.join(dir, '.am', 'demo', 'plan.md'), `${SMALL}Files: a.txt\n`);
+  await tree('open', p1);
+  assert.equal((await codexRun(repo, ['rules', 'plan', p1, '--codex'])).json.error, null);
+  writeFileSync(path.join(dir, 'b.txt'), 'mine\n');
+  const other = await settled(g, p1);
+  assert.deepEqual({ ...other, notice: null }, { ok: true, reason: null, files: [], saved: null, notice: null });
+  assert.match(other.notice, /during the plan stage, .*: b\.txt$/);
+  writeFileSync(path.join(dir, 'a.txt'), 'mine\n');
+  const named = await settled(g, p1);
+  assert.deepEqual([named.ok, named.files], [false, ['a.txt', 'b.txt']]);
+  assert.match(named.reason, /that the whole task's plan \.am\/demo\/plan\.md names .* during the plan stage, .*: a\.txt$/);
+  // 부분 계획이 써졌으면 그 계획으로 판정한다.
+  writeFileSync(path.join(dir, '.am', p1, 'plan.md'), 'Files: b.txt\n');
+  assert.match((await settled(g, p1)).reason, /this task's plan\.md or do-result\.md names .*: b\.txt$/);
+  // 전체 계획도 읽을 수 없으면 알 수 없다고 멈춘다.
+  writeFileSync(path.join(dir, '.am', p1, 'plan.md'), '\n');
+  writeFileSync(path.join(dir, '.am', 'demo', 'plan.md'), '');
+  assert.match((await settled(g, p1)).reason, /\.am\/demo\/plan\.md cannot be read or is empty/);
+});
 
 test('settle --codex: during a stage in the worktree the files the task names stay as they were; others are a notice', async (t) => {
   const g = gitRepo(t);
@@ -645,7 +727,7 @@ test('settle --codex: the merge open before a check or commit stage must stay op
     assert.equal((await codexRun(g.repo, ['rules', stage, 'demo', '--codex'])).json.error, null);
     const rec = JSON.parse(read(g.dir, '.am/demo/codex-stage.json'));
     assert.match(rec.saved, /^[0-9a-f]{40}$/);
-    return { ...g, rec, branch: 'demo' };
+    return { ...g, rec, branch: 'feat/demo' };
   };
   const check = await mergedRepo('check');
   assert.deepEqual(await settled(check), { ok: true, reason: null, files: [], saved: null, notice: null });

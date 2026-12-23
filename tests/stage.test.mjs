@@ -450,8 +450,8 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     else assert.equal(base.replace(/\n- (If the Scale line says 2 or more|This is a part plan)[^\n]*/, '').replace(', .am/demo/solo-context.md (below)', ''), instructions('plan', slug, { push }).system, name);
   }
   // An am-auto:relay stage started with --worktree: the same text with worktreeRule before the status line, nothing else.
-  const worktree = { dir: 'C:/r/.claude/worktrees/demo', root: 'C:/r', merge: true };
-  for (const o of [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }]) {
+  const worktree = { dir: 'C:/r/.claude/worktrees/demo', root: 'C:/r', merge: true, branch: 'feat/demo' };
+  for (const o of [{ stage: 'plan', inWorktree: true }, { stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }]) {
     const { stage, inWorktree, parts, merge = worktree.merge, ...flags } = o;
     const tree = { ...worktree, merge, inWorktree, parts };
     const rule = worktreeRule(stage, 'demo', { ...tree, ...flags });
@@ -494,7 +494,7 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(!worktreeRule('check', 'demo', worktree).includes('.am/demo-p<k>/'));
   assert.ok(!worktreeRule('commit', 'demo', worktree).includes('HEAD..MERGE_HEAD'));
   // Codex 하위 에이전트용 문구(agent-stage.mjs rules): 훅·거절·Write 도구·세션 말이 없고, 기본 문구는 그대로.
-  const branches = [{ stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }];
+  const branches = [{ stage: 'plan', inWorktree: true }, { stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }];
   const codexRule = (o) => {
     const { stage, merge = worktree.merge, ...flags } = o;
     return worktreeRule(stage, 'demo', { ...worktree, merge, ...flags, ownRoot: own, codex: true });
@@ -510,6 +510,16 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
     assert.equal(worktreeRule(stage, 'demo', { ...worktree, merge, ...flags, ownRoot: own, codex: false }), plain, name);
     if (o.push || o.merge === false) assert.equal(rule, plain, name);
   }
+  // 부분의 계획: 워크트리의 코드와 브랜치를 보고, 계획에는 저장소 루트 기준 경로를 적는다.
+  const planRule = worktreeRule('plan', 'demo-p2', { ...worktree, merge: false, inWorktree: true });
+  const codexPlan = worktreeRule('plan', 'demo-p2', { ...worktree, merge: false, inWorktree: true, codex: true });
+  for (const rule of [planRule, codexPlan]) {
+    for (const s of ['C:/r/.claude/worktrees/demo', '`git log feat/demo --`', '`git diff HEAD feat/demo --`', 'by its path from the repository root', 'give Grep and Glob (or any other search) that folder', 'Write only in C:/r/.am/demo-p2/', 'say in the brief that the code to read is under C:/r/.claude/worktrees/demo']) assert.ok(rule.includes(s), s);
+    for (const s of ['already committed', 'cd "', 'git -C']) assert.ok(!rule.includes(s), s);
+  }
+  assert.ok(planRule.includes('refused by the am stage hook') && codexPlan.includes('Change no file anywhere else.'));
+  const oldBranch = worktreeRule('plan', 'demo-p2', { ...worktree, inWorktree: true, branch: 'demo' });
+  assert.ok(oldBranch.includes('`git log demo --`') && oldBranch.includes('`git diff HEAD demo --`') && !oldBranch.includes('feat/'));
   const codexDo = codexRule({ stage: 'do' });
   for (const s of ['working directory', '`cd "C:/r/.claude/worktrees/demo" && `', 'file-editing tool', 'from the repository root C:/r']) assert.ok(codexDo.includes(s), s);
   const codexCheck = codexRule({ stage: 'check', inWorktree: true });

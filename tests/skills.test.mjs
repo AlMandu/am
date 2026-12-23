@@ -256,7 +256,7 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
     assert.deepEqual(commands.map((m) => `${m[1]} ${m[2]}${m[3]}`), t === driver ? ['stage.mjs core --codex', 'agent-stage.mjs card <task>', 'agent-stage.mjs answer <task> <that file>', 'agent-stage.mjs rules <stage> <task> --codex', 'agent-stage.mjs rules commit <slug> --push --codex', 'agent-stage.mjs rules merge <task> --codex', 'agent-stage.mjs settle <task> --codex'] : []);
   }
   for (const want of ['node stage.mjs core [--codex]']) assert.ok(usageOf('stage.mjs').includes(want), want);
-  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>', 'node agent-stage.mjs rules <do|check|commit> <task> [--fix] [--push] --codex', 'node agent-stage.mjs rules merge <task> --codex', 'node agent-stage.mjs settle <task> --codex']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
+  for (const want of ['node agent-stage.mjs card <slug>', 'node agent-stage.mjs answer <slug> <file>', 'node agent-stage.mjs rules <plan|do|check|commit> <task> [--fix] [--push] --codex', 'node agent-stage.mjs rules merge <task> --codex', 'node agent-stage.mjs settle <task> --codex']) assert.ok(usageOf('agent-stage.mjs').includes(want), want);
   // `<worktree> <command>` 는 worktree.mjs 의 명령이다.
   assert.ok(driver.includes('`<worktree>` is `node "<root>/scripts/worktree.mjs"`'), 'the worktree command');
   const tree = usageOf('worktree.mjs');

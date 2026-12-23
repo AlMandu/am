@@ -41,6 +41,8 @@ function put(dir, rel, text) {
 }
 const read = (dir, rel) => readFileSync(path.join(dir, rel), 'utf8');
 const record = (dir) => JSON.parse(read(dir, '.am/demo/worktree.json'));
+/** The branch a new record of the task demo gets. */
+const BRANCH = 'feat/demo';
 const wtOf = (dir) => path.join(dir, '.claude', 'worktrees', 'demo');
 
 async function run(dir, ...argv) {
@@ -69,6 +71,12 @@ function part(dir, k, n = 2) {
   put(dir, `.am/demo-p${k}/request.md`, `Part ${k} of ${n} of .am/demo/plan.md: - Part ${k}: Steps ${k}-${k} — x. Plan only this part; the parent plan holds the whole design and its decisions.`);
   put(dir, `.am/demo-p${k}/plan.md`, `# demo-p${k}\n`);
   return `demo-p${k}`;
+}
+/** A part folder that holds only its request, as it is before the part's plan stage. */
+function unplanned(dir, k, n = 2) {
+  const task = part(dir, k, n);
+  rmSync(path.join(dir, `.am/${task}/plan.md`));
+  return task;
 }
 /** One whole part: open, implement (and check) in the worktree, commit on the branch. Returns the branch commit. */
 async function runPart(dir, k, files) {
@@ -110,7 +118,7 @@ test('one implementation run: the original folder stays clean while it runs, the
   const dir = makeRepo(t);
   const start = git(dir, 'rev-parse', 'HEAD');
   const opened = await good(dir, 'open', 'demo', 'open');
-  assert.deepEqual([opened.mode, opened.worktree, opened.branch], ['worktree', slash(wtOf(dir)), 'demo']);
+  assert.deepEqual([opened.mode, opened.worktree, opened.branch], ['worktree', slash(wtOf(dir)), BRANCH]);
   assert.equal(git(dir, 'status', '--porcelain'), '', 'the worktree folder is ignored');
   assert.equal(read(dir, '.gitignore'), '.am/\ncache/\n', 'no tracked file is changed for it');
   implement(dir, { 'a.txt': 'A\n', 'new/한글 c.txt': 'c\n' });
@@ -134,7 +142,7 @@ test('one implementation run: the original folder stays clean while it runs, the
   const synced = await good(dir, 'sync', 'demo', 'synced');
   assert.equal(record(dir).error, null);
   assert.equal(synced.commit, git(dir, 'rev-parse', 'HEAD'));
-  assert.equal(git(dir, 'rev-parse', 'demo'), synced.commit);
+  assert.equal(git(dir, 'rev-parse', BRANCH), synced.commit);
   await good(dir, 'sync', 'demo', 'synced');
   noRelayBase(dir);
   assert.equal(record(dir).mode, 'worktree');
@@ -167,7 +175,7 @@ test('open: what it cannot tell apart from the user\'s work stops it and changes
     assert.ok(!existsSync(path.join(wtOf(dir), '.git')));
     return dir;
   };
-  await refuses((d) => git(d, 'branch', 'demo'), /a branch named demo already exists/);
+  await refuses((d) => git(d, 'branch', BRANCH), /a branch named feat\/demo already exists/);
   await refuses((d) => put(d, '.claude/worktrees/demo/x', 'x'), /already exists and is not this task's/);
   await refuses((d) => git(d, 'switch', '-q', '--detach'), /detached HEAD/);
   await refuses((d) => { put(d, 'b.txt', 'B\n'); git(d, 'add', 'b.txt'); }, /staged changes/, ['b.txt']);
@@ -181,6 +189,69 @@ test('open: what it cannot tell apart from the user\'s work stops it and changes
   // Once the cause is gone the same command goes on.
   put(dir, 'a.txt', 'a\n');
   await good(dir, 'open', 'demo', 'open');
+});
+
+test('the branch is feat/<slug>; a record of an earlier version keeps its branch to the end', async (t) => {
+  // 이름만 같은 옛 방식의 브랜치는 새 작업을 막지 않는다.
+  const other = makeRepo(t);
+  git(other, 'branch', 'demo');
+  assert.equal((await good(other, 'open', 'demo', 'open')).branch, BRANCH);
+  // 정하기만 하고 아직 열지 않은 옛 기록.
+  const dir = makeRepo(t);
+  await good(dir, 'decide', 'demo', 'decided');
+  assert.deepEqual([record(dir).branch, record(dir).created], [BRANCH, false]);
+  put(dir, '.am/demo/worktree.json', JSON.stringify({ ...record(dir), branch: 'demo' }));
+  assert.equal((await good(dir, 'open', 'demo', 'open')).branch, 'demo');
+  assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'demo\nmain');
+  implement(dir, { 'a.txt': 'A\n' });
+  await good(dir, 'merge', 'demo', 'merged');
+  git(dir, 'commit', '-q', '-m', 'feat: all');
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, git(dir, 'rev-parse', 'refs/heads/demo'));
+  await good(dir, 'close', 'demo', 'closed');
+  assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
+});
+
+test('open: a branch named feat stops it with nothing left, and it goes on once that branch is gone', async (t) => {
+  const dir = makeRepo(t);
+  git(dir, 'branch', 'feat');
+  const r = await run(dir, 'open', 'demo');
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /the worktree could not be made: [\s\S]*feat/);
+  assert.ok(!existsSync(wtOf(dir)));
+  assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'feat\nmain');
+  git(dir, 'branch', '-d', 'feat');
+  assert.equal((await good(dir, 'open', 'demo', 'open')).branch, BRANCH);
+});
+
+test('open: a part before its plan stage is judged by the whole plan', async (t) => {
+  // 전체 계획이 언급한 파일의 커밋 전 변경.
+  const named = makeRepo(t);
+  const n1 = unplanned(named, 1);
+  put(named, 'a.txt', 'mine\n');
+  put(named, 'user.txt', 'mine\n');
+  const r = await run(named, 'open', n1);
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /files the plan names/);
+  assert.deepEqual(r.files, ['a.txt']);
+  assert.ok(!existsSync(wtOf(named)));
+  assert.equal(git(named, 'branch', '--format=%(refname:short)'), 'main');
+  // 부분 계획만 언급한 파일도 전처럼 멈춘다.
+  const own = makeRepo(t);
+  const o1 = part(own, 1);
+  put(own, `.am/${o1}/plan.md`, '- `b.txt`\n');
+  put(own, 'b.txt', 'mine\n');
+  assert.deepEqual((await run(own, 'open', o1)).files, ['b.txt']);
+  // 계획 없이 열고, 계획을 쓴 뒤 다시 부르고, 다음 부분은 앞 부분의 커밋에서 시작한다.
+  const dir = makeRepo(t);
+  const p1 = unplanned(dir, 1);
+  await good(dir, 'open', p1, 'open');
+  part(dir, 1);
+  await good(dir, 'open', p1, 'open');
+  implement(dir, { 'a.txt': 'A1\n' }, p1);
+  const { commit } = await good(dir, 'commit', p1, 'committed');
+  const p2 = unplanned(dir, 2);
+  assert.equal((await good(dir, 'open', p2, 'open')).commit, commit);
+  assert.equal(read(wtOf(dir), 'a.txt'), 'A1\n');
 });
 
 test('open: a run that stopped halfway goes on, and a worktree that is gone is named', async (t) => {
@@ -320,7 +391,7 @@ test('merge: a conflict leaves the original folder as it was; the branch takes t
   assert.match((await run(dir, 'merge', 'demo')).error, /still in conflict/);
   git(wtOf(dir), 'add', 'a.txt');
   await good(dir, 'merge', 'demo', 'merged');
-  assert.doesNotMatch(git(dir, 'log', '-1', '--format=%B', 'demo'), /Conflicts/);
+  assert.doesNotMatch(git(dir, 'log', '-1', '--format=%B', BRANCH), /Conflicts/);
   assert.equal(read(dir, 'a.txt'), 'both\n');
   git(dir, 'commit', '-q', '-m', 'feat: all');
   await good(dir, 'sync', 'demo', 'synced');
@@ -433,13 +504,13 @@ test('two parts are committed on the branch while the original folder stays as i
   assert.equal(read(wtOf(dir), 'a.txt'), 'A1\n');
   implement(dir, { 'a.txt': 'A2\n', 'c.txt': 'c\n' }, task);
   const p2 = (await good(dir, 'commit', task, 'committed')).commit;
-  assert.equal(git(dir, 'rev-parse', 'demo'), p2);
+  assert.equal(git(dir, 'rev-parse', BRANCH), p2);
   assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before, 'the original folder is untouched');
   assert.ok(!existsSync(path.join(dir, 'c.txt')));
   assert.equal((await good(dir, 'sync', task, 'committed')).commit, p2);
   noRelayBase(dir);
   assert.equal(record(dir).mode, 'worktree');
-  assert.match((await good(dir, 'close', 'demo', 'left')).notice, /demo-p1, demo-p2 are committed on the branch demo only/);
+  assert.match((await good(dir, 'close', 'demo', 'left')).notice, /demo-p1, demo-p2 are committed on the branch feat\/demo only/);
   // git merges only with nothing staged.
   const staged = await run(dir, 'merge', 'demo');
   assert.match(staged.error, /staged changes/);
@@ -515,7 +586,7 @@ test('merge after the parts: unfinished parts and uncommitted changes in files t
   put(dir, 'user.txt', 'mine\n');
   const head = git(dir, 'rev-parse', 'HEAD');
   const r = await run(dir, 'merge', 'demo');
-  assert.match(r.error, /uncommitted changes in files the branch demo changes; nothing was merged/);
+  assert.match(r.error, /uncommitted changes in files the branch feat\/demo changes; nothing was merged/);
   assert.deepEqual(r.files, ['a.txt']);
   assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
   assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), read(dir, 'a.txt')], [head, 'mine\n']);
@@ -567,12 +638,12 @@ test('a collapse of an earlier version that stopped halfway is undone by merge a
   };
   halfway();
   await good(dir, 'close', 'demo', 'left');
-  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), 'demo');
+  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), BRANCH);
   assert.equal(record(dir).op, null);
   halfway();
-  git(wt, 'merge', '-q', '--no-ff', '--no-commit', 'demo');
+  git(wt, 'merge', '-q', '--no-ff', '--no-commit', BRANCH);
   await good(dir, 'merge', 'demo', 'merged');
-  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), 'demo');
+  assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), BRANCH);
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt\nb.txt');
 });
 
@@ -684,6 +755,37 @@ test('stageWorktree: a part is checked and fixed in the worktree, and the end st
   assert.deepEqual(await at('demo', 'commit', { push: true }), { worktree: null, merge: false });
   git(dir, 'commit', '-q', '-m', 'feat: all');
   assert.deepEqual(await at('demo', 'check'), { worktree, merge: false, parts: true });
+});
+
+test('stageWorktree: the plan stage of a part reads the open worktree; the whole task and every other state are refused', async (t) => {
+  const dir = makeRepo(t);
+  const plan = (task) => stageWorktree(dir, task, { stage: 'plan' });
+  const worktree = slash(wtOf(dir));
+  // 전체 작업은 기록이 있든 없든 같은 이유로 거절한다.
+  assert.match((await plan('demo')).error, /takes a part only; the whole task demo is planned in the original folder/);
+  const p1 = unplanned(dir, 1);
+  assert.match((await plan(p1)).error, /no \.am\/demo\/worktree\.json/);
+  await good(dir, 'decide', 'demo', 'decided');
+  assert.match((await plan(p1)).error, /has no worktree yet; run worktree\.mjs open demo-p1 first/);
+  await good(dir, 'open', p1, 'open');
+  assert.deepEqual(await plan(p1), { worktree, branch: BRANCH, merge: false, inWorktree: true });
+  assert.match((await plan('demo')).error, /takes a part only/);
+  const rec = record(dir);
+  const withRecord = async (fields) => {
+    put(dir, '.am/demo/worktree.json', JSON.stringify({ ...rec, ...fields }));
+    const got = await plan(p1);
+    put(dir, '.am/demo/worktree.json', JSON.stringify(rec));
+    return got;
+  };
+  assert.equal((await withRecord({ branch: 'demo' })).branch, 'demo');
+  assert.match((await withRecord({ trial: { task: p1 } })).error, /temporary merge of demo-p1 is open/);
+  assert.match((await withRecord({ mode: 'original', tasks: {} })).error, /not implemented in a worktree/);
+  assert.match((await withRecord({ tasks: { [p1]: { mode: 'original' } } })).error, /not implemented in a worktree/);
+  assert.match((await withRecord({ worktree: `${worktree}-gone` })).error, /-gone is gone/);
+  assert.match((await withRecord({ tasks: { [p1]: { ...rec.tasks[p1], state: 'merged' } } })).error, /already merged/);
+  implement(dir, { 'a.txt': 'A1\n' }, p1);
+  await good(dir, 'commit', p1, 'committed');
+  assert.match((await plan(p1)).error, /already committed on the branch/);
 });
 
 test('trial: a part\'s work shows in the original folder for an editor check, and untrial puts the folder back as it was', async (t) => {
