@@ -277,12 +277,14 @@ test('a stage that waits for another run keeps the wait for its start going past
   assert.deepEqual(r.lines.slice(-3), [`note: ${WAIT_NOTE.text} [stage=wait]`, 'start: do stage started [stage=do]', 'state: running (do, 0 min)']);
 
   // No start comes (the stage ends with WAIT): the note is printed at maxLifeMs with state: ended.
-  const idle = setup();
-  idle.add({ ...START, pid: 1 });
-  idle.add(WAIT_NOTE);
-  r = await run(idle);
-  assert.equal(r.at, DEFAULTS.maxLifeMs);
-  assert.deepEqual(r.lines, ['start: plan stage started [stage=plan]', `note: ${WAIT_NOTE.text} [stage=wait]`, 'state: ended']);
+  for (const stage of ['wait', 'wait-merge']) {
+    const idle = setup();
+    idle.add({ ...START, pid: 1 });
+    idle.add({ ...WAIT_NOTE, stage, place: 'folder' });
+    r = await run(idle);
+    assert.equal(r.at, DEFAULTS.maxLifeMs);
+    assert.deepEqual(r.lines, ['start: plan stage started [stage=plan]', `note: ${WAIT_NOTE.text} [stage=${stage}]`, 'state: ended']);
+  }
 
   // An old wait note (an interrupted wait) does not stretch it.
   const old = setup();

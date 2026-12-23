@@ -812,7 +812,7 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   for (const c of commands) assert.match(text, new RegExp(`\`<worktree> ${c} <(task|slug)>\``), c);
   const keys = /const KEYS = \[([^\]]+)\]/.exec(script)[1].replace(/'/g, '');
   assert.ok(text.includes(`{${keys}}`), 'the keys of the result line');
-  for (const s of ['stopped', 'open', 'merged', 'nothing', 'original', 'committed', 'left', 'trial', 'reverted']) {
+  for (const s of ['stopped', 'open', 'merged', 'nothing', 'original', 'committed', 'left', 'trial', 'reverted', 'wait']) {
     assert.ok(text.includes(`\`${s}\``), s);
     assert.ok(script.includes(`'${s}'`), `${s} in the script`);
   }
@@ -834,6 +834,13 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   // 부분 점검의 에디터 확인용 임시 merge 는 점검이 끝날 때마다 되돌린다.
   for (const s of ['After each check stage of a part ends, whatever it ended with, and before a check or `--fix` of it starts again on resume, run `<worktree> untrial <task>`', '`untrial`, which undoes only a part\'s temporary merge, is the exception']) assert.ok(text.includes(s), s);
   assert.ok(flowFile('relay-part.md').includes('`check` for `merge`, `trial` and `untrial`'));
+  // `wait` 는 끝도 멈춤도 아니다: 같은 명령을 다시 부르고, 맡은 세션은 결과로 기록하지 않는다. 끊긴 다른 작업은 두 번 시작하지 않는다.
+  const waiting = text.split('\n## Worktree stages\n')[1].split('\n## ')[0];
+  for (const s of ['`state` `wait`: neither an end nor a stop', 'run the same command again, as often as needed, starting nothing else meanwhile', 'This holds for every command of the items below and of `## Driver steps`', 'In any other `state`, tell the user a `notice` in one plain line, once']) assert.ok(waiting.includes(s), s);
+  const stops = text.split('\n## Stops with a worktree\n')[1];
+  for (const s of ['never commit or undo it from here', 'let that session finish and never start the same task a second time', 'run the `untrial` that `error` names only when the user picks exactly that on the card', 'delete it only after the user picks exactly that on the card']) assert.ok(stops.includes(s), s);
+  for (const s of ['prints the `state` `wait` has not ended: run the same command again, as often as needed, and record no outcome for it', 'run the worktree command `untrial` before you write the outcome']) assert.ok(flowFile('relay-part.md').includes(s), s);
+  for (const s of ['the `state` `wait` of any `<worktree>` command, whose reason is in `notice`: neither an end nor a stop', 'for `open` and `merge` that starts again at the `rules merge` before it']) assert.ok(flowFile('relay-codex.md').includes(s), s);
   for (const s of ['`<worktree> finish', '`collapsed`', '`kept`', 'merge-message.txt']) assert.ok(!text.includes(s), `no ${s}`);
   assert.ok(flowFile('relay-part.md').includes('`flow/relay-worktree.md`') && flowFile('relay-part.md').includes('`## Worktree stages`'));
   assert.ok(flowFile('relay-part.md').includes('the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit`'), 'a part ends at its branch commit');

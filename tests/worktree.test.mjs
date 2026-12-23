@@ -2,11 +2,12 @@
 // am-auto:relay's implementation worktree (auto/scripts/worktree.mjs) on real temporary repositories: open, merge, commit,
 // sync and close, parts committed on the branch and merged once at the end, records of the earlier way of merging each
 // part, run again after a stop, conflicts and refusals that leave the original folder as it was, the user's own staged
-// and unstaged changes kept through every step, and a part's temporary merge for an editor check (trial, untrial).
+// and unstaged changes kept through every step, a part's temporary merge for an editor check (trial, untrial), and waiting
+// for the original folder while another task uses it (open, merge, trial).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,19 +41,21 @@ function put(dir, rel, text) {
   writeFileSync(path.join(dir, rel), text);
 }
 const read = (dir, rel) => readFileSync(path.join(dir, rel), 'utf8');
-const record = (dir) => JSON.parse(read(dir, '.am/demo/worktree.json'));
+const record = (dir, owner = 'demo') => JSON.parse(read(dir, `.am/${owner}/worktree.json`));
 /** The branch a new record of the task demo gets. */
 const BRANCH = 'feat/demo';
-const wtOf = (dir) => path.join(dir, '.claude', 'worktrees', 'demo');
+const wtOf = (dir, owner = 'demo') => path.join(dir, '.claude', 'worktrees', owner);
 
-async function run(dir, ...argv) {
+/** One command with other times (or another clock, liveness test or rename) than the real ones. */
+async function runWith(dir, opts, ...argv) {
   let out = '';
   let err = '';
-  const code = await main(argv, { cwd: dir, out: { write: (s) => (out += s) }, err: { write: (s) => (err += s) } });
+  const code = await main(argv, { cwd: dir, ...opts, out: { write: (s) => (out += s) }, err: { write: (s) => (err += s) } });
   const json = out ? JSON.parse(out) : null;
   if (json) assert.deepEqual(Object.keys(json), KEYS);
   return { code, err, ...json };
 }
+const run = (dir, ...argv) => runWith(dir, {}, ...argv);
 async function good(dir, command, task, state) {
   const r = await run(dir, command, task);
   assert.equal(r.error, null, `${command} ${task}`);
@@ -61,8 +64,8 @@ async function good(dir, command, task, state) {
 }
 
 /** What the do stage leaves: changes in the worktree, the result file and the commit message. */
-function implement(dir, files, task = 'demo') {
-  for (const [rel, text] of Object.entries(files)) put(wtOf(dir), rel, text);
+function implement(dir, files, task = 'demo', owner = 'demo') {
+  for (const [rel, text] of Object.entries(files)) put(wtOf(dir, owner), rel, text);
   put(dir, `.am/${task}/do-result.md`, `Status: done\n${Object.keys(files).map((f) => `- \`${f}\`: changed`).join('\n')}\n`);
   put(dir, `.am/${task}/branch-message.txt`, `feat: work of ${task}\n`);
 }
@@ -914,4 +917,379 @@ test('trial: an ignored file of the user stops it before it is overwritten, and 
   assert.match(read(dir, 'moved.txt'), /LINE 3/);
   const back = await good(dir, 'untrial', task, 'reverted');
   assert.deepEqual([back.files, git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain'), read(dir, 'moved.txt'), read(dir, 'cache/local.cfg')], [[], head, '', big, 'USERDATA\n']);
+});
+
+// ------------------------------------------------------------------ waiting for the original folder
+
+/** Short waits. SHORT ends soon with `wait`; LONG goes on for as long as a test needs. */
+const SHORT = { pollMs: 10, waitMs: 300, lockMs: 100, settleMs: 0 };
+const LONG = { ...SHORT, waitMs: 60000, lockMs: 60000 };
+
+/** The second task `other` of the repository, implemented in its own worktree and ready to merge. */
+async function otherTask(dir) {
+  put(dir, '.am/other/plan.md', '# other\n- `b.txt`\n');
+  await good(dir, 'open', 'other', 'open');
+  implement(dir, { 'b.txt': 'other\n' }, 'other', 'other');
+}
+
+test('merge: while another task\'s merge is open in the original folder it ends with wait, and changes nothing there', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  implement(dir, { 'a.txt': 'A\n' });
+  const { commit } = await good(dir, 'merge', 'other', 'merged');
+  const seen = () => [git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'MERGE_HEAD'), git(dir, 'status', '--porcelain')];
+  const before = seen();
+  assert.equal(before[1], commit);
+  put(dir, '.am/demo/worktree.json', JSON.stringify({ ...record(dir), error: { command: 'merge', task: 'demo', text: 'earlier', t: 1 } }));
+  const r = await runWith(dir, SHORT, 'merge', 'demo');
+  assert.deepEqual([r.code, r.state, r.error], [0, 'wait', null]);
+  assert.match(r.notice, /other \(its merge is open in this folder\)/);
+  assert.deepEqual([r.mode, r.worktree, r.branch, r.commit, r.files], [null, null, null, null, []]);
+  assert.deepEqual(seen(), before);
+  assert.equal(record(dir).error.text, 'earlier');
+  assert.ok(!record(dir).folder);
+});
+
+test('sync: another task\'s open merge does not keep a task from ending', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  implement(dir, { 'a.txt': 'A\n' });
+  await good(dir, 'merge', 'demo', 'merged');
+  git(dir, 'commit', '-q', '-m', 'feat: demo');
+  const mine = git(dir, 'rev-parse', 'HEAD');
+  await good(dir, 'merge', 'other', 'merged');
+  const open = git(dir, 'rev-parse', 'MERGE_HEAD');
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, mine);
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), open);
+  // 자기 머지가 열려 있으면 지금처럼 멈춘다.
+  assert.match((await run(dir, 'sync', 'other')).error, /still open/);
+  git(dir, 'commit', '-q', '-m', 'feat: other');
+  await good(dir, 'sync', 'other', 'synced');
+});
+
+test('sync: the merge of another task that was committed meanwhile does not matter', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  implement(dir, { 'a.txt': 'A\n' });
+  await good(dir, 'merge', 'demo', 'merged');
+  git(dir, 'commit', '-q', '-m', 'feat: demo');
+  const mine = git(dir, 'rev-parse', 'HEAD');
+  await good(dir, 'merge', 'other', 'merged');
+  git(dir, 'commit', '-q', '-m', 'feat: other');
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, mine);
+  assert.equal(git(dir, 'rev-parse', BRANCH), mine);
+});
+
+const OTHER = 101; // a live pid of another session
+const alive = (pid) => pid === OTHER || pid === process.pid;
+const WORKTREE_LOCK = '.am/.worktree.lock';
+const START_LOCK = '.am/.admission.lock';
+const has = (dir, rel) => existsSync(path.join(dir, rel));
+const event = (e) => `${JSON.stringify({ t: new Date().toISOString(), text: 'x', ...e })}\n`;
+const lines = (dir, task) => (has(dir, `.am/${task}/progress.jsonl`) ? read(dir, `.am/${task}/progress.jsonl`).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const stages = (dir, task) => lines(dir, task).map((e) => e.stage);
+const merging = (dir) => has(dir, '.git/MERGE_HEAD');
+async function until(test, ms = 30000) {
+  for (const end = Date.now() + ms; !test(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, 'timed out');
+}
+/** Makes every record of a task older than the time a run without activity still counts. */
+function quiet(dir, task) {
+  const old = new Date(Date.now() - 21 * 60000);
+  for (const name of readdirSync(path.join(dir, '.am', task))) utimesSync(path.join(dir, '.am', task, name), old, old);
+}
+/** A live stage of the task `other`, of the session OTHER. */
+function otherStage(dir, stage, fields = {}) {
+  put(dir, '.am/other/progress.jsonl', event({ ev: 'start', stage, pid: OTHER }));
+  put(dir, '.am/other/stage.json', JSON.stringify({ pid: OTHER, runId: 'x-000000', stage, slug: 'other', t: Date.now(), ...fields }));
+}
+/** A repository where demo is ready to merge and other's merge is open; demo is a task Claude Code runs. */
+async function bothReady(t) {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  implement(dir, { 'a.txt': 'A\n' });
+  await good(dir, 'merge', 'other', 'merged');
+  put(dir, '.am/demo/progress.jsonl', '');
+  return dir;
+}
+
+test('the record is saved although Windows refuses the rename for a moment; any other failure stops it', async (t) => {
+  const dir = makeRepo(t);
+  let refused = 0;
+  const rename = (from, to) => {
+    if (refused < 2) {
+      refused++;
+      throw Object.assign(new Error('in use'), { code: 'EPERM' });
+    }
+    renameSync(from, to);
+  };
+  const r = await runWith(dir, { rename }, 'decide', 'demo');
+  assert.deepEqual([r.state, refused, record(dir).mode], ['decided', 2, 'worktree']);
+  const full = () => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  };
+  assert.match((await runWith(dir, { rename: full }, 'open', 'demo')).error, /could not write \.am\/demo\/worktree\.json: disk full/);
+  assert.deepEqual(readdirSync(path.join(dir, '.am', 'demo')).sort(), ['plan.md', 'worktree.json'], 'no temporary file is left');
+  assert.ok(!has(dir, START_LOCK) && !has(dir, WORKTREE_LOCK));
+  assert.ok(!has(dir, '.claude'), 'without its mark it does not touch the folder');
+});
+
+test('.worktree.lock: every command waits for another one, ends with wait, and never takes an old lock away', async (t) => {
+  const dir = makeRepo(t);
+  const hold = () => put(dir, WORKTREE_LOCK, JSON.stringify({ pid: OTHER, t: Date.now() }));
+  hold();
+  for (const command of ['decide', 'open', 'close']) {
+    const r = await runWith(dir, { ...LONG, lockMs: 100, alive }, command, 'demo');
+    assert.deepEqual([r.state, r.error], ['wait', null], command);
+    assert.match(r.notice, /another worktree\.mjs runs in this repository \(pid 101\)/);
+  }
+  // 전체 한도가 더 짧으면 그때 끝난다.
+  assert.equal((await runWith(dir, { ...LONG, waitMs: 100, alive }, 'decide', 'demo')).state, 'wait');
+  assert.ok(!has(dir, '.am/demo/worktree.json'));
+  let ended = false;
+  const going = runWith(dir, { ...LONG, alive }, 'decide', 'demo').finally(() => (ended = true));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(ended, false);
+  rmSync(path.join(dir, WORKTREE_LOCK));
+  assert.equal((await going).state, 'decided');
+  hold();
+  const old = new Date(Date.now() - 21 * 60000);
+  utimesSync(path.join(dir, WORKTREE_LOCK), old, old);
+  const r = await runWith(dir, { ...SHORT, alive }, 'decide', 'demo');
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /held by pid 101 for 21 minutes.*delete the file \.am\/\.worktree\.lock/);
+  assert.ok(has(dir, WORKTREE_LOCK));
+  // 막 시작했거나 절전에서 깬 동안에는 오래된 잠금이라고 보지 않는다.
+  assert.equal((await runWith(dir, { ...SHORT, settleMs: 60000, alive }, 'decide', 'demo')).state, 'wait');
+  // 죽은 pid 의 잠금은 지금처럼 걷어 낸다.
+  assert.equal((await runWith(dir, { ...SHORT, alive: (pid) => pid === process.pid }, 'decide', 'demo')).state, 'decided');
+});
+
+test('merge: it waits with no lock held, another task goes on meanwhile, and it goes on once the other merge is committed', async (t) => {
+  const dir = await bothReady(t);
+  const p1 = 'other-p1';
+  put(dir, `.am/${p1}/request.md`, 'Part 1 of 1 of .am/other/plan.md: x');
+  let ended = false;
+  const going = runWith(dir, { ...LONG, pollMs: 400 }, 'merge', 'demo').finally(() => (ended = true));
+  await until(() => lines(dir, 'demo').length === 1);
+  await until(() => !has(dir, START_LOCK) && !has(dir, WORKTREE_LOCK));
+  // 자는 동안 다른 작업의 명령이 된다.
+  assert.match((await run(dir, 'commit', p1)).error, /has no worktree yet/);
+  assert.equal(ended, false);
+  assert.ok(!record(dir).folder);
+  git(dir, 'commit', '-q', '-m', 'feat: other');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const r = await going;
+  assert.deepEqual([r.state, r.error], ['merged', null]);
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'MERGE_HEAD')], [head, r.commit]);
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), 'a.txt', 'only its own file');
+  assert.equal(record(dir).folder, null);
+  assert.deepEqual(lines(dir, 'demo').map((e) => [e.ev, e.stage, e.place]), [['note', 'wait-merge', 'folder'], ['note', 'turn', 'folder']]);
+  assert.match(lines(dir, 'demo')[0].text, /^waiting for another run of this repository to end: other \(its merge is open/);
+  assert.ok(!has(dir, START_LOCK) && !has(dir, WORKTREE_LOCK));
+  git(dir, 'commit', '-q', '-m', 'feat: demo');
+  await good(dir, 'sync', 'demo', 'synced');
+  await good(dir, 'sync', 'other', 'synced');
+  assert.deepEqual(firstParents(dir), ['feat: demo', 'feat: other', 'start']);
+});
+
+test('merge: a call whose whole time went by in a pause (the PC slept) ends with wait instead of another try', async (t) => {
+  const dir = await bothReady(t);
+  const began = Date.now();
+  assert.equal((await runWith(dir, { ...LONG, limitMs: 1 }, 'merge', 'demo')).state, 'wait');
+  assert.ok(Date.now() - began < 30000);
+});
+
+test('open and trial wait for another task\'s merge too; the next part\'s open and commit do not', async (t) => {
+  const dir = makeRepo(t);
+  await otherTask(dir);
+  await good(dir, 'merge', 'other', 'merged');
+  const p1 = part(dir, 1);
+  const seen = () => [git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'MERGE_HEAD'), git(dir, 'status', '--porcelain')];
+  const before = seen();
+  /** wait while the merge is open, then the same command waits until it is committed. */
+  const waits = async (command, state) => {
+    const short = await runWith(dir, SHORT, command, p1);
+    assert.deepEqual([short.state, short.error], ['wait', null], command);
+    const going = runWith(dir, LONG, command, p1);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(seen().slice(1), [git(dir, 'rev-parse', 'feat/other'), before[2]], command);
+    git(dir, 'commit', '-q', '-m', 'feat: other');
+    const r = await going;
+    assert.deepEqual([r.state, r.error, record(dir).folder], [state, null, null], command);
+  };
+  await waits('open', 'open');
+  assert.equal(read(wtOf(dir), 'b.txt'), 'other\n', 'made from the HEAD after the other merge');
+  await good(dir, 'sync', 'other', 'synced');
+  // 두 번째 머지: 이어지는 부분은 기다리지 않는다.
+  put(dir, '.am/again/plan.md', '# again\n');
+  await good(dir, 'open', 'again', 'open');
+  implement(dir, { 'b.txt': 'again\n' }, 'again', 'again');
+  implement(dir, { 'a.txt': 'A1\n' }, p1);
+  await good(dir, 'merge', 'again', 'merged');
+  const trial = runWith(dir, LONG, 'trial', p1);
+  assert.equal((await runWith(dir, SHORT, 'trial', p1)).state, 'wait');
+  git(dir, 'commit', '-q', '-m', 'feat: again');
+  const tr = await trial;
+  assert.deepEqual([tr.state, tr.files, record(dir).folder], ['trial', ['a.txt'], null]);
+  await good(dir, 'untrial', p1, 'reverted');
+  put(dir, '.am/last/plan.md', '# last\n');
+  await good(dir, 'open', 'last', 'open');
+  implement(dir, { 'user.txt': 'last\n' }, 'last', 'last');
+  await good(dir, 'merge', 'last', 'merged');
+  assert.equal((await runWith(dir, SHORT, 'commit', p1)).state, 'committed');
+  assert.equal((await runWith(dir, SHORT, 'open', part(dir, 2))).state, 'open');
+});
+
+test('merge: a branch commit that takes longer than the wait ends with wait and no merge; run again it is not repeated', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  put(dir, '.git/hooks/pre-commit', '#!/bin/sh\nsleep 3\n');
+  chmodSync(path.join(dir, '.git', 'hooks', 'pre-commit'), 0o755);
+  const r = await runWith(dir, { ...SHORT, waitMs: 2000 }, 'merge', 'demo');
+  assert.deepEqual([r.state, r.error], ['wait', null]);
+  assert.match(r.notice, /its turn came too late in this call/);
+  assert.ok(!merging(dir) && !record(dir).folder);
+  const tip = git(dir, 'rev-parse', BRANCH);
+  assert.equal(git(dir, 'log', '-1', '--format=%s', tip), 'feat: work of demo');
+  assert.equal((await good(dir, 'merge', 'demo', 'merged')).commit, tip);
+});
+
+test('the mark of the original folder is gone after a stop and after an exception, and both locks are free', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  assert.equal(record(dir).folder, null);
+  implement(dir, { 'a.txt': 'theirs\n' });
+  // 끊긴 지난 실행이 남긴 표시도 지운다.
+  put(dir, '.am/demo/worktree.json', JSON.stringify({ ...record(dir), folder: { command: 'merge', task: 'demo', pid: process.pid, t: Date.now() } }));
+  const free = (pattern, r) => {
+    assert.match(r.error, pattern);
+    assert.equal(r.state, 'stopped');
+    assert.equal(record(dir).folder, null);
+    assert.equal(record(dir).error.text, r.error);
+    assert.ok(!has(dir, START_LOCK) && !has(dir, WORKTREE_LOCK) && !merging(dir));
+  };
+  put(dir, 'b.txt', 'mine\n');
+  git(dir, 'add', 'b.txt');
+  free(/staged changes/, await run(dir, 'merge', 'demo'));
+  git(dir, 'restore', '--staged', '--worktree', 'b.txt');
+  put(dir, 'a.txt', 'ours\n');
+  git(dir, 'commit', '-q', '-am', 'ours');
+  free(/conflicts with the original folder's main/, await run(dir, 'merge', 'demo'));
+  otherStage(dir, 'check');
+  const boom = () => {
+    throw new Error('boom');
+  };
+  free(/^boom$/, await runWith(dir, { alive: boom }, 'merge', 'demo'));
+});
+
+test('merge: another task\'s mark, its stage in the original folder and the start lock are waited for, its stage in a worktree is not', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  const o = { ...SHORT, alive };
+  const waits = async (pattern, opts = o) => {
+    const r = await runWith(dir, opts, 'merge', 'demo');
+    assert.deepEqual([r.state, r.error], ['wait', null], String(pattern));
+    assert.match(r.notice, pattern);
+    assert.ok(!merging(dir));
+  };
+  put(dir, '.am/other/worktree.json', JSON.stringify({ ...record(dir), slug: 'other', tasks: {}, folder: { command: 'open', task: 'other', pid: OTHER, t: Date.now() } }));
+  await waits(/other \(it is merging in this folder\)/);
+  rmSync(path.join(dir, '.am/other/worktree.json'));
+  otherStage(dir, 'check');
+  await waits(/other \(check stage running\)/);
+  // 기록이 20분 지났어도 막 시작했을 때(또는 절전에서 깼을 때)는 도는 단계로 본다.
+  quiet(dir, 'other');
+  await waits(/other \(check stage running\)/, { ...o, settleMs: 60000 });
+  put(dir, START_LOCK, JSON.stringify({ pid: OTHER, t: Date.now() }));
+  put(dir, '.am/demo/progress.jsonl', '');
+  await waits(/another stage of this repository is starting \(pid 101\)/);
+  assert.deepEqual(lines(dir, 'demo'), [], 'no wait line for the start lock');
+  rmSync(path.join(dir, START_LOCK));
+  otherStage(dir, 'do', { inWorktree: true });
+  const r = await runWith(dir, { ...LONG, alive }, 'merge', 'demo');
+  assert.deepEqual([r.state, r.error], ['merged', null]);
+});
+
+test('merge: a merge whose task shows no activity stops it after the whole wait; a wrong branch and the user\'s merge at once', async (t) => {
+  const dir = await bothReady(t);
+  quiet(dir, 'other');
+  const began = Date.now();
+  const r = await runWith(dir, { ...SHORT, waitMs: 1500 }, 'merge', 'demo');
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /^the merge of other is open in this folder and other has shown no activity for 21 minutes/);
+  assert.equal(record(dir).error.text, r.error);
+  assert.ok(Date.now() - began >= 1000, 'not before the wait is over');
+  // 막 시작했거나 절전에서 깬 동안에는 끊겼다고 보지 않는다.
+  assert.equal((await runWith(dir, { ...SHORT, settleMs: 60000 }, 'merge', 'demo')).state, 'wait');
+  git(dir, 'commit', '-q', '-m', 'feat: other');
+  otherStage(dir, 'check');
+  git(dir, 'switch', '-q', '-c', 'side');
+  assert.match((await runWith(dir, { ...LONG, alive }, 'merge', 'demo')).error, /is on the branch side now/);
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'side');
+  git(dir, 'switch', '-q', 'main');
+  rmSync(path.join(dir, '.am/other/progress.jsonl'));
+  git(dir, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  assert.match((await runWith(dir, LONG, 'merge', 'demo')).error, /in the middle of a git operation \(MERGE_HEAD\)/);
+});
+
+test('merge: a start lock an old live pid holds stops it after the whole wait and the settle time, and is never taken away', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  const hold = (minutes) => {
+    const at = new Date(Date.now() - minutes * 60000);
+    put(dir, START_LOCK, JSON.stringify({ pid: OTHER, t: at.getTime() }));
+    utimesSync(path.join(dir, START_LOCK), at, at);
+    return read(dir, START_LOCK);
+  };
+  const text = hold(21);
+  const began = Date.now();
+  const r = await runWith(dir, { ...SHORT, waitMs: 1500, alive }, 'merge', 'demo');
+  assert.ok(Date.now() - began >= 1000, 'not before the wait is over');
+  assert.deepEqual([r.state, r.notice, merging(dir)], ['stopped', null, false]);
+  assert.match(r.error, /^the start lock \.am\/\.admission\.lock has been held by pid 101 for 21 minutes.*delete the file \.am\/\.admission\.lock/);
+  assert.equal(record(dir).error.text, r.error);
+  assert.equal(read(dir, START_LOCK), text);
+  // 막 시작했거나 절전에서 깬 동안, 그리고 20분이 안 된 잠금은 기다린다.
+  assert.equal((await runWith(dir, { ...SHORT, settleMs: 60000, alive }, 'merge', 'demo')).state, 'wait');
+  assert.equal(read(dir, START_LOCK), text);
+  hold(19);
+  assert.equal((await runWith(dir, { ...SHORT, alive }, 'merge', 'demo')).state, 'wait');
+  // 죽은 pid 의 잠금은 전처럼 걷어 낸다.
+  hold(21);
+  assert.equal((await runWith(dir, { ...LONG, alive: (pid) => pid === process.pid }, 'merge', 'demo')).state, 'merged');
+  assert.ok(!has(dir, START_LOCK));
+});
+
+test('the wait and turn lines: only for a task Claude Code runs, and a line an earlier call left is closed', async (t) => {
+  const dir = await bothReady(t);
+  // Codex 의 작업에는 파일을 만들지 않는다.
+  rmSync(path.join(dir, '.am/demo/progress.jsonl'));
+  assert.equal((await runWith(dir, SHORT, 'merge', 'demo')).state, 'wait');
+  assert.ok(!has(dir, '.am/demo/progress.jsonl'));
+  // 앞 호출이 남긴 대기 줄만 있고 이번에는 기다리지 않았다.
+  put(dir, '.am/demo/progress.jsonl', '');
+  assert.equal((await runWith(dir, { ...SHORT, waitMs: 1500 }, 'merge', 'demo')).state, 'wait');
+  assert.deepEqual(stages(dir, 'demo'), ['wait-merge'], 'one line however often it looked');
+  git(dir, 'commit', '-q', '-m', 'feat: other');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.deepEqual(stages(dir, 'demo'), ['wait-merge', 'turn']);
+  // 띄운 부분: 주인의 파일이 없어도 dispatch 가 claimed 면 쓴다.
+  const own = makeRepo(t);
+  await otherTask(own);
+  await good(own, 'merge', 'other', 'merged');
+  const p1 = part(own, 1);
+  put(own, `.am/${p1}/dispatch.json`, JSON.stringify({ id: 'x-000000', state: 'open' }));
+  assert.equal((await runWith(own, SHORT, 'open', p1)).state, 'wait');
+  assert.deepEqual(stages(own, p1), []);
+  put(own, `.am/${p1}/dispatch.json`, JSON.stringify({ id: 'x-000000', state: 'claimed', claimedBy: process.pid }));
+  assert.equal((await runWith(own, SHORT, 'open', p1)).state, 'wait');
+  assert.deepEqual(stages(own, p1), ['wait-merge']);
+  assert.ok(!has(own, '.am/demo/progress.jsonl'));
 });

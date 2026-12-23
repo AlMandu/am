@@ -23,6 +23,7 @@
 //                   merge takes it: committed, or nothing when the branch did not move. A part merged the earlier way
 //                   prints merged: its commit stage concludes it.
 //   sync <task>     After the commit stage: checks the merge commit's two parents, records it and fast-forwards the branch.
+//                   It stops while this task's own merge is still open; another task's open merge does not matter.
 //                   A committed part needs nothing.
 //   close <owner>   Removes the worktree and the branch name, never by force; what could not be removed is a notice.
 //   trial <part>    For a part's check that only the program holding the original folder open (an editor) can do: merges
@@ -34,11 +35,28 @@
 //                   record, then compares the original folder's changes with those before the merge: reverted, and files
 //                   that appeared or changed outside the merge are named in `files` and `notice`, never removed. While a
 //                   temporary merge is open, open, merge, commit, sync, close and stageWorktree refuse.
+// Waiting: one command runs at a time (.am/.worktree.lock; every command tries for it again for up to LOCK_WAIT_MS). open
+// when it makes the worktree or fast-forwards it to the original folder's HEAD, merge unless this task's merge is open or
+// committed already, and trial unless it is open already need the original folder. Once the branch, other git operations
+// than a merge and what is done in the worktree are through (merge's branch commit, so a slow git hook does not hold the
+// folder), they look under the start lock .am/.admission.lock whether another run uses the folder or comes first (otherRuns
+// of stage.mjs, `place` folder). When none does, the record's `folder` mark takes the folder before that lock is given back,
+// and everything about the original folder is read after it. Otherwise both locks are given back and the command runs again
+// from the start after a pause (POLL_MS), until TURN_WAIT_MS from the start of the call: then it prints wait, also when its
+// turn came only after that time, and the caller runs the same command again. A merge whose task shows no activity is
+// stopped instead, and so is a lock file (.worktree.lock or the start lock) a live pid has held for longer than
+// AGENT_STALE_MS, which is never taken away; neither is before the end of the wait. While it waits
+// it writes `note` lines to .am/<task>/progress.jsonl as agent-stage.mjs start does (stage wait or wait-merge, place
+// folder), again only when the stage changes, and a note with the stage turn when its turn came while such a line is open;
+// only when the owner has a progress.jsonl or the task's dispatch.json is claimed (never for a Codex run).
+// A call is to end within LIMIT_MS: each git call gets the time left, at least GIT_MIN_MS and at most GIT_MS.
 // The export originalState gives agent-stage.mjs rules (Codex) the original folder's HEAD, MERGE_HEAD, changes and saving
-// commit; settleState gives agent-stage.mjs settle whether what changed there since that record concerns the task; and
+// commit; settleState gives agent-stage.mjs settle whether what changed there since that record concerns the task (a merge
+// the commit stage concluded stays concluded when another task then opened or committed its own); and
 // ownMergeOpen tells rules whether a merge of this task is open there, so that it does not wait for another run.
 // Each prints one JSON line {state, mode, worktree, branch, commit, files, notice, error}; state is decided, open, merged,
-// nothing, original, committed, synced, closed, left, trial, reverted, or stopped with `error`. A command run again goes on
+// nothing, original, committed, synced, closed, left, trial, reverted, wait with the reason in `notice` (every other key
+// null or empty; the record's `error` is left as it is), or stopped with `error`. A command run again goes on
 // from the record. Nothing here resolves a conflict, aborts a merge in the original folder other than its own temporary
 // merge, forces, pushes or skips a git hook.
 // The am gate is a Claude Code hook, so it does not run on the commits made here: the check stage and the commit that
@@ -47,19 +65,21 @@
 // tasks: {<task>: {mode, state: open|merging|merged|nothing|committed|synced, branchCommit, base}}, merges: [{task, commit,
 // base, branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], closed, error: {command,
 // task, text, t}, trial: {task, commit, head, branch, files, snapshot: {<path>: "<status> <sha256>"}, t} while a temporary
-// merge is open, else null or absent}. A part's `base` is the branch's commit when it opened. `op` names a git step under way; an `op` named
+// merge is open, else null or absent, folder: {command, task, pid, t} from the moment open, merge or trial of that process
+// got its turn until it ends in any way (an opened merge then holds the folder by its MERGE_HEAD), else null or absent
+// (read by folderHolder of stage.mjs)}. A part's `base` is the branch's commit when it opened. `op` names a git step under way; an `op` named
 // finish, left by an earlier version that stopped halfway, is undone by merge and close.
 // Exit codes: 0 one JSON line printed (failures too), 1 bad arguments.
 // Node only, no dependencies.
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
 import { NO_TRACK, partOwner } from './agent-stage.mjs';
-import { pidAlive, readFrom } from './progress.mjs';
-import { BRANCH_MESSAGE, WORKTREE_FILE, ensureIgnored, exec, readWorktree, spacedMessage, takeLock } from './stage.mjs';
+import { appendEvent, pidAlive, readFrom } from './progress.mjs';
+import { AGENT_STALE_MS, BRANCH_MESSAGE, GRACE_MS, POLL_MS, RECORD_SETTLE_MS, RESULT_RENAME_WAITS_MS, WORKTREE_FILE, ensureIgnored, exec, folderWaitOpen, otherRuns, readDispatch, readWorktree, sameFolder, spacedMessage, staleStartLock, takeLock } from './stage.mjs';
 
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
@@ -82,8 +102,17 @@ const MERGED_BEFORE = ['merging', 'merged', 'nothing', 'synced'];
 export const WORKTREE_DIR = '.claude/worktrees';
 export { BRANCH_MESSAGE };
 const LOCK = '.worktree.lock';
+// 단계를 시작하는 쪽(agent-stage.mjs)과 함께 쓰는 시작 잠금.
+const START_LOCK = '.admission.lock';
 // git 명령 하나의 제한 시간: 호출한 쪽 Bash 의 10분 안에 끝나야 한다 (저장소의 git 훅이 오래 걸릴 수 있다).
 export const GIT_MS = 8 * 60000;
+// 명령 하나가 도는 시간의 한도: 셸의 10분 제한이 git 도중에 스크립트를 죽이기 전에 git 을 먼저 멈춘다. 그래도 git 호출마다 GIT_MIN_MS 는 준다.
+export const LIMIT_MS = 9 * 60000;
+const GIT_MIN_MS = 10000;
+// 명령이 시작된 때부터 원래 폴더의 차례를 기다리는 시간, 그중 다른 worktree.mjs 의 잠금을 이어서 기다리는 시간.
+export const TURN_WAIT_MS = 5 * 60000;
+export const LOCK_WAIT_MS = 60000;
+const LOCK_POLL_MS = 1000;
 // 바깥에서 물려받으면 git 이 다른 저장소나 색인을 보게 하는 변수들.
 const GIT_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX'];
 // am:commit 이 커밋에서 빼는 비밀 파일 이름. 예시 파일(.env.example 등)은 넣지 않는다.
@@ -138,6 +167,26 @@ class Stop extends Error {
   }
 }
 
+// 원래 폴더를 쓸 차례가 아니다: main 이 잠금을 놓고 기다렸다가 명령을 처음부터 다시 한다. stale: 기다려도 풀리지 않는 이유.
+class NotYet extends Error {
+  constructor(text, { stale = null, held = false } = {}) {
+    super(text);
+    Object.assign(this, { stale, held });
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Gives a lock back, trying again while Windows refuses to delete the file; false when it is still there. */
+async function letGo(lock) {
+  for (const ms of [0, ...RESULT_RENAME_WAITS_MS]) {
+    if (ms) await sleep(ms);
+    lock.release();
+    if (lock.owns() !== 'yes') return true;
+  }
+  return false;
+}
+
 /** The sha256 of a file's content, or - when it is no file. */
 function fileHash(file) {
   try {
@@ -162,28 +211,17 @@ function readText(file) {
   }
 }
 
-/** The same folder, whatever the spelling (real paths, case on Windows). */
-function sameFolder(a, b) {
-  const key = (p) => {
-    let real;
-    try {
-      real = realpathSync.native(p);
-    } catch {
-      real = path.resolve(p);
-    }
-    return process.platform === 'win32' ? real.toLowerCase() : real;
-  };
-  return key(a) === key(b);
-}
-
-/** The git calls of one run, and what they say about a folder. */
-function gitTools({ env, gitMs }) {
+/** The git calls of one run, and what they say about a folder. `until` (ms) is when the whole run should end: a call gets the time left, at most gitMs. */
+function gitTools({ env, gitMs, until = Infinity }) {
   const clean = { ...env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
   for (const k of GIT_VARS) delete clean[k];
   // NO_TRACK: git 이 남긴 백그라운드 정리(gc)를 exec 가 멈추지 않게 한다.
   // extra: 그 호출에만 덧붙이는 변수 (임시 merge 의 GIT_INDEX_FILE).
-  const git = (dir, args, extra) => exec('git', args, { cwd: dir, env: extra ? { ...clean, ...extra } : clean, timeoutMs: gitMs, track: NO_TRACK });
-  const said = (r) => (r.spawnError ? r.spawnError : r.timedOut ? `git did not end within ${Math.round(gitMs / 1000)} seconds` : `${r.stderr.trim()}\n${r.stdout.trim()}`.trim().slice(-1500) || `git ended with code ${r.code}`);
+  const git = async (dir, args, extra) => {
+    const timeoutMs = Math.min(gitMs, Math.max(GIT_MIN_MS, until - Date.now()));
+    return { ...(await exec('git', args, { cwd: dir, env: extra ? { ...clean, ...extra } : clean, timeoutMs, track: NO_TRACK })), timeoutMs };
+  };
+  const said = (r) => (r.spawnError ? r.spawnError : r.timedOut ? `git did not end within ${Math.round(r.timeoutMs / 1000)} seconds` : `${r.stderr.trim()}\n${r.stdout.trim()}`.trim().slice(-1500) || `git ended with code ${r.code}`);
   const must = async (dir, args, what, extra) => {
     const r = await git(dir, args, extra);
     if (r.code !== 0) throw new Stop(`${what}: ${said(r)}`);
@@ -229,8 +267,9 @@ function gitTools({ env, gitMs }) {
 
 /** One command's work on the owner's record. */
 class Run {
-  constructor({ cwd, env, now, gitMs, task, owner }) {
-    Object.assign(this, { cwd, now, task, owner, g: gitTools({ env, gitMs }) });
+  /** `clock`: what lasts over the tries of one command (see main). */
+  constructor({ cwd, env, now, alive, gitMs, rename, command, clock, graceMs, agentStaleMs, task, owner }) {
+    Object.assign(this, { cwd, now, alive, rename, command, clock, graceMs, agentStaleMs, task, owner, g: gitTools({ env, gitMs, until: clock.limit }) });
     this.dir = path.join(cwd, '.am', owner);
     this.rec = readWorktree(this.dir);
   }
@@ -240,7 +279,16 @@ class Run {
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       writeFileSync(tmp, `${JSON.stringify(this.rec, null, 2)}\n`);
-      renameSync(tmp, file);
+      // 다른 작업들이 이 파일을 자주 읽는다: 읽는 중이면 Windows 가 바꾸기를 거절하므로 조금 뒤 다시 한다.
+      for (let i = 0; ; i++) {
+        try {
+          this.rename(tmp, file);
+          break;
+        } catch (err) {
+          if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || i >= RESULT_RENAME_WAITS_MS.length) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RESULT_RENAME_WAITS_MS[i]);
+        }
+      }
     } catch (err) {
       rmSync(tmp, { force: true });
       throw new Stop(`could not write .am/${this.owner}/${WORKTREE_FILE}: ${err?.message || err}`);
@@ -321,6 +369,64 @@ class Run {
     return branch;
   }
 
+  /**
+   * Takes the original folder for this command, or throws NotYet. Under the start lock it looks whether another run uses the
+   * folder or comes first (otherRuns); when none does it writes the record's `folder` mark, which holds the others off once
+   * the lock is given back, until main removes it. The caller reads the original folder only after this.
+   */
+  async turn() {
+    const { cwd, rec, task, owner, clock, now, alive, graceMs, agentStaleMs } = this;
+    // 끊긴 지난 실행의 표시: .worktree.lock 을 쥔 동안 도는 다른 명령은 없다.
+    if (rec.folder) {
+      rec.folder = null;
+      this.save();
+    }
+    const trustStale = clock.look();
+    // 오래된 잠금도 빼앗지 않는다: 돌려받은 suspect 는 다시 넘기지 않고, 다 기다린 뒤의 멈춤 이유로만 쓴다.
+    const lock = takeLock(path.join(cwd, '.am', START_LOCK), { now, alive, staleMs: agentStaleMs });
+    if (!lock) throw new NotYet(`the start lock .am/${START_LOCK} cannot be made now`);
+    if (lock.busy !== undefined) throw new NotYet(`another stage of this repository is starting (pid ${lock.busy ?? '?'})`, { stale: trustStale ? null : staleStartLock(lock, now) });
+    let other;
+    let late = false;
+    let free;
+    try {
+      other = otherRuns(cwd, task, { now, alive, graceMs, agentStaleMs, trustStale, owner, place: 'folder' });
+      late = Date.now() >= clock.until;
+      if (!other.runs.length && !late) {
+        rec.folder = { command: this.command, task, pid: process.pid, t: now() };
+        this.save();
+        this.news(null);
+      }
+    } finally {
+      free = await letGo(lock);
+    }
+    if (other.runs.length) {
+      this.news(other);
+      throw new NotYet(`another run of this repository: ${other.text}`, { stale: other.stale, held: !free });
+    }
+    // 앞의 일(워크트리 커밋의 훅 등)이 오래 걸렸다: 지금 머지를 열면 부른 쪽의 제한 시간에 끊길 수 있다.
+    if (late) throw new NotYet('its turn came too late in this call to start, and nothing in the original folder was changed', { held: !free });
+  }
+
+  /**
+   * The task's wait line in its progress.jsonl (as agent-stage.mjs start writes it), once per kind; with null, that its turn
+   * came, while a wait line is open (also one an earlier call left). Only for a task Claude Code runs: its owner has that
+   * file, or the task is a claimed dispatch. Codex takes the file as the mark of a Claude Code task, so it is not made there.
+   */
+  news(other) {
+    const { cwd, dir, task, clock, now, graceMs } = this;
+    const own = path.join(cwd, '.am', task);
+    if (!existsSync(path.join(dir, 'progress.jsonl')) && readDispatch(own)?.state !== 'claimed') return;
+    if (!other) {
+      if (folderWaitOpen(readFrom(path.join(own, 'progress.jsonl'), 0).events, { now, graceMs })) appendEvent(cwd, task, { ev: 'note', text: 'its turn in the repository folder came', stage: 'turn', place: 'folder' }, { now });
+      return;
+    }
+    const stage = other.merge ? 'wait-merge' : 'wait';
+    if (clock.noted === stage) return;
+    clock.noted = stage;
+    appendEvent(cwd, task, { ev: 'note', text: `waiting for another run of this repository to end: ${other.text}`, stage, place: 'folder' }, { now });
+  }
+
   noStaged(changes) {
     const staged = changes.filter((c) => c.staged).map((c) => c.path);
     if (staged.length) throw new Stop('the original folder has staged changes, and git merges only with none: commit or unstage them, then run this again', staged);
@@ -362,6 +468,9 @@ class Run {
       this.save();
       return this.line('open', { commit: base });
     }
+    // 기다려도 풀리지 않는 것은 기다리기 전에 본다.
+    await this.originalReady({ merging: true });
+    await this.turn();
     const branch = await this.originalReady();
     const head = await g.commitOf(this.cwd, 'HEAD');
     if (!head) throw new Stop('the repository has no commit yet: make a first commit, then run this again');
@@ -504,7 +613,7 @@ class Run {
       this.save();
       return this.line('merged', { commit: open });
     }
-    await this.originalReady();
+    await this.originalReady({ merging: true });
     if (t.base && t.branchCommit && (await g.findMerge(this.cwd, t.base, t.branchCommit))) {
       t.state = 'merged';
       this.save();
@@ -514,6 +623,8 @@ class Run {
     // 끝 머지: 부분들은 이미 브랜치에 커밋됐다. 워크트리에서 푼 충돌만 여기서 커밋한다.
     if (!end || (await g.commitOf(this.wt, 'MERGE_HEAD'))) await this.commitBranch();
     else await this.worktreeClean();
+    await this.turn();
+    await this.originalReady();
     const head = await g.commitOf(this.cwd, 'HEAD');
     const tip = await g.commitOf(this.wt, 'HEAD');
     if (await g.ancestor(this.cwd, tip, head)) {
@@ -589,6 +700,7 @@ class Run {
       throw new Stop(`a temporary merge of ${task} is recorded, but it is not open in the original folder: run \`untrial ${task}\` first, then run this again`);
     }
     if (t.state !== 'open') throw new Stop(`${task} is ${t.state}, and only an open part is merged for a trial`);
+    await this.originalReady({ merging: true });
     await this.worktreeReady();
     const wtChanges = await g.changes(this.wt);
     const unmerged = wtChanges.filter((c) => c.unmerged).map((c) => c.path);
@@ -598,6 +710,7 @@ class Run {
     this.newFilesOk(wtChanges, 'merged into the original folder');
     const tip = await g.commitOf(this.wt, 'HEAD');
     const commit = wtChanges.length ? await this.trialCommit(tip) : tip;
+    await this.turn();
     const branch = await this.originalReady();
     const head = await g.commitOf(this.cwd, 'HEAD');
     if (await g.ancestor(this.cwd, commit, head)) return this.line('nothing', { commit, notice: 'the original folder already has all of this work' });
@@ -693,8 +806,10 @@ class Run {
     if (t.state === 'synced') return this.line('synced', { commit: rec.merges.find((m) => m.task === task)?.commit ?? null });
     // 새 흐름의 열린 부분은 머지하지 않고 브랜치에 커밋한다.
     if (t.state !== 'merged' && t.state !== 'nothing') throw new Stop(`${task} is not merged yet (${t.state}): run \`${this.isPart && t.state === 'open' ? 'commit' : 'merge'} ${task}\` first`);
-    if (await g.commitOf(this.cwd, 'MERGE_HEAD')) throw new Stop('the merge is still open in the original folder: the commit stage has not committed it');
-    await this.originalReady();
+    const open = await g.commitOf(this.cwd, 'MERGE_HEAD');
+    if (open && open === t.branchCommit) throw new Stop('the merge is still open in the original folder: the commit stage has not committed it');
+    // 다른 작업의 머지가 그 사이 열렸어도 이 작업의 머지 커밋은 이미 있다.
+    await this.originalReady({ merging: true });
     await this.worktreeReady();
     let commit = null;
     if (t.state === 'merged') {
@@ -917,7 +1032,8 @@ async function strayChanges(g, cwd, task, owner, record, { was, differ, gone }) 
  * After a Codex stage (agent-stage.mjs settle): whether the original folder is still as the record of agent-stage.mjs rules
  * (codex-stage.json) left it, {ok, reason, files, notice}. A stage in the worktree must not change files of this task outside
  * .am/ (strayChanges; other files are a `notice`); an open merge must still be open, or concluded by the commit stage
- * (HEAD's parents exactly two, the second the recorded MERGE_HEAD). When not ok, `files` names the paths outside .am/ whose
+ * (a merge commit with two parents, the second the recorded MERGE_HEAD: HEAD, or on its first-parent line since the recorded
+ * HEAD, whatever merge is open now). When not ok, `files` names the paths outside .am/ whose
  * status or content differs from the record, for a stage in the worktree also those committed since, and `notice` is null.
  * Reads only; a git failure throws.
  */
@@ -942,20 +1058,57 @@ export async function settleState(cwd, task, record, { env = process.env, gitMs 
   }
   if (record.mergeHead) {
     const open = await g.commitOf(cwd, 'MERGE_HEAD');
+    // 커밋 단계가 머지를 끝냈으면 HEAD 가 그 머지 커밋이거나, 그 뒤에 다른 작업이 커밋했으면 HEAD 의 첫 부모 줄에 있다.
+    const concluded = async () => {
+      const parents = (await g.must(cwd, ['rev-list', '--parents', '-n', '1', 'HEAD'], 'git rev-list failed')).split(' ').slice(1);
+      return (parents.length === 2 && parents[1] === record.mergeHead) || Boolean(record.head && (await g.findMerge(cwd, record.head, record.mergeHead)));
+    };
     let lost = null;
-    if (!open) {
-      // 커밋 단계가 머지를 끝냈으면 HEAD 가 그 머지 커밋이다.
-      const parents = record.stage === 'commit' ? (await g.must(cwd, ['rev-list', '--parents', '-n', '1', 'HEAD'], 'git rev-list failed')).split(' ').slice(1) : [];
-      if (!(parents.length === 2 && parents[1] === record.mergeHead)) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage is gone`;
-    } else if (open !== record.mergeHead) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage was replaced by ${short(open)}`;
+    // 끝난 뒤에 열린 머지는 기다리던 다른 작업의 것이다.
+    if (open !== record.mergeHead && !(record.stage === 'commit' && (await concluded()))) lost = `the merge of ${short(record.mergeHead)} that was open before the ${record.stage} stage ${open ? `was replaced by ${short(open)}` : 'is gone'}`;
     if (lost) reasons.push(record.saved ? `${lost}; the commit ${record.saved} holds the original folder from before the stage` : lost);
   }
   const text = (parts) => [...parts, undone].filter(Boolean).join('; ') || null;
   return reasons.length ? { ok: false, reason: text(reasons), files, notice: null } : { ok: true, reason: null, files: [], notice: text([notice]) };
 }
 
-/** Runs one command. Returns the exit code. */
-export async function main(argv, { cwd = process.cwd(), env = process.env, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, gitMs = GIT_MS } = {}) {
+/**
+ * Takes .worktree.lock, trying again until lockMs or the clock's end: {lock}, or {fields} of the line to print. A lock an
+ * old live pid holds is never taken away: nothing shows whether that process still works.
+ */
+async function takeWorktreeLock(cwd, { clock, now, alive, lockMs, pollMs, agentStaleMs }) {
+  const file = path.join(cwd, '.am', LOCK);
+  const end = Math.min(Date.now() + lockMs, clock.until);
+  const every = Math.min(pollMs, LOCK_POLL_MS);
+  for (;;) {
+    // 절전에서 깬 직후에는 잠금 주인도 함께 잤을 수 있어 오래됐다고 보지 않는다.
+    const settling = clock.look();
+    const lock = takeLock(file, { now, alive });
+    if (lock && lock.busy === undefined) return { lock };
+    if (Date.now() + every <= end) {
+      await sleep(every);
+      continue;
+    }
+    if (!lock) return { fields: { state: 'stopped', error: `the lock file .am/${LOCK} cannot be made: look at the folder .am/, then run this again` } };
+    const pid = lock.busy ?? '?';
+    let age = 0;
+    try {
+      age = now() - statSync(file).mtimeMs;
+    } catch {
+      // 막 놓였다: 다시 부르면 잡힌다.
+    }
+    if (age > agentStaleMs && !settling) return { fields: { state: 'stopped', error: `the lock .am/${LOCK} has been held by pid ${pid} for ${Math.floor(age / 60000)} minutes, longer than any command runs: when that process is not a worktree.mjs (its pid was used again), delete the file .am/${LOCK}, then run this again` } };
+    return { fields: { state: 'wait', notice: `another worktree.mjs runs in this repository (pid ${pid}); run the same command again` } };
+  }
+}
+
+/**
+ * Runs one command. Returns the exit code. Under .worktree.lock the command runs from the start; when it is not its turn
+ * for the original folder (NotYet of Run.turn) both locks are given back, and it is tried again after a pause, until
+ * waitMs from the start of this call. The times are parameters for the tests.
+ */
+export async function main(argv, { cwd = process.cwd(), env = process.env, out = process.stdout, err = process.stderr, now = Date.now, alive = pidAlive, gitMs = GIT_MS, waitMs = TURN_WAIT_MS, lockMs = LOCK_WAIT_MS, limitMs = LIMIT_MS, pollMs = POLL_MS, settleMs = RECORD_SETTLE_MS, graceMs = GRACE_MS, agentStaleMs = AGENT_STALE_MS, rename = renameSync } = {}) {
+  const began = Date.now();
   const [command, task, ...rest] = argv;
   if (!COMMANDS.includes(command) || !SLUG.test(task || '') || rest.length) {
     err.write(USAGE);
@@ -977,40 +1130,77 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, out =
   } catch {
     // .gitignore 를 못 만들어도 멈추지 않는다 (agent-stage.mjs 와 같다).
   }
-  const lock = takeLock(path.join(cwd, '.am', LOCK), { now, alive });
-  if (!lock || lock.busy !== undefined) return stopped(`another worktree.mjs runs in this repository (pid ${lock?.busy ?? '?'}): run this again when it has ended`);
-  const run = new Run({ cwd, env, now, gitMs, ...who });
-  try {
-    const top = await run.g.git(cwd, ['rev-parse', '--show-toplevel']);
-    if (top.code !== 0) throw new Stop(`this folder is not a git repository: ${run.g.said(top)}`);
-    if (!sameFolder(top.stdout.trim(), cwd)) throw new Stop(`run this from the repository root ${top.stdout.trim()}`);
-    run.checkFolder();
-    // 임시 merge 가 원래 폴더에 열린 동안에는 git 을 움직이는 다른 명령을 하지 않는다.
-    if (command !== 'decide' && !TRIAL.includes(command) && run.rec?.trial) throw new Stop(`the temporary merge of ${run.rec.trial.task} is open in the original folder: run \`untrial ${run.rec.trial.task}\` first, then run this again`);
-    let fields;
-    if (command === 'decide') {
-      await run.decide();
-      fields = run.line('decided', { notice: run.rec.reason });
-    } else fields = await run[command]();
-    if (run.rec?.error) {
-      run.rec.error = null;
-      run.save();
-    }
-    return print(fields);
-  } catch (e) {
-    const text = String(e?.message || e);
-    // 띄운 세션에서 멈춰도 부른 쪽이 이유를 읽을 수 있게 기록에 남긴다.
-    if (run.rec) {
-      run.rec.error = { command, task, text, t: now() };
-      try {
+  // 되풀이하는 동안 이어지는 값. look(): 옛 기록을 아직 믿을 때인가 (시작한 뒤와 PC 가 절전에서 깬 뒤 settleMs 동안).
+  const clock = {
+    until: began + waitMs,
+    limit: began + limitMs,
+    noted: null,
+    looked: began,
+    settleUntil: began + settleMs,
+    look() {
+      if (Date.now() - this.looked > pollMs * 2 + settleMs) this.settleUntil = Date.now() + settleMs;
+      this.looked = Date.now();
+      return this.looked < this.settleUntil;
+    },
+  };
+  /** One try under the lock: {fields} of the line to print, or {fields, delay} when it may be tried again after delay ms. */
+  const attempt = async () => {
+    const run = new Run({ cwd, env, now, alive, gitMs, rename, command, clock, graceMs, agentStaleMs, ...who });
+    try {
+      const top = await run.g.git(cwd, ['rev-parse', '--show-toplevel']);
+      if (top.code !== 0) throw new Stop(`this folder is not a git repository: ${run.g.said(top)}`);
+      if (!sameFolder(top.stdout.trim(), cwd)) throw new Stop(`run this from the repository root ${top.stdout.trim()}`);
+      run.checkFolder();
+      // 임시 merge 가 원래 폴더에 열린 동안에는 git 을 움직이는 다른 명령을 하지 않는다.
+      if (command !== 'decide' && !TRIAL.includes(command) && run.rec?.trial) throw new Stop(`the temporary merge of ${run.rec.trial.task} is open in the original folder: run \`untrial ${run.rec.trial.task}\` first, then run this again`);
+      let fields;
+      if (command === 'decide') {
+        await run.decide();
+        fields = run.line('decided', { notice: run.rec.reason });
+      } else fields = await run[command]();
+      // 머지가 열렸으면 이제 MERGE_HEAD 와 기록이 자리를 지키므로 표시를 지운다.
+      if (run.rec?.error || run.rec?.folder) {
+        run.rec.error = null;
+        run.rec.folder = null;
         run.save();
-      } catch {
-        // 결과 줄에는 이유가 나간다.
       }
+      return { fields };
+    } catch (e) {
+      const text = String(e?.message || e);
+      if (e instanceof NotYet) {
+        const delay = pollMs * (1 + Math.random() * 0.5);
+        const again = !e.held && Date.now() + delay <= clock.until;
+        if (again || !e.stale) return { fields: { state: 'wait', notice: `waiting for the original folder: ${text}; run the same command again` }, ...(again ? { delay } : {}) };
+      }
+      const error = e?.stale ?? text;
+      // 띄운 세션에서 멈춰도 부른 쪽이 이유를 읽을 수 있게 기록에 남긴다.
+      if (run.rec) {
+        run.rec.error = { command, task, text: error, t: now() };
+        run.rec.folder = null;
+        try {
+          run.save();
+        } catch {
+          // 결과 줄에는 이유가 나간다.
+        }
+      }
+      return { fields: { state: 'stopped', files: e?.files, error } };
     }
-    return stopped(text, e?.files);
-  } finally {
-    lock.release();
+  };
+  for (;;) {
+    const got = await takeWorktreeLock(cwd, { clock, now, alive, lockMs, pollMs, agentStaleMs });
+    if (got.fields) return print(got.fields);
+    let r;
+    let free;
+    try {
+      r = await attempt();
+    } finally {
+      free = await letGo(got.lock);
+    }
+    // 잠금을 놓지 못한 채 자면 다른 작업을 막는다: 끝내면 pid 가 죽어 풀린다.
+    if (r.delay === undefined || !free) return print(r.fields);
+    await sleep(r.delay);
+    // 쉬는 동안 PC 가 절전했다: 남은 시간 없이 다시 하면 git 이 짧은 제한에 걸려 멈춤이 된다.
+    if (Date.now() >= clock.limit) return print(r.fields);
   }
 }
 

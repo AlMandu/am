@@ -401,7 +401,7 @@ test('relay check and do --fix with inWorktree: the worktree rules of the do sta
 test('relay plan stage of a part (inWorktree): it reads the branch from the root and writes only in its .am folder', () => {
   const s = relaySetup('plan', { inWorktree: true });
   for (const f of ['.am/task/plan.md', '.am/task/opinion-1.md']) assert.equal(s.write(f), 'allow', f);
-  for (const c of ['git log feat/task --', 'git diff HEAD feat/task --', 'git log task --', 'git status']) assert.equal(s.bash(c), 'allow', c);
+  for (const c of ['git log feat/task --', 'git diff HEAD...feat/task --', 'git diff HEAD feat/task --', 'git log task --', 'git status']) assert.equal(s.bash(c), 'allow', c);
   for (const name of OUTSIDE) assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', name);
   for (const f of [path.join(s.wt, 'src/a.js'), 'src/a.js', '.am/other/plan.md', '.am/task/worktree.json']) assert.equal(s.write(f), 'deny', f);
   for (const c of [`cd "${s.worktree}" && git log`, `git -C ${s.worktree} log`, `git -C "${s.worktree}" log`]) assert.equal(s.bash(c), 'deny', c);
@@ -477,6 +477,47 @@ test('a hook input from inside the relay worktree finds the record of the folder
   const commit = relaySetup('commit');
   assert.equal(commit.bash('git status', { cwd: commit.wt }), 'deny');
   commit.done();
+});
+
+test('two relay tasks in the same stage at once: each session keeps to its own record, worktree and .am folder', () => {
+  const s = relaySetup('do');
+  const wt = path.join(s.root, '.claude', 'worktrees', 'other');
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(path.join(wt, '.git'), 'gitdir: y\n');
+  const otherRun = 'def456-3d4e5f';
+  const record = writeRecord(s.root, 'other', { stage: 'do', worktree: slashed(wt), merge: false, pid: PID + 1, runId: otherRun });
+  writeFileSync(path.join(s.root, '.am', 'other', 'worktree.json'), JSON.stringify({ worktree: slashed(wt) }));
+  const sides = [
+    { slug: 'task', pid: PID, agent: 'agent-1', wt: s.wt, record: s.record, runId: RUN },
+    { slug: 'other', pid: PID + 1, agent: 'agent-2', wt, record, runId: otherRun },
+  ];
+  // pid 를 주면 자기 기록, 없으면 고를 수 없어 거절한다.
+  for (const side of sides) assert.equal(findRecord(s.root, 'do', false, { now, alive, pid: side.pid }).slug, side.slug);
+  assert.match(findRecord(s.root, 'do', false, { now, alive }).error, /2 open do stage records/);
+  const old = (NOW - 60000) / 1000;
+  const claimOf = (slug) => path.join(s.root, '.am', slug, CLAIM_FILE);
+  const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
+  for (const [mine, theirs] of [sides, [...sides].reverse()]) {
+    for (const side of sides) utimesSync(side.record, old, old);
+    const before = read(claimOf(theirs.slug));
+    const run = (fields) => s.run({ agent_id: mine.agent, ...fields }, { env: { CLAUDE_PID: String(mine.pid) } });
+    const bash = (command) => verdict(run({ tool_name: 'Bash', tool_input: { command } }));
+    const write = (file) => verdict(run({ tool_name: 'Write', tool_input: { file_path: file } }));
+    assert.equal(bash(`cd "${slashed(mine.wt)}" && npm test`), 'allow', mine.slug);
+    assert.equal(bash(`cd "${slashed(theirs.wt)}" && npm test`), 'deny', `${mine.slug}: a command in the other worktree`);
+    for (const f of [path.join(mine.wt, 'src/a.js'), path.join(s.root, '.am', mine.slug, 'do-result.md')]) assert.equal(write(f), 'allow', `${mine.slug}: ${f}`);
+    for (const f of [path.join(theirs.wt, 'src/a.js'), path.join(s.root, '.am', theirs.slug, 'do-result.md'), path.join(s.root, 'src/a.js')]) assert.equal(write(f), 'deny', `${mine.slug}: ${f}`);
+    // 도구를 쓴 쪽의 기록만 살아 있다고 표시되고 그 에이전트에 묶인다.
+    assert.equal(statSync(mine.record).mtimeMs, NOW, `${mine.slug}: its record is touched`);
+    assert.equal(statSync(theirs.record).mtimeMs, NOW - 60000, `${mine.slug}: the other record is not`);
+    const claim = JSON.parse(read(claimOf(mine.slug)));
+    assert.deepEqual([claim.runId, claim.agentId], [mine.runId, mine.agent]);
+    assert.equal(read(claimOf(theirs.slug)), before, `${mine.slug}: the other claim stays`);
+    const stop = (runId) => run({ hook_event_name: 'SubagentStop', stop_hook_active: false, last_assistant_message: `AM_STAGE: DONE ${runId}` }).stdout;
+    assert.equal(JSON.parse(stop(theirs.runId)).decision, 'block', `${mine.slug}: the other runId`);
+    assert.equal(stop(mine.runId), '', mine.slug);
+  }
+  s.done();
 });
 
 test('an unknown am-auto:stage- agent is refused', () => {
