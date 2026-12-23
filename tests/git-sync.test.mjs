@@ -369,28 +369,19 @@ test('git-sync import: two first adds at once both land and the old list comes i
   }
 });
 
-test('git-sync import notice: only art.json patterns found neither in the list nor in the import record are named', () => {
+test('git-sync import: art.json patterns added after the import are neither listed nor matched, and nothing is said about them', () => {
   const c = config();
   try {
     const repo = repoFixture(c);
     writeArt(c, { [repo]: ['Packages/', '**/*.meta'] });
     assert.equal(auto(c, 'add', repo, '.omc/').code, 0);
-    assert.equal(auto(c, 'list', repo).err, '');
-    // An old am-art adds a pattern after the import: list and match name it alone.
-    writeArt(c, { [repo]: ['Packages/', '**/*.meta', 'Library/', '../bad'] });
-    const list = auto(c, 'list', repo);
-    assert.equal(list.code, 0);
-    assert.equal(list.out, 'Packages/\n**/*.meta\n.omc/\n');
-    assert.match(list.err, /^notice: .*art\.json lists patterns for this repository that git-sync\.json does not: Library\/; add them again with auto add if still needed\n$/);
-    assert.match(matchRun(c, repo, 'Library/a\n').err, /does not: Library\//);
-    // A removed imported pattern is not named.
+    writeArt(c, { [repo]: ['Packages/', '**/*.meta', 'Library/'] });
+    assert.deepEqual(auto(c, 'list', repo), { code: 0, out: 'Packages/\n**/*.meta\n.omc/\n', err: '' });
+    assert.deepEqual(matchRun(c, repo, 'Library/a\n'), { code: 0, out: '', err: '' });
+    // A removed imported pattern does not come back.
     assert.equal(auto(c, 'remove', repo, 'Packages/').code, 0);
-    assert.doesNotMatch(auto(c, 'list', repo).err, /Packages/);
-    // A named pattern added and then removed is not named again.
-    assert.equal(auto(c, 'add', repo, 'Library/').code, 0);
-    assert.equal(auto(c, 'list', repo).err, '');
-    assert.equal(auto(c, 'remove', repo, 'Library/').code, 0);
     assert.deepEqual(auto(c, 'list', repo), { code: 0, out: '**/*.meta\n.omc/\n', err: '' });
+    assert.deepEqual(matchRun(c, repo, 'Packages/a\n'), { code: 0, out: '', err: '' });
   } finally {
     c.done();
   }

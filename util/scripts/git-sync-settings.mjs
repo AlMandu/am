@@ -13,8 +13,8 @@
 // merged without duplicates and bad patterns are dropped. A missing file, key or entry imports nothing; any other read or
 // parse problem (autoChanged not an object, the entry not a list) makes add and remove fail without writing, and list and
 // match warn on standard error and use git-sync.json alone. remove also records the removed pattern in importedFromArt, and
-// the last removal leaves an empty list, so old patterns never come back. Once imported, list and match name on standard
-// error the art.json patterns found neither in the list nor in importedFromArt. art.json is never written.
+// the last removal leaves an empty list, so old patterns never come back. Once imported, art.json is not looked at again for
+// that repository; importedFromArt is only a record of what was imported and removed. art.json is never written.
 // CLI: auto list <repo>, auto add <repo> <pattern>, auto remove <repo> <pattern> (exit 3 when not listed),
 //   auto match <repo> (paths on standard input, one per line; prints `<path>\t<pattern>` for each path a pattern matches).
 // Exit codes: 0 done, 1 error, 2 usage, 3 not listed. Node only, no dependencies.
@@ -360,20 +360,14 @@ export function autoRemove(file, repo, pattern, options = {}) {
 }
 
 /**
- * The list of `repo` for list and match: { list, warning?, notice? }. Without a git-sync.json entry it is the art.json list
- * (nothing is written); with one, `notice` names the art.json patterns found neither in the list nor in importedFromArt.
+ * The list of `repo` for list and match: { list, warning? }. With a git-sync.json entry it is that list and art.json is not
+ * read; without one it is the art.json list (nothing is written), and `warning` says why that could not be read.
  */
 export function autoList(data, repo, artFile, options = {}) {
   const key = keyIn(data.autoChanged, repo);
+  if (key !== undefined) return { list: data.autoChanged[key] };
   const imp = importFromArt(artFile, repo, options);
-  if (key === undefined) return imp.error ? { list: [], warning: `warning: ${imp.error}` } : { list: imp.list };
-  const list = data.autoChanged[key];
-  if (imp.error) return { list };
-  const recordKey = keyIn(data.importedFromArt, repo);
-  const record = recordKey === undefined ? [] : data.importedFromArt[recordKey];
-  const extra = imp.list.filter((p) => !list.includes(p) && !record.includes(p));
-  if (!extra.length) return { list };
-  return { list, notice: `notice: ${artFile} lists patterns for this repository that git-sync.json does not: ${extra.join(', ')}; add them again with auto add if still needed` };
+  return imp.error ? { list: [], warning: `warning: ${imp.error}` } : { list: imp.list };
 }
 
 /** Reads standard input whole; an empty Windows pipe reports EOF. */
@@ -413,9 +407,8 @@ export function main(args, { env = process.env, out = (s) => process.stdout.writ
   if (bad) return err(`${file}: the repository ${bad}\n`), 1;
   const read = readGitSyncSettings(file, options);
   if (read.error) return err(`${read.error}\n`), 1;
-  const { list, warning, notice } = autoList(read.data, repo, artFileNear(file), options);
+  const { list, warning } = autoList(read.data, repo, artFileNear(file), options);
   if (warning) err(`${warning}\n`);
-  if (notice) err(`${notice}\n`);
   if (sub === 'list') {
     if (list.length) out(`${list.join('\n')}\n`);
     return 0;

@@ -307,7 +307,9 @@ test('am-util:git-sync is Claude Code only and keeps its pattern list in am-util
   assert.match(frontmatter(text).description, /Claude Code 전용/);
   assert.ok(text.includes('node "${CLAUDE_PLUGIN_ROOT}/scripts/git-sync-settings.mjs"'));
   assert.ok(!text.includes('art-settings'));
-  for (const s of ['(추천)', 'file:///']) assert.ok(text.includes(s), s);
+  for (const s of ['(추천)', 'file:///', '`warning:`']) assert.ok(text.includes(s), s);
+  // The script no longer reports what an old am-art adds after the import.
+  assert.ok(!text.includes('notice:'));
   assert.ok(existsSync(path.join(REPO_ROOT, 'util', 'scripts', 'git-sync-settings.mjs')));
 });
 
@@ -462,6 +464,9 @@ test('am-util:update-branch forces the base like reset --hard without checkout, 
   assert.ok(!skill.includes('confirm the Unity editor is closed'));
   // Going back runs the Back to the backup section, not the old promise that left the branch moved.
   assert.ok(!skill.includes('moving to the backup and then undoing'));
+  // A backup whose top is another temporary commit is kept whole and reported, whatever version made it.
+  for (const s of ['remove nothing and report its hash', 'must not be pushed or merged before the user undoes it']) assert.ok(skill.includes(s), s);
+  assert.ok(!skill.includes('older version'));
   // The WIP commit is plumbing (a commit command would run the gate), and the restore checks the commit's message first.
   assert.ok(skill.includes('if `git log -1 --format=%s HEAD` equals `<wip-msg>`, run `git reset --mixed HEAD~1`'));
   assert.doesNotMatch(skill, /git commit(?!-tree)/);
@@ -875,14 +880,11 @@ const OLD_NAME = /am:(?:auto\b|sessions\b|land\b|stage-|solo\b|lean\b)|am-art:gi
 const OLD_PATH = /plugin\/(?:scripts\/(?:stage|agent-stage|progress|sessions|memory-guard|proc-tree)\.mjs|hooks\/(?:handover|stage-guard|stage-hook)\.mjs|agents\/stage-|skills\/(?:multi|one|agent|sessions|land|auto|solo|lean)\b)|skills\/auto-(?:multi|one|agent)\b/;
 const OLD_SCOPE = ['plugin/', 'auto/', 'util/', 'art/', 'shared/', 'scripts/', 'orchestrator/skills/', 'orchestrator/scripts/', 'README.md', 'README-ART.md', 'orchestrator/README.md', 'CLAUDE.md', 'CLAUDE.full.md'];
 const OLD_SKIP = ['plugin/hooks/hooks.json'];
-// The only places an old name stays: the stored .gate phase (written and read), the README's notice of the rename and the
-// git-sync line below.
+// The only places an old name stays: the stored .gate phase (written and read) and the README's notice of the rename.
 const OLD_KEPT = {
   'auto/scripts/stage.mjs': ['phase: `am:auto ${stage}`'],
   'auto/scripts/sessions.mjs': ['/^am:auto (\\S+)$/'],
   'README.md': ['옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다'],
-  // The util skill tells users of am-art 0.1.3 or earlier to update.
-  'util/skills/git-sync/SKILL.md': ['When the skill list also shows am-art:git-sync (am-art 0.1.3 or earlier)'],
 };
 
 test('no old skill name or moved plugin/ path is left outside the history and the test inputs', () => {
