@@ -771,16 +771,22 @@ test('no skill hands over: agent and relay read no hand-over rule', () => {
   }
 });
 
-test('am-auto:sessions runs the read-only report script once and the model may invoke it', () => {
+test('am-auto:sessions runs the read-only report script once and the model may invoke it', async () => {
   const skill = read('sessions');
   assert.ok(skill.includes('`node "${CLAUDE_PLUGIN_ROOT}/scripts/sessions.mjs"`'));
   assert.ok(existsSync(path.join(AUTO, 'scripts', 'sessions.mjs')), 'auto/scripts/sessions.mjs');
   // No Codex manifest: the model may pick this skill on its own in both tools.
   assert.ok(!existsSync(path.join(skillDir('sessions'), 'agents', 'openai.yaml')));
   assert.match(skill, /Change, remove or stop nothing/);
-  // A task line of an earlier am-auto version resumes with am-auto:agent; the removed skills are not named.
-  assert.ok(skill.includes('`am-auto:agent <slug>`'));
-  for (const s of ['am-auto:multi', 'am-auto:one']) assert.ok(!skill.includes(s), s);
+  // A relay line resumes with the parent slug, any other task line with am-auto:agent; the removed skills and old versions are not named.
+  assert.ok(skill.includes("for a `(relay 가 띄운 세션)` line, the am-auto:relay skill with the parent slug, which is the slug of that line without its final `-p<k>` (`am-auto:relay <parent slug>`)"));
+  assert.ok(skill.includes('for any other task line, the am-auto:agent skill with its slug (`am-auto:agent <slug>`)'));
+  for (const s of ['am-auto:multi', 'am-auto:one', 'earlier am-auto version']) assert.ok(!skill.includes(s), s);
+  // The two lines that can be the whole reply are the script's own, and the 15-minute rule names the relay line's words.
+  const { LIST_FAILED, NONE_RUNNING, render } = await import('../auto/scripts/sessions.mjs');
+  for (const s of [LIST_FAILED, NONE_RUNNING]) assert.ok(skill.includes(`\`${s}\``), s);
+  const line = render({ trees: [{ path: 'x', tasks: [{ slug: 'a-p1', relay: 'between', lastAt: 0 }] }] }, { now: () => 0 });
+  for (const s of ['(relay 가 띄운 세션)', '마지막 기록']) assert.ok(line.includes(s) && skill.includes(s), s);
 });
 
 test('the progress script prints the ended state line, and stage news keeps the second opinion prefix', async () => {

@@ -1,6 +1,6 @@
 ---
 name: sessions
-description: "이 PC 에서 am-orchestrator 가 띄운 백그라운드 세션이 작업 폴더별로 지금 무엇을 하는지 한 번 보여 줍니다. 사용자가 돌고 있는 세션의 상태를 묻거나 am-auto:sessions 를 실행할 때 씁니다. 읽기만 하고 아무것도 바꾸거나 멈추지 않습니다."
+description: "이 PC 에서 am-orchestrator 와 am-auto:relay 가 띄운 백그라운드 세션이 작업 폴더별로 지금 무엇을 하는지 한 번 보여 줍니다. 사용자가 돌고 있는 세션의 상태를 묻거나 am-auto:sessions 를 실행할 때 씁니다. 읽기만 하고 아무것도 바꾸거나 멈추지 않습니다."
 argument-hint: ""
 model: sonnet
 effort: low
@@ -38,7 +38,8 @@ effort: low
 1. From the repository root run, once and with no argument:
    `node "${CLAUDE_PLUGIN_ROOT}/scripts/sessions.mjs"`
    If the placeholder was not replaced, the plugin root is the folder two levels above this SKILL.md. If it fails (a non-zero exit code, or `node` is missing), report the tail of its output and stop; do not read the record files yourself.
-2. Reply. When the script printed only `지금 돌고 있는 am 세션이 없습니다.`, that line is the whole reply. Otherwise:
-   - First line, a one-line conclusion: how many sessions are running (orchestrator task, split, gate and workspace lines, and any task line an earlier am-auto version started) and which lines need a look. A line whose last news is more than 15 minutes old (`(M분 전)` above 15), or a line with no news whose `N분째` is above 15, is "no recent news"; never say it has stopped or hung. 15 minutes is longer than the 10-minute gate limit and the 8-minute wait of the progress news, so a normal run is rarely flagged.
-   - Then the report exactly as printed, not wrapped in a code block and not reworded.
-3. Change, remove or stop nothing: do not edit any file, do not stop any process and do not run another am skill. If the user wants to stop or resume a session, say that this skill only reports, and point to the skill that resumes it: for an orchestrator line, the am-orchestrator run skill with an empty request; for a task line of an earlier am-auto version, the am-auto:agent skill (`am-auto:agent <slug>`).
+2. Reply. When the script printed only `지금 돌고 있는 am 세션이 없습니다.`, that line is the whole reply; when it printed that line and then `다른 저장소에서 도는 relay 세션은 확인하지 못했습니다(claude agents 목록을 읽지 못함).`, those two lines are the whole reply. Otherwise:
+   - First line, a one-line conclusion: how many sessions are running (count the task lines, `… 작업 <slug> …`, and the task, `작업 나누기 세션`, `게이트 확인 중` and `작업 공간 준비 중` lines under an orchestrator run; a run with no line under it, `다음 작업 준비 중`, counts as one; not the folder lines, nor a run or `└ 인계` line that has lines under it) and which lines need a look. A line whose last news is more than 15 minutes old (`(M분 전)` above 15), a line whose `마지막 기록 N분 전` is above 15, or a line with neither whose `N분째` is above 15, is "no recent news"; never say it has stopped or hung. 15 minutes is longer than the 10-minute gate limit and the 8-minute wait of the progress news, so a normal run is rarely flagged.
+   - Then the report exactly as printed, also its last line when that is the one about other repositories, not wrapped in a code block and not reworded.
+   - Not in the report: `am-auto:agent` runs, relay tasks of one implementation run, the stages relay runs inside the calling conversation (the whole plan, the final check and commit), and work run in Codex. So "없습니다" does not mean that none of these runs; say this only when the user asks about it.
+3. Change, remove or stop nothing: do not edit any file, do not stop any process and do not run another am skill. If the user wants to stop or resume a session, say that this skill only reports, and point to the skill that resumes it: for an orchestrator line, the am-orchestrator run skill with an empty request; for a `(relay 가 띄운 세션)` line, the am-auto:relay skill with the parent slug, which is the slug of that line without its final `-p<k>` (`am-auto:relay <parent slug>`); for any other task line, the am-auto:agent skill with its slug (`am-auto:agent <slug>`).

@@ -1,10 +1,10 @@
 // Run: node --test tests/sessions.test.mjs
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { NEWS_MAX, collect, gitWorktrees, main, render, shortNews } from '../auto/scripts/sessions.mjs';
+import { LIST_AGENTS_MS, LIST_FAILED, NEWS_MAX, NONE_RUNNING, collect, gitWorktrees, main, render, shortNews } from '../auto/scripts/sessions.mjs';
 import { hhmm } from '../auto/scripts/stage.mjs';
 
 const T0 = Date.parse('2026-10-08T00:00:00.000Z');
@@ -65,6 +65,21 @@ function record(sessions, name, data, ageMin = 0) {
 }
 
 const report = (opts) => render(collect(opts), opts);
+
+// A part handed to a session relay launched: dispatch.json, stage.json, progress.jsonl (each touched `ages` minutes before T0) and plan.md.
+function relayPart(repo, slug, { dispatch = {}, stage = null, events = [], plan = null, ages = {} } = {}) {
+  const dir = task(repo, slug, { events, plan });
+  if (dispatch) writeFileSync(path.join(dir, 'dispatch.json'), JSON.stringify({ id: 'd1', part: slug, state: 'claimed', claimedBy: LIVE, claimedAt: T0 - 14 * 60000, t: T0 - 15 * 60000, ...dispatch }));
+  if (stage) writeFileSync(path.join(dir, 'stage.json'), JSON.stringify({ stage: 'do', t: T0 - 9 * 60000, ...stage }));
+  for (const [name, min] of Object.entries({ 'dispatch.json': 14, 'stage.json': 1, 'progress.jsonl': 1, ...ages })) {
+    const at = new Date(T0 - min * 60000);
+    if (existsSync(path.join(dir, name))) utimesSync(path.join(dir, name), at, at);
+  }
+  return dir;
+}
+// A stand-in for listAgents: the list names a session in each folder.
+const agents = (cwds) => async () => ({ code: 0, stdout: JSON.stringify(cwds.map((cwd, i) => ({ id: `a${i}`, cwd }))), stderr: '', timedOut: false, spawnError: null });
+const PLAN_2_OF_5 = '# p\n## Steps\n1. one (done)\n2. two (done)\n3. three\n4. four\n5. five\n';
 
 // The am-orchestrator files of a working tree: lock.json (touched minutes before T0), worker.json and the run's files.
 function orch(repo, { lock, worker = null, run = 'R1', tasks = null, state = null, events = [], lockAgeMin = 0 }) {
@@ -329,7 +344,7 @@ function listing(root) {
   return out.sort();
 }
 
-test('(h) read-only: collect, render and main change no file', () => {
+test('(h) read-only: collect, render and main change no file', async () => {
   const { base, repo, sessions, opts } = makePc();
   const dir = task(repo, 'r1', {
     worker: { pid: LIVE, t: T0 - 4 * 60000, stage: 'do' },
@@ -342,11 +357,15 @@ test('(h) read-only: collect, render and main change no file', () => {
   orch(repo, { lock: LEASE, worker: { pid: LIVE, owner: LIVE }, tasks: TASKS, state: { tasks: { T01: { running: 'implement' } } }, events: RUN_EVENTS });
   orchRecord(sessions, repo, 2, 'implement', '.orchestrator/runs/R1/T01', 4);
   orchRecord(sessions, repo, 3, 'gate', repo, 1, true);
+  relayPart(repo, 'r2-p1', { stage: {}, events: [{ t: iso(9), ev: 'start', text: 'stage do started', pid: LIVE, stage: 'do' }], plan: PLAN_2_OF_5 });
+  relayPart(repo, 'r2-p2', { dispatch: { state: 'open', target: { pid: LIVE }, t: T0 - 60000 } });
   const before = listing(base);
   render(collect(opts), opts);
   let text = '';
-  assert.equal(main([], { ...opts, out: { write: (s) => (text += s) } }), 0);
+  assert.equal(await main([], { ...opts, listAgents: agents([repo]), out: { write: (s) => (text += s) } }), 0);
   assert.match(text, /r1 — 압축 단계 세션/);
+  assert.match(text, /r2-p1 \(relay 가 띄운 세션\) — 구현 단계/);
+  assert.match(text, /r2-p2 \(relay 가 띄운 세션\) — 시작 대기 중/);
   assert.match(text, /└ 인계: am-orchestrator 실행 R1\n {6}T01 first task — 게이트 확인 중/);
   assert.deepEqual(listing(base), before);
 });
@@ -380,6 +399,127 @@ test('a failing worktree lookup still reports the current folder', () => {
   assert.ok(Array.isArray(list));
 });
 
+test('a part relay handed to a launched session: its stage, minutes, done steps and last record', () => {
+  const { repo, opts } = makePc();
+  relayPart(repo, 'demo-p2', { stage: {}, plan: PLAN_2_OF_5 });
+  assert.equal(
+    report(opts),
+    `세션 보고 (${hhmm(T0)})\n${repo} (현재 작업 트리)\n  am-auto 작업 demo-p2 (relay 가 띄운 세션) — 구현 단계, 9분째 · 2단계 완료 · 마지막 기록 1분 전\n`,
+  );
+});
+
+const relayLine = (slug, what) => `  am-auto 작업 ${slug} (relay 가 띄운 세션) — ${what}`;
+
+test('the kinds of a relay part line: a stage, a fix, between stages, waiting for another run, waiting to start', () => {
+  const { repo, opts } = makePc();
+  relayPart(repo, 'k1', { stage: { stage: 'check', t: T0 - 3 * 60000 }, plan: PLAN_2_OF_5 });
+  relayPart(repo, 'k2', { stage: { fix: true, t: T0 - 2 * 60000 }, plan: PLAN_2_OF_5 });
+  relayPart(repo, 'k3', { stage: { ended: T0 - 60000, status: 'DONE' } });
+  relayPart(repo, 'k4', { stage: { ended: T0 - 60000 }, events: [{ t: iso(4), ev: 'note', text: 'waiting for other', stage: 'wait' }], ages: { 'stage.json': 6, 'progress.jsonl': 4 } });
+  relayPart(repo, 'k5', { dispatch: { state: 'open', claimedBy: null, claimedAt: null, target: { pid: LIVE }, t: T0 - 60000 } });
+  relayPart(repo, 'k6', { dispatch: { state: 'open', claimedBy: null, claimedAt: null, target: { bgId: 'x', pid: null }, t: T0 - 15 * 60000 } });
+  // A stage record from before the claim is an earlier try's.
+  relayPart(repo, 'k7', { stage: { t: T0 - 20 * 60000 } });
+  assert.deepEqual(report(opts).split('\n').slice(2, -1), [
+    relayLine('k1', '점검 단계, 3분째 · 마지막 기록 1분 전'),
+    relayLine('k2', '수정 단계, 2분째 · 마지막 기록 1분 전'),
+    relayLine('k3', '다음 단계 준비 중 · 마지막 기록 1분 전'),
+    relayLine('k4', '다른 실행이 끝나기를 기다리는 중 · 마지막 기록 4분 전'),
+    relayLine('k5', '시작 대기 중, 1분째'),
+    relayLine('k6', '시작 대기 중, 15분째'),
+    relayLine('k7', '다음 단계 준비 중 · 마지막 기록 1분 전'),
+  ]);
+});
+
+test('relay parts that do not run are left out, and so is a task with only a stage.json', () => {
+  const { repo, opts } = makePc();
+  const open = { state: 'open', claimedBy: null, claimedAt: null, target: { pid: LIVE }, t: T0 - 60000 };
+  relayPart(repo, 'n1', { dispatch: { state: 'ended' }, stage: {} });
+  relayPart(repo, 'n2', { dispatch: { state: 'closed' }, stage: {} });
+  relayPart(repo, 'n3', { dispatch: { claimedBy: DEAD }, stage: {} });
+  relayPart(repo, 'n4', { stage: {}, ages: { 'dispatch.json': 30, 'stage.json': 21 } });
+  relayPart(repo, 'n5', { dispatch: { ...open, t: T0 - 16 * 60000 } });
+  relayPart(repo, 'n6', { dispatch: { ...open, target: null } });
+  relayPart(repo, 'n7', { dispatch: { ...open, target: { pid: DEAD } } });
+  relayPart(repo, 'n8', { dispatch: { ...open, t: 'soon' } });
+  relayPart(repo, 'n9', { dispatch: null, stage: {}, plan: PLAN_2_OF_5 });
+  writeFileSync(path.join(relayPart(repo, 'n10', { stage: {} }), 'dispatch.json'), '{"state":');
+  assert.equal(report(opts), NONE);
+});
+
+test('the last record of a long stage is its latest file change, not its latest news', () => {
+  const { repo, opts } = makePc();
+  relayPart(repo, 'l1', { stage: { t: T0 - 12 * 60000 }, events: [{ t: iso(18), ev: 'start', text: 'stage do started', stage: 'do' }], ages: { 'progress.jsonl': 18, 'stage.json': 1 } });
+  assert.equal(report(opts).split('\n')[2], relayLine('l1', '구현 단계, 12분째 · 마지막 기록 1분 전'));
+});
+
+test('a relay part of another repository is found by the folder of a listed session, once and at the repository root', async () => {
+  const { base, repo, opts } = makePc();
+  const other = path.join(base, 'other');
+  const sub = path.join(other, 'src', 'deep');
+  mkdirSync(sub, { recursive: true });
+  for (const r of [repo, other]) mkdirSync(path.join(r, '.git'));
+  mkdirSync(path.join(repo, 'src'));
+  relayPart(repo, 'here-p1', { stage: {} });
+  relayPart(other, 'there-p1', { stage: {} });
+  let text = '';
+  let asked;
+  const list = async (args) => {
+    asked = args;
+    return agents([sub, other, repo, path.join(repo, 'src'), null, 7])();
+  };
+  assert.equal(await main([], { ...opts, claude: ['fake'], listAgents: list, out: { write: (s) => (text += s) } }), 0);
+  assert.deepEqual([asked.claude, asked.cwd, asked.timeoutMs], [['fake'], repo, LIST_AGENTS_MS]);
+  assert.deepEqual(text.split('\n').slice(1, -1), [
+    `${repo} (현재 작업 트리)`,
+    relayLine('here-p1', '구현 단계, 9분째 · 마지막 기록 1분 전'),
+    other,
+    relayLine('there-p1', '구현 단계, 9분째 · 마지막 기록 1분 전'),
+  ]);
+  // collect alone reads no list.
+  assert.equal(collect(opts).trees.length, 1);
+  assert.equal(collect({ ...opts, agentFolders: [null, 7, '', sub] }).trees.length, 2);
+});
+
+test('a task with a stage session line gets no relay line, and an orchestrator run never goes under a relay line', () => {
+  const { repo, opts } = makePc();
+  relayPart(repo, 'both', { stage: {} });
+  task(repo, 'both', { worker: { pid: LIVE, t: T0 - 60000, stage: 'plan' } });
+  assert.deepEqual(report(opts).split('\n').slice(2, -1), ['  am-auto:multi 작업 both — 계획 단계 대기 중, 1분째']);
+  const pc = makePc();
+  relayPart(pc.repo, 'p1', { stage: {} });
+  orch(pc.repo, { lock: LEASE, worker: { pid: LIVE, owner: LIVE }, tasks: TASKS });
+  assert.deepEqual(report(pc.opts).split('\n').slice(2, -1), [relayLine('p1', '구현 단계, 9분째 · 마지막 기록 1분 전'), '  am-orchestrator 실행 R1 · 다음 작업 준비 중']);
+});
+
+test('a session list that cannot be read adds one last line; the rest of the report and the exit code stay', async () => {
+  const { repo, opts } = makePc();
+  const empty = makePc();
+  relayPart(repo, 'f1', { stage: {} });
+  const ok = { code: 0, stdout: '[]', stderr: '', timedOut: false, spawnError: null };
+  const run = async (o, listAgents) => {
+    let text = '';
+    assert.equal(await main([], { ...o, listAgents, out: { write: (s) => (text += s) } }), 0);
+    return text;
+  };
+  const failures = {
+    spawnError: async () => ({ ...ok, code: null, spawnError: 'ENOENT' }),
+    timedOut: async () => ({ ...ok, timedOut: true }),
+    code: async () => ({ ...ok, code: 1 }),
+    'not JSON': async () => ({ ...ok, stdout: 'hello' }),
+    thrown: async () => {
+      throw new Error('boom');
+    },
+  };
+  for (const [name, list] of Object.entries(failures)) {
+    assert.equal(await run(opts, list), `${report(opts)}${LIST_FAILED}\n`, name);
+    assert.equal(await run(empty.opts, list), `${NONE}${LIST_FAILED}\n`, name);
+  }
+  assert.equal(await run(opts, async () => ok), report(opts));
+  assert.equal(LIST_FAILED, '다른 저장소에서 도는 relay 세션은 확인하지 못했습니다(claude agents 목록을 읽지 못함).');
+  assert.equal(`${NONE_RUNNING}\n`, NONE);
+});
+
 test('long news is put on one line and cut', () => {
   assert.equal(shortNews('a  b\n c'), 'a b c');
   assert.equal(shortNews('x'.repeat(NEWS_MAX)), 'x'.repeat(NEWS_MAX));
@@ -387,8 +527,9 @@ test('long news is put on one line and cut', () => {
   assert.equal(NEWS_MAX, 120);
 });
 
-test('any argument prints the usage line and returns 1', () => {
+test('any argument prints the usage line and returns 1, with no look at the session list', async () => {
   let text = '';
-  assert.equal(main(['x'], { out: { write: (s) => (text += s) } }), 1);
+  const listAgents = () => assert.fail('the list was read');
+  assert.equal(await main(['x'], { listAgents, out: { write: (s) => (text += s) } }), 1);
   assert.equal(text, 'usage: node sessions.mjs\n');
 });
