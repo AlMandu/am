@@ -511,7 +511,7 @@ const DRIVE = (rest) => `C${':'}${rest}`;
 const KEPT = { 'README.md': [DRIVE('\\Users\\<이름>\\'), DRIVE('\\Projects\\am')] };
 const companyHits = (text) => text.split('\n').flatMap((line, i) => COMPANY.filter(([, re]) => re.test(line)).map(([what]) => `${i + 1}: ${what}`));
 
-test('art: no company value in the art plugin, its shared block, am-util git-sync, am-board, the docs or this test', () => {
+test('art: no company value in the art plugin, its shared blocks, am-util git-sync, am-board, the docs or this test', () => {
   const files = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -528,7 +528,7 @@ test('art: no company value in the art plugin, its shared block, am-util git-syn
   // The board program came from one PC's folder and reads its paths from board.json beside its app folder.
   walk(path.join(REPO, 'board'));
   assert.ok(files.some((f) => f.endsWith(path.join('board', 'app', 'server.py'))), 'the board folder is read');
-  for (const f of ['util/scripts/git-sync-settings.mjs', 'shared/art.md', 'README.md', 'README-ART.md', 'CHANGELOG.md', 'tests/art.test.mjs']) files.push(path.join(REPO, f));
+  for (const f of ['util/scripts/git-sync-settings.mjs', 'shared/art.md', 'shared/ask.md', 'README.md', 'README-ART.md', 'CHANGELOG.md', 'tests/art.test.mjs']) files.push(path.join(REPO, f));
   const found = files.flatMap((f) => {
     const rel = path.relative(REPO, f).split(path.sep).join('/');
     let text = readFileSync(f, 'utf8');

@@ -17,8 +17,10 @@ For an artist who knows little git and usually works in Fork. Four modes: **상�
 Not this skill's job: bringing the branch up to date or merging into the base branch (the am-util skills, see Update and merge), force push, rewriting history.
 
 ## Working with the artist
-- Ask the artist with AskUserQuestion, one question at a time, as a pick from options; put your recommendation first and end its label with "(추천)".
-- Show every result and evidence file one per line as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII (`[<absolute path>](file:///<encoded path>)`).
+<!-- am:shared:ask:start -->
+- Ask with AskUserQuestion, one question at a time, as a pick from options; put your recommendation first and end its label with "(추천)".
+- Show every result, evidence or settings file or folder one per line as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII (`[<absolute path>](file:///<encoded path>)`).
+<!-- am:shared:ask:end -->
 - When an artist request conflicts with these rules, say where it conflicts and offer an alternative; never simply agree.
 
 ## Always
@@ -27,8 +29,7 @@ Not this skill's job: bringing the branch up to date or merging into the base br
 - The repository is `git rev-parse --show-toplevel` (call it `<repo>`); when it is not a git repository, say so and stop. Run git as `git -c core.quotepath=off …` so Korean names show as they are.
 - Never `git add -A`, `git add .` or `git add -u`; paths always go after `--`. Never `--no-verify`, never `--force` or `--force-with-lease`.
 - Destructive commands (`reset --hard`, `checkout -- <path>`, `restore` of the working tree, `clean`, `branch -D`, `stash drop`): say what will be lost, in plain words, and run them only after the artist approves.
-- The per-repository list of paths that change by themselves lives in `<CLAUDE_CONFIG_DIR or ~/.claude>/am/git-sync.json`, read and written only through `node "${CLAUDE_PLUGIN_ROOT}/scripts/git-sync-settings.mjs"`: `auto list <repo>`, `auto add <repo> <pattern>`, `auto remove <repo> <pattern>`, `auto match <repo>` (paths on standard input, one per line; prints `<path>` and the matching pattern, tab-separated). Pass on a `warning:` line from its standard error in plain words. A `notice:` line names patterns that only the old am-art list (art.json) still has: tell the artist those patterns and ask whether to add them again, then `auto add` each approved one.
-- When the skill list also shows am-art:git-sync (am-art 0.1.3 or earlier), tell the artist once to update am-art.
+- The per-repository list of paths that change by themselves lives in `<CLAUDE_CONFIG_DIR or ~/.claude>/am/git-sync.json`, read and written only through `node "${CLAUDE_PLUGIN_ROOT}/scripts/git-sync-settings.mjs"`: `auto list <repo>`, `auto add <repo> <pattern>`, `auto remove <repo> <pattern>`, `auto match <repo>` (paths on standard input, one per line; prints `<path>` and the matching pattern, tab-separated). Pass on a `warning:` line from its standard error in plain words.
 - Code files: a path ending in `.cs`, `.asmdef`, `.asmref`, `.dll`, `.so`, `.shader`, `.cginc`, `.hlsl`, `.compute`, `.js`, `.ts`, `.py`, `.lua`, `.java`, `.kt`, `.c`, `.cpp`, `.h`, `.m`, `.mm`, or any other script or source file. The code check of a commit range is `git -c core.quotepath=off diff --name-only <range> -- "*.cs" "*.asmdef" "*.asmref" "*.dll" "*.so" "*.shader" "*.cginc" "*.hlsl" "*.compute" "*.js" "*.ts" "*.py" "*.lua" "*.java" "*.kt" "*.c" "*.cpp" "*.h" "*.m" "*.mm"`, then a look at the full `--name-only` list for other sources; any output means code is in it.
 
 ## 상태 (default)

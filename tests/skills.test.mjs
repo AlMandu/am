@@ -16,9 +16,9 @@ const AGENT = path.resolve(ROOT, '..', 'agents', 'second-opinion.md');
 // am-auto's folder: its skills, scripts, hooks and stage agents.
 const AUTO = path.join(REPO_ROOT, 'auto');
 const LIMITS = { plan: 120, check: 120, commit: 80, do: 80, agent: 80, relay: 80, land: 80, 'update-branch': 80, 'tidy-commits': 100, sessions: 80, 'ad-review': 150, 'ad-auto': 40, 'pipe-apply': 120, 'log-compare': 100, 'log-resume': 120, 'git-sync': 100, 'ad-execute': 120, worktree: 100, board: 100 };
-// am-art's Claude Code skills carry the art owner rules block instead of the common block (scripts/skills.mjs BLOCKS.art).
+// am-art's Claude Code skills carry the art owner rules block and, right after it, the ask block instead of the common block (scripts/skills.mjs BLOCKS.art, BLOCKS.ask).
 const ART = ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'];
-// Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry neither block.
+// Every am-art skill: ad-execute is the Codex worker's and ad-auto only runs ad-review in a forked subagent; both carry no block.
 const ART_PLUGIN = [...ART, 'ad-auto', 'ad-execute'];
 const skillPath = (name) => `${SKILL_HOME[name] ?? 'plugin'}/${SKILL_SUB[name] ?? 'skills'}/${name}/SKILL.md`;
 // Plugin folder of each skill that is not in plugin/ (am); the folders scanned for skill folders.
@@ -27,9 +27,9 @@ const PLUGIN_FOLDERS = ['plugin', 'util', 'auto', 'art', 'board'];
 // am-art has no default skills/ (both tools add a manifest's skills path to it): art/claude-skills/ for Claude Code, art/codex-skills/ for Codex (user decision).
 const SKILL_SUB = { ...Object.fromEntries(ART.map((n) => [n, 'claude-skills'])), 'ad-auto': 'claude-skills', 'ad-execute': 'codex-skills' };
 const SKILL_ROOTS = [...PLUGIN_FOLDERS.map((f) => [f, 'skills']), ['art', 'claude-skills'], ['art', 'codex-skills']];
-// Skills with neither the common nor the art block: am-util:git-sync keeps three artist rules in its body, because the
-// common block's decision cards and "never revert others' changes" clash with what it does, and the art block names art.json;
-// am-board:board only runs its setup script for one person and keeps its few rules in its body.
+// Skills with neither the common nor the art block, only the ask block (how to ask, file links): am-util:git-sync keeps one
+// artist rule in its body (a request that conflicts), because the common block's decision cards and "never revert others'
+// changes" clash with what it does, and the art block names art.json; am-board:board only runs its setup script for one person.
 const NO_BLOCK = ['git-sync', 'board'];
 const skillDir = (name) => path.join(REPO_ROOT, SKILL_HOME[name] ?? 'plugin', SKILL_SUB[name] ?? 'skills', name);
 // The values themselves are models.json's (tests/models.test.mjs checks them where that file exists); here only their form.
@@ -39,6 +39,8 @@ const read = (name) => readFileSync(path.join(skillDir(name), 'SKILL.md'), 'utf8
 const readFlow = (name) => withFlow(path.join(skillDir(name), 'SKILL.md'));
 const FLOW = path.join(AUTO, 'flow');
 const flowFile = (name) => readFileSync(path.join(FLOW, name), 'utf8');
+// The Part done command: only in loop step 4 of parts.md, which am-auto:agent and am-auto:relay read.
+const PART_DONE = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/;
 const frontmatter = (text) => {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(m, 'frontmatter');
@@ -48,7 +50,7 @@ const frontmatter = (text) => {
   }));
 };
 
-test('every am, am-auto and am-util skill carries the same common rules block, and the am-art skills the art block instead', () => {
+test('every am, am-auto and am-util skill carries the same common rules block, and the am-art skills the art block instead, with the ask block there and in git-sync and board', () => {
   const commonSkills = Object.keys(LIMITS).filter((n) => !ART_PLUGIN.includes(n) && !NO_BLOCK.includes(n));
   for (const n of commonSkills) assert.ok(BLOCKS.common.targets.includes(skillPath(n)), n);
   assert.ok(BLOCKS.common.targets.includes('orchestrator/skills/run/SKILL.md'));
@@ -58,11 +60,26 @@ test('every am, am-auto and am-util skill carries the same common rules block, a
   for (const n of ART) {
     assert.ok(!read(n).includes(BLOCKS.common.start), n);
     assert.ok(read(n).includes(BLOCKS.art.start), n);
+    // Under the same "Working with the owner" heading, so the ask block's "Ask" still means the owner.
+    assert.ok(read(n).includes(`\n${BLOCKS.art.end}\n${BLOCKS.ask.start}\n`), `${n}: the ask block right after the art block`);
   }
+  assert.deepEqual(BLOCKS.ask.targets, [...ART, ...NO_BLOCK].map(skillPath));
   for (const n of NO_BLOCK) {
-    assert.ok(!read(n).includes('<!-- am:'), n);
+    assert.ok(!read(n).replace(BLOCKS.ask.start, '').replace(BLOCKS.ask.end, '').includes('<!-- am:'), n);
     assert.ok(!BLOCKS.common.targets.includes(skillPath(n)) && !BLOCKS.art.targets.includes(skillPath(n)), n);
   }
+});
+
+// One source for how to ask and how to show files; its readers are an owner, an artist and a board user, so it names none of them.
+test('shared/ask.md holds two rules that name no reader, and each of its skills carries them once', () => {
+  const source = readFileSync(path.join(REPO_ROOT, BLOCKS.ask.source), 'utf8');
+  assert.match(source, /^- [^\n]+\n- [^\n]+\n$/);
+  assert.doesNotMatch(source, /\b(?:owner|artist|user)s?\b/i);
+  // The phrases also catch a hand-made copy with other words around them.
+  const once = [...source.trimEnd().split('\n'), 'as a pick from options', 'text is the absolute path as Windows writes it'];
+  for (const n of [...ART, ...NO_BLOCK]) for (const s of once) assert.equal(read(n).split(s).length, 2, `${n}: ${s}`);
+  const art = readFileSync(path.join(REPO_ROOT, BLOCKS.art.source), 'utf8');
+  for (const s of once) assert.ok(!art.includes(s), s);
 });
 
 // Shared blocks are written from shared/ by scripts/skills.mjs; a block edited in a SKILL.md alone fails here.
@@ -168,7 +185,7 @@ test('am:plan, am:do, am-auto:agent, am-auto:relay, am-util:land, am-util:update
 const AD_EXECUTE_TRIGGERS = ['피드백 채널 최신 지시서대로 작업', '지시서 ㄱㄱ', '지시서 읽어', '지시서 다시 읽어', '지시서 확인', '‘실무자’', '‘실무’', '실무자1', '실무자 2', '실무자 대기', '실무자2번. 대기.', '너는 실무자 2번이야', '이어서 작업', '계속 진행해', '013 지시서를 실행', '피드백/.../NNN_..._지시.md', 'FB §5 → 011 지시 실행'];
 test('am-art: ad-execute stops in Claude Code, ad-review stops in Codex, and Codex picks none of the other three on its own', () => {
   const text = read('ad-execute');
-  for (const s of [BLOCKS.common.start, BLOCKS.art.start, '${CLAUDE_PLUGIN_ROOT}', 'AskUserQuestion']) assert.ok(!text.includes(s), `ad-execute: ${s}`);
+  for (const s of [BLOCKS.common.start, BLOCKS.art.start, BLOCKS.ask.start, '${CLAUDE_PLUGIN_ROOT}', 'AskUserQuestion']) assert.ok(!text.includes(s), `ad-execute: ${s}`);
   assert.ok(!existsSync(path.join(skillDir('ad-execute'), 'agents', 'openai.yaml')), 'Codex may pick ad-execute on its own');
   const fm = frontmatter(text);
   assert.equal(fm['disable-model-invocation'], 'true');
@@ -227,13 +244,12 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   // 부분은 계획부터 워크트리의 코드로 한다: 계획 앞에도 open 과 규칙 파일이 있고, 끝나면 settle 한다.
   for (const s of ['on the branch `feat/<slug>` (for a task that goes on, the `branch` of its `worktree.json`)', 'also its `plan`, `check` and fix run)', '`plan` once more (a part\'s from its `open` and `rules` on)', 'A part\'s `plan` goes the same way as its `do`: `rules merge <part> --codex` (it needs no plan.md of the part), `open`, `rules plan <part> --codex`, the agent, `settle`. That is when `open` prints `open`;', '(`mode` `original`: the agent without `rules plan` and `settle`)', 'The `plan` of `<slug>` itself runs in this folder, with no `open`, no rules file and no `settle`.', 'start that part\'s `plan` again, with the flags its `open` gives', 'A part with no plan.md: its `plan`, with the flags its `open` gives (with no request.md, first write it']) assert.ok(driver.includes(s), s);
   assert.ok(agents.split('\n- `plan`: ')[1].split('\n')[0].includes('when your message has a rules file, plan from the code in the worktree that file names'), 'the plan of a part reads the worktree');
-  // 새 흐름은 relay-base.txt 를 쓰지 않고, 옛 Codex 작업의 표시로 커밋 단계만 읽는다.
-  assert.ok(!driver.includes('write that HEAD to `.am/<task>/relay-base.txt`') && driver.includes('Never write `relay-base.txt`'), 'relay-base.txt is never written');
-  assert.ok(agents.includes('only when `.am/<task>/relay-base.txt` exists') && agents.split('\n- `commit`: ')[1].split('\n')[0].includes('relay-base.txt'), 'only the commit stage reads it');
+  // 옛 Codex 작업의 표시(relay-base.txt)는 스크립트만 다루고, 두 글은 말하지 않는다.
+  for (const t of [driver, agents]) assert.ok(!t.includes('relay-base.txt'), 'no relay-base.txt');
   // 워크트리 단계: rules 파일로 시작하고, 끝나면 settle 로 원래 폴더를 확인한다.
   for (const s of ['`relay-worktree.md`', '`untrial`', 'rules <stage> <task>', 'settle <task> --codex', '`ok` false goes to `## Stops`', '`open` or `merging`', '`## Stops with a worktree`']) assert.ok(driver.includes(s), s);
   // 끝나지 않은 Claude Code 작업은 이어 가지 않는다.
-  for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code', '`Hand-over:`']) assert.ok(driver.includes(s), s);
+  for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code']) assert.ok(driver.includes(s), s);
   // 멈춤은 진단 → 수정 카드 → 승인된 수정 → 이어 가기.
   for (const s of ['(`--no-verify`)', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'changed-files list of `.am/<task>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(driver.includes(s), s);
   assert.ok(!driver.includes('Do not fix it yourself'), 'the driver applies an approved fix');
@@ -276,9 +292,10 @@ test('am-auto:agent runs in one session in Codex and logs a done part there by a
   const text = read('agent');
   assert.match(frontmatter(text).description, /Codex 에서는 이 세션 하나가/);
   assert.ok(!text.includes('If you are not Claude Code'), 'no stop line');
-  const step = text.split('\n- Loop step 4: ')[1].split('\n- ')[0];
-  const [claude, codex] = step.split('\n  In Codex, ');
-  assert.ok(claude.startsWith('in Claude Code, log the part with exactly this command'), 'the command is for Claude Code');
+  const step = flowFile('parts.md').split('\n  4. ')[1].split('\n- ')[0];
+  const [claude, codex] = step.split('\n     In Codex, ');
+  assert.ok(claude.includes('in Claude Code, log the part with exactly this command'), 'the command is for Claude Code');
+  assert.match(claude, PART_DONE);
   assert.ok(codex, 'the Codex way');
   for (const s of ['run no command for this', 'file edit tool', '`- Part <k> done: <slug>-p<k>`, with no date and no indentation', 'last line of its `## Change log` section', 'already there, add nothing', 'no `## Change log` section, stop', 'search that file by its own path', 'exactly once']) assert.ok(codex.includes(s), s);
 });
@@ -321,7 +338,9 @@ test('am-util:git-sync is Claude Code only and keeps its pattern list in am-util
   assert.match(frontmatter(text).description, /Claude Code 전용/);
   assert.ok(text.includes('node "${CLAUDE_PLUGIN_ROOT}/scripts/git-sync-settings.mjs"'));
   assert.ok(!text.includes('art-settings'));
-  for (const s of ['(추천)', 'file:///']) assert.ok(text.includes(s), s);
+  for (const s of ['(추천)', 'file:///', '`warning:`']) assert.ok(text.includes(s), s);
+  // The script no longer reports what an old am-art adds after the import.
+  assert.ok(!text.includes('notice:'));
   assert.ok(existsSync(path.join(REPO_ROOT, 'util', 'scripts', 'git-sync-settings.mjs')));
 });
 
@@ -345,7 +364,7 @@ test('am-art:ad-auto runs one ad-review 자동 round in a forked subagent, and i
   assert.ok(!('disable-model-invocation' in fm), 'model-invocable');
   assert.match(fm.description, /Claude Code 전용/);
   for (const s of ['am-art:ad-review', '`자동`', 'Skill tool', '검수할 문서 없음', '오너 대기 목록']) assert.ok(text.includes(s), s);
-  for (const s of [BLOCKS.common.start, BLOCKS.art.start, 'AskUserQuestion']) assert.ok(!text.includes(s), s);
+  for (const s of [BLOCKS.common.start, BLOCKS.art.start, BLOCKS.ask.start, 'AskUserQuestion']) assert.ok(!text.includes(s), s);
   const lines = text.split('\n');
   assert.match(lines[lines.indexOf('Argument: $ARGUMENTS') + 1], /^If you are not Claude Code \(for example Codex\): .*, and stop;/);
   assert.match(readFileSync(path.join(skillDir('ad-auto'), 'agents', 'openai.yaml'), 'utf8'), /allow_implicit_invocation: false/);
@@ -476,6 +495,9 @@ test('am-util:update-branch forces the base like reset --hard without checkout, 
   assert.ok(!skill.includes('confirm the Unity editor is closed'));
   // Going back runs the Back to the backup section, not the old promise that left the branch moved.
   assert.ok(!skill.includes('moving to the backup and then undoing'));
+  // A backup whose top is another temporary commit is kept whole and reported, whatever version made it.
+  for (const s of ['remove nothing and report its hash', 'must not be pushed or merged before the user undoes it']) assert.ok(skill.includes(s), s);
+  assert.ok(!skill.includes('a backup from an older version'));
   // The WIP commit is plumbing (a commit command would run the gate), and the restore checks the commit's message first.
   assert.ok(skill.includes('if `git log -1 --format=%s HEAD` equals `<wip-msg>`, run `git reset --mixed HEAD~1`'));
   assert.doesNotMatch(skill, /git commit(?!-tree)/);
@@ -615,7 +637,7 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   // The driver stays independent of the stages' files; the user decisions allow only these Grep patterns and writes.
   assert.ok(shared.includes('until the last stage ends or you stop, never read the reply files, check.md, do-result.md, opinion or codex files or plan.md; only the commands and Grep patterns below touch them, and you write no brief.'));
   for (const s of ['`^(- )?(Scale: [0-9]+ implementation run|규모: 구현 [0-9]+회)`', '`^- Part [0-9]+: Steps`', '`^- Part [0-9]+ done: `', '`.am/<slug>.answer-<n>.md`', 'Continue the existing plan in .am/<slug>/plan.md.']) assert.ok(shared.includes(s), s);
-  for (const s of ['`"ev":"end"`', 'stage: "handover"']) assert.ok(shared.includes(s), s);
+  assert.ok(shared.includes('`"ev":"end"`'), 'the end events');
   const flow = readFlow('agent');
   assert.ok(flow.includes(PART_LINE), 'PART_LINE');
   for (const s of ['## Parts', '- Part <k> done:', '`Part <k> of <N> of .am/<slug>/plan.md:`', '`Part <k> of <N> of .am/<parent>/plan.md:`']) assert.ok(flow.includes(s), s);
@@ -623,7 +645,7 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   // It reads the Parts rules from flow/parts.md and runs neither the orchestrator nor stage sessions.
   for (const text of [lean, stageAgents]) for (const s of ['skills/one/SKILL.md', 'skills/run/SKILL.md', 'scripts/stage.mjs', 'progress.mjs', '--solo']) assert.ok(!text.includes(s), s);
   // The fixed command that logs a part as done, run as written on copies of a parent plan.
-  const m = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/.exec(lean);
+  const m = PART_DONE.exec(flowFile('parts.md'));
   assert.ok(m, 'the Part done command');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'am-lean-'));
   try {
@@ -647,14 +669,11 @@ test('am-auto:agent follows the shared flow and runs its stages as stage agents 
   }
 });
 
-// The Part done command of am-auto:agent and am-auto:relay (a copy each; the test above runs am-auto:agent's).
-const PART_DONE = /`node -e '([^']*)' \.am\/<slug>\/plan\.md '- Part <k> done: <slug>-p<k>'`/;
-
 test('am-auto:relay hands each part out itself, tells its start, progress and end, and acts on every state of dispatch and wait', () => {
   const relay = withoutCommon(read('relay'));
   const shared = withoutCommon(readFlow('relay'));
   const cmd = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/agent-stage.mjs"';
-  for (const s of ['${CLAUDE_PLUGIN_ROOT}/flow/run.md', '${CLAUDE_PLUGIN_ROOT}/flow/parts.md', '${CLAUDE_PLUGIN_ROOT}/flow/stage-agents.md', 'step 7', 'the am-auto:relay skill']) assert.ok(relay.includes(s), s);
+  for (const s of ['${CLAUDE_PLUGIN_ROOT}/flow/run.md', '${CLAUDE_PLUGIN_ROOT}/flow/parts.md', '${CLAUDE_PLUGIN_ROOT}/flow/stage-agents.md', 'step 7']) assert.ok(relay.includes(s), s);
   assert.ok(shared.includes('\n## Stage agents (Claude Code)\n'), 'reads the stage agents flow');
   for (const s of ['skills/multi/SKILL.md', 'skills/one/SKILL.md', 'skills/agent/SKILL.md', 'stage-sessions.md', 'scripts/stage.mjs', 'progress.mjs', '--solo', '`HANDED`']) assert.ok(!relay.includes(s), s);
   const parts = relay.split('\n## Parts\n')[1];
@@ -705,13 +724,16 @@ test('am-auto:relay hands each part out itself, tells its start, progress and en
   const stops = relay.split('\n## Stops\n')[1];
   assert.ok(stops, 'the Stops section');
   assert.ok(relay.split('\n## Parts\n')[0].includes('follow `## Stops` below before you stop'), 'the additions point at Stops');
-  for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`Hand-over:`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
+  for (const s of ['`.am/<slug>/reply-<stage>.md`', '`released`', '`--no-verify`', '`- Fix after <stage> <status> (user approved): <what>; files: <paths>`', 'go to loop step 3 again', '`superseded`', '`subagents/`', '`NEEDS_DECISION`', 'whose `pid` still runs', 'is not the stopped part\'s `target.pid`', 'changed-files list of `.am/<slug>/do-result.md`', 'read its `reply-commit.md` once']) assert.ok(stops.includes(s), s);
   assert.ok(!withoutCommon(read('agent')).includes('## Stops'), 'am-auto:agent has no Stops section');
-  // The Part done command is the same in both skills.
-  const a = PART_DONE.exec(withoutCommon(read('agent')));
-  const r = PART_DONE.exec(relay);
-  assert.ok(a && r, 'the Part done command');
-  assert.equal(r[0], a[0]);
+});
+
+test('the Part done command and the shared Parts rules are only in parts.md, not in am-auto:agent or am-auto:relay', () => {
+  const texts = { agent: read('agent'), relay: read('relay'), ...Object.fromEntries(readdirSync(FLOW).map((n) => [n, flowFile(n)])) };
+  const count = (text) => text.split(PART_DONE.exec(flowFile('parts.md'))[0]).length - 1;
+  assert.deepEqual(Object.keys(texts).filter((n) => PART_DONE.test(texts[n])), ['parts.md']);
+  assert.equal(count(texts['parts.md']), 1);
+  for (const name of ['agent', 'relay']) for (const s of ['Loop start', 'Loop step 4', 'a fresh session']) assert.ok(!texts[name].includes(s), `${name}: ${s}`);
 });
 
 test('the flow files keep the anchors the skills refer to', () => {
@@ -800,8 +822,10 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   assert.ok(worktreeRule('do', 'x').includes(`.am/x/${BRANCH_MESSAGE}`));
   for (const s of ['`--push --worktree`', 'No stage of a `<task>` ever gets `--push`', 'Never undo the open merge', 'start it with `--fix --worktree` instead', 'Before each `start commit <task>`: run `<worktree> decide <task>`', 'but do not commit: `merge <task>` run again commits it there', 'for a part before loop step 4', 'holds an open merge', 'nothing is pushed yet', 'checked-out submodules']) assert.ok(text.includes(s), s);
   // 부분은 계획 전에도 워크트리를 열고, 브랜치 이름은 feat/<slug> 다.
-  for (const s of ['1. Before each `start plan <task>` of a part and each `start do <task>` without `--fix`: run `<worktree> open <task>`.', 'on the branch `feat/<slug>`', 'The whole task is planned in the original folder, without `--worktree`.', 'a part\'s plan stage included', 'Before a plan stage (a part merged before this version), start neither the plan nor the do stage and go on with the part\'s check stage', 'for `open` (`plan` or `do`) and `decide` the stage it came before']) assert.ok(text.includes(s), s);
+  for (const s of ['1. Before each `start plan <task>` of a part and each `start do <task>` without `--fix`: run `<worktree> open <task>`.', 'on the branch `feat/<slug>`', 'The whole task is planned in the original folder, without `--worktree`.', 'a part\'s plan stage included', 'for `open` (`plan` or `do`) and `decide` the stage it came before']) assert.ok(text.includes(s), s);
   for (const name of ['relay-worktree.md', 'relay-codex.md']) assert.ok(!flowFile(name).includes('on the branch `<slug>`'), `${name}: no old branch name`);
+  // 옛 버전으로 시작한 작업만의 안내는 두지 않는다.
+  for (const name of ['relay-worktree.md', 'relay-part.md']) for (const s of ['before this version', 'before that flow']) assert.ok(!flowFile(name).includes(s), `${name}: ${s}`);
   assert.ok(flowFile('relay-part.md').includes('for `open` (`plan` or `do`) and `decide` the stage it came before'), 'the stage a stopped open is recorded with');
   assert.ok(flowFile('relay-part.md').includes('the plan is made from the code in a worktree'), 'a launched session plans from the worktree');
   assert.ok(withoutCommon(read('relay')).includes('each part is planned, implemented, checked and committed on a branch in a worktree'), 'the relay skill says so too');
@@ -828,7 +852,7 @@ test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the p
   for (const name of ['agent', 'relay']) {
     const parts = read(name).split('\n## Parts\n')[1];
     assert.ok(parts, `${name}: the Parts section`);
-    const steps = [...parts.matchAll(/\n- Loop step (\d+): /g)].map((m) => Number(m[1]));
+    const steps = [...parts.matchAll(/^- Loop step (\d+): /gm)].map((m) => Number(m[1]));
     for (const n of steps) assert.ok(numbers.includes(n), `${name}: loop step ${n}`);
     assert.ok(steps.includes(3), `${name}: loop step 3`);
   }
@@ -837,20 +861,26 @@ test('the Loop step lines of am-auto:agent and am-auto:relay name steps of the p
 test('no skill hands over: agent and relay read no hand-over rule', () => {
   for (const name of ['agent', 'relay']) {
     const text = readFlow(name);
-    for (const s of ['- Hand-over: am-orchestrator run skill', '`HANDED`', 'claude plugin list --json']) assert.ok(!text.includes(s), `${name}: ${s}`);
+    for (const s of ['Hand-over:', 'handover', '`HANDED`', 'claude plugin list --json']) assert.ok(!text.includes(s), `${name}: ${s}`);
   }
 });
 
-test('am-auto:sessions runs the read-only report script once and the model may invoke it', () => {
+test('am-auto:sessions runs the read-only report script once and the model may invoke it', async () => {
   const skill = read('sessions');
   assert.ok(skill.includes('`node "${CLAUDE_PLUGIN_ROOT}/scripts/sessions.mjs"`'));
   assert.ok(existsSync(path.join(AUTO, 'scripts', 'sessions.mjs')), 'auto/scripts/sessions.mjs');
   // No Codex manifest: the model may pick this skill on its own in both tools.
   assert.ok(!existsSync(path.join(skillDir('sessions'), 'agents', 'openai.yaml')));
   assert.match(skill, /Change, remove or stop nothing/);
-  // A task line of an earlier am-auto version resumes with am-auto:agent; the removed skills are not named.
-  assert.ok(skill.includes('`am-auto:agent <slug>`'));
-  for (const s of ['am-auto:multi', 'am-auto:one']) assert.ok(!skill.includes(s), s);
+  // A relay line resumes with the parent slug, any other task line with am-auto:agent; the removed skills and old versions are not named.
+  assert.ok(skill.includes("for a `(relay 가 띄운 세션)` line, the am-auto:relay skill with the parent slug, which is the slug of that line without its final `-p<k>` (`am-auto:relay <parent slug>`)"));
+  assert.ok(skill.includes('for any other task line, the am-auto:agent skill with its slug (`am-auto:agent <slug>`)'));
+  for (const s of ['am-auto:multi', 'am-auto:one', 'earlier am-auto version']) assert.ok(!skill.includes(s), s);
+  // The two lines that can be the whole reply are the script's own, and the 15-minute rule names the relay line's words.
+  const { LIST_FAILED, NONE_RUNNING, render } = await import('../auto/scripts/sessions.mjs');
+  for (const s of [LIST_FAILED, NONE_RUNNING]) assert.ok(skill.includes(`\`${s}\``), s);
+  const line = render({ trees: [{ path: 'x', tasks: [{ slug: 'a-p1', relay: 'between', lastAt: 0 }] }] }, { now: () => 0 });
+  for (const s of ['(relay 가 띄운 세션)', '마지막 기록']) assert.ok(line.includes(s) && skill.includes(s), s);
 });
 
 test('the progress script prints the ended state line, and stage news keeps the second opinion prefix', async () => {
@@ -924,14 +954,11 @@ const OLD_NAME = /am:(?:auto\b|sessions\b|land\b|stage-|solo\b|lean\b)|am-art:gi
 const OLD_PATH = /plugin\/(?:scripts\/(?:stage|agent-stage|progress|sessions|memory-guard|proc-tree)\.mjs|hooks\/(?:handover|stage-guard|stage-hook)\.mjs|agents\/stage-|skills\/(?:multi|one|agent|sessions|land|auto|solo|lean)\b)|skills\/auto-(?:multi|one|agent)\b/;
 const OLD_SCOPE = ['plugin/', 'auto/', 'util/', 'art/', 'shared/', 'scripts/', 'orchestrator/skills/', 'orchestrator/scripts/', 'README.md', 'README-ART.md', 'orchestrator/README.md', 'CLAUDE.md', 'CLAUDE.full.md'];
 const OLD_SKIP = ['plugin/hooks/hooks.json'];
-// The only places an old name stays: the stored .gate phase (written and read), the README's notice of the rename and the
-// git-sync line below.
+// The only places an old name stays: the stored .gate phase (written and read) and the README's notice of the rename.
 const OLD_KEPT = {
   'auto/scripts/stage.mjs': ['phase: `am:auto ${stage}`'],
   'auto/scripts/sessions.mjs': ['/^am:auto (\\S+)$/'],
   'README.md': ['옛 이름 `am:auto-multi`·`am:auto-one`·`am:auto-agent`·`am:sessions`·`am:land` 는 없어졌습니다'],
-  // The util skill tells users of am-art 0.1.3 or earlier to update.
-  'util/skills/git-sync/SKILL.md': ['When the skill list also shows am-art:git-sync (am-art 0.1.3 or earlier)'],
 };
 
 test('no old skill name or moved plugin/ path is left outside the history and the test inputs', () => {

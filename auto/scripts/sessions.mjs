@@ -1,15 +1,22 @@
-// am sessions report: which am-auto:multi and am-auto:one stage sessions run on this PC now, per working tree, printed once in Korean.
+// am sessions report: which sessions am-orchestrator and am-auto:relay launched run on this PC now (and the stage sessions of
+// am-auto:multi and am-auto:one, up to am-auto 0.1.4), per working tree, printed once in Korean.
 //   node sessions.mjs
 // Read-only: it writes, removes and stops nothing. It reads
-// - the working trees: this one (`git rev-parse --show-toplevel`, else the current folder), `git worktree list --porcelain`
-//   and the `repo` of every live record of this host;
+// - the working trees: this one (`git rev-parse --show-toplevel`, else the current folder), `git worktree list --porcelain`,
+//   the `repo` of every live record of this host and the repository root of each `cwd` in `claude agents --json` (used for
+//   nothing else; when that list cannot be read, main adds the line LIST_FAILED after the report and still returns 0);
 // - the record folder of memory-guard.mjs (<CLAUDE_CONFIG_DIR or ~/.claude>/am-orchestrator/sessions/): which records are
 //   live, the name rule and the host are memory-guard.mjs's own (liveRecords, RECORD_NAME, recordHeld, hostName), and
 //   only records named by this host are read; a stage runner `.gate` record (`phase`, `repo`, `where`, `startedAt`) with no
 //   worker gives a line of its own, the other records only add their working tree;
 // - per task folder .am/<slug>/ of each working tree: stage-worker.json (`pid`, `t`, `stage`, `fix`, `solo`; live while its pid
 //   is alive and it was touched within WORKER_STALE_MS), progress.jsonl (the last `start` since the record's `t`, a
-//   `stage: "handover"` note, the last event as the latest news), compact-pending.json and the done marks of plan.md.
+//   `stage: "handover"` note, the last event as the latest news), compact-pending.json and the done marks of plan.md;
+// - per task folder with no line yet, dispatch.json (a part am-auto:relay handed to a launched session): `claimed` with a
+//   liveClaim shows what partProgress says (waiting for another run, the open stage of stage.json, else between stages) and
+//   the last record time (dispatchActivity: the files' mtimes, not the news); `open` with a `target` shows as waiting to
+//   start while it is at most CLAIM_MS old and its `target.pid`, when known, is alive. A task with only a stage.json (its
+//   stages run inside the calling conversation) gives no line;
 // - per working tree, the am-orchestrator files under .orchestrator/: lock.json (`pid`, `leaseMs`, `run`, `command`, its
 //   mtime; live while its pid is alive and, when `leaseMs` is a number, it was touched within `leaseMs`, the
 //   orchestrator's own rule; a dead lock's run files are not read, so a stale `running` shows nothing),
@@ -22,21 +29,28 @@
 //   goes under that task as a hand-over, else straight under its working tree.
 // A worker with no start since its record began is still waiting for its turn. Any read error skips that item.
 // Reads no environment variable itself (the command line passes env); every time value, the pid check, the host,
-// the record folder and the git call are function parameters. Exit codes: 0 report printed, 1 bad arguments.
+// the record folder, the git call and the claude command and list call are function parameters. Exit codes: 0 report printed, 1 bad arguments.
 // Node only, no dependencies.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { findRepoRoot } from '../hooks/gate.mjs';
 import { countDone } from '../hooks/handover.mjs';
+import { CLAIM_MS, listAgents, parseAgents, partProgress } from './agent-stage.mjs';
 import { hostName, liveRecords, sessionsDirOf } from './memory-guard.mjs';
 import { pidAlive, readFrom } from './progress.mjs';
-import { COMPACT_PENDING, STAGES, WORKER_FILES, WORKER_STALE_MS, hhmm } from './stage.mjs';
+import { COMPACT_PENDING, STAGES, WORKER_FILES, WORKER_STALE_MS, dispatchActivity, hhmm, liveClaim, readDispatch } from './stage.mjs';
 
 const USAGE = 'usage: node sessions.mjs';
 export const GIT_TIMEOUT_MS = 5000;
 export const NEWS_MAX = 120;
+// How long main waits for `claude agents --json`.
+export const LIST_AGENTS_MS = 10000;
+// 스킬 글(auto/skills/sessions/SKILL.md)에도 글자까지 같게 있다.
+export const NONE_RUNNING = '지금 돌고 있는 am 세션이 없습니다.';
+export const LIST_FAILED = '다른 저장소에서 도는 relay 세션은 확인하지 못했습니다(claude agents 목록을 읽지 못함).';
 const ROLE_NAMES = { plan: '계획', do: '구현', check: '점검', commit: '커밋', fix: '수정', compact: '압축', handover: '인계', implement: '구현', split: '작업 나누기', answer: '답 반영' };
 const WIN = process.platform === 'win32';
 
@@ -116,6 +130,24 @@ function workerTask(tree, slug, { now, alive }) {
   const startedAt = waiting ? began : Date.parse(events[at].t);
   const done = rec.stage === 'do' && !handover && !waiting ? doneOf(tree, slug, 'do') : null;
   return { slug, pid: rec.pid, role, waiting, startedAt, done, news: newsOf(lastEvent(events)), solo: typeof rec.solo === 'string' && rec.solo !== '' };
+}
+
+// The task of a part am-auto:relay handed to a launched session, or null. It carries no pid: an orchestrator run is put under
+// a task by its pid, and never under this one.
+function relayTask(tree, slug, { now, alive }) {
+  const dir = path.join(tree, '.am', slug);
+  const d = readDispatch(dir);
+  if (d?.state === 'open') {
+    const pid = d.target?.pid;
+    if (!d.target || !Number.isFinite(d.t) || now() - d.t > CLAIM_MS || (typeof pid === 'number' && !alive(pid))) return null;
+    return { slug, relay: 'open', startedAt: d.t };
+  }
+  if (d?.state !== 'claimed' || !liveClaim(dir, { now, alive })) return null;
+  const p = partProgress(dir, d, now());
+  const lastAt = dispatchActivity(dir);
+  if (p.waiting) return { slug, relay: 'waiting', lastAt };
+  if (p.stage) return { slug, relay: 'stage', role: p.fix ? 'fix' : p.stage, minutes: p.stageMinutes, done: p.steps ? p.steps.done : null, lastAt };
+  return { slug, relay: 'between', lastAt };
 }
 
 // Whether the task's stage-worker.json, live or not, names a solo owner: the task runs under am-auto:one.
@@ -214,9 +246,11 @@ function taskFolders(tree) {
 
 /**
  * The snapshot of this PC: { trees: [{ path, current, tasks: [{ slug, pid, role, waiting, startedAt, done, news, solo, run }],
- * runs: [run] }] }, this working tree first; a run is { run, command, children }. Never throws on a read error.
+ * runs: [run] }] }, this working tree first; a run is { run, command, children }. The task of a relay part is instead
+ * { slug, relay: 'open' | 'waiting' | 'stage' | 'between', role, minutes, done, startedAt, lastAt }, with what applies to it.
+ * agentFolders: more folders to look in (any folder of a repository; it is taken up to the root). Never throws on a read error.
  */
-export function collect({ cwd = process.cwd(), env = {}, now = Date.now, alive = pidAlive, host = hostName, worktrees = gitWorktrees, dir = sessionsDirOf(env) } = {}) {
+export function collect({ cwd = process.cwd(), env = {}, now = Date.now, alive = pidAlive, host = hostName, worktrees = gitWorktrees, dir = sessionsDirOf(env), agentFolders = [] } = {}) {
   let wt;
   try {
     wt = worktrees(cwd) || {};
@@ -246,6 +280,7 @@ export function collect({ cwd = process.cwd(), env = {}, now = Date.now, alive =
   addTree(root, true);
   for (const p of Array.isArray(wt.list) ? wt.list : []) addTree(p);
   for (const r of records) addTree(r.data.repo);
+  for (const p of agentFolders) if (typeof p === 'string' && p) addTree(findRepoRoot(p));
 
   for (const tree of trees) {
     for (const slug of taskFolders(tree.path)) {
@@ -262,6 +297,14 @@ export function collect({ cwd = process.cwd(), env = {}, now = Date.now, alive =
     if (!tree || !slug || tree.tasks.some((t) => t.slug === slug)) continue;
     const { events } = readFrom(path.join(tree.path, '.am', slug, 'progress.jsonl'), 0);
     tree.tasks.push({ slug, role: m[1], waiting: false, startedAt: Date.parse(r.data.startedAt), done: doneOf(tree.path, slug, m[1]), news: newsOf(lastEvent(events)), solo: soloOf(tree.path, slug) });
+  }
+  // The parts relay handed to launched sessions; a task that already has a line keeps that one.
+  for (const tree of trees) {
+    for (const slug of taskFolders(tree.path)) {
+      if (tree.tasks.some((t) => t.slug === slug)) continue;
+      const task = relayTask(tree.path, slug, { now, alive });
+      if (task) tree.tasks.push(task);
+    }
   }
   // A live orchestrator run goes under the am-auto:multi task whose stage worker handed it over, else under its working tree.
   const runs = [];
@@ -310,15 +353,29 @@ function runLines(run, indent, t) {
   });
 }
 
+// The line of a relay part.
+function relayLine(task, t) {
+  const head = `  am-auto 작업 ${task.slug} (relay 가 띄운 세션) — `;
+  if (task.relay === 'open') return `${head}시작 대기 중, ${minutes(task.startedAt, t)}분째`;
+  let what = '다음 단계 준비 중';
+  if (task.relay === 'waiting') what = '다른 실행이 끝나기를 기다리는 중';
+  else if (task.relay === 'stage') what = `${ROLE_NAMES[task.role] || task.role} 단계, ${task.minutes}분째${Number.isInteger(task.done) ? ` · ${task.done}단계 완료` : ''}`;
+  return `${head}${what} · 마지막 기록 ${minutes(task.lastAt, t)}분 전`;
+}
+
 /** The Korean report of a snapshot. */
 export function render(snapshot, { now = Date.now } = {}) {
   const trees = (snapshot?.trees || []).filter((t) => t.tasks.length || t.runs?.length);
-  if (!trees.length) return '지금 돌고 있는 am 세션이 없습니다.\n';
+  if (!trees.length) return `${NONE_RUNNING}\n`;
   const t = now();
   const lines = [`세션 보고 (${hhmm(t)})`];
   for (const tree of trees) {
     lines.push(`${tree.path}${tree.current ? ' (현재 작업 트리)' : ''}`);
     for (const task of tree.tasks) {
+      if (task.relay) {
+        lines.push(relayLine(task, t));
+        continue;
+      }
       const role = ROLE_NAMES[task.role] || task.role;
       let line = `  ${task.solo ? 'am-auto:one' : 'am-auto:multi'} 작업 ${task.slug} — ${role} ${task.waiting ? '단계 대기 중' : '단계 세션'}, ${minutes(task.startedAt, t)}분째`;
       if (task.role === 'do' && Number.isInteger(task.done)) line += ` · ${task.done}단계 완료`;
@@ -330,13 +387,27 @@ export function render(snapshot, { now = Date.now } = {}) {
   return `${lines.join('\n')}\n`;
 }
 
-/** The command line. Returns the exit code: 1 for any argument, else 0. */
-export function main(argv, { out = process.stdout, ...opts } = {}) {
+// The folders of the sessions in `claude agents --json`, or null when the list cannot be read.
+async function foldersOfAgents(list, args) {
+  try {
+    const got = await list(args);
+    if (got.spawnError || got.timedOut || got.code !== 0) return null;
+    const { rows } = parseAgents(got.stdout);
+    return rows ? rows.map((r) => r?.cwd).filter((p) => typeof p === 'string') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The command line. Resolves to the exit code: 1 for any argument, else 0 (also when the session list cannot be read). */
+export async function main(argv, { out = process.stdout, cwd = process.cwd(), env = {}, claude = ['claude'], listAgents: list = listAgents, listMs = LIST_AGENTS_MS, ...rest } = {}) {
   if (argv.length) {
     out.write(`${USAGE}\n`);
     return 1;
   }
-  out.write(render(collect(opts), opts));
+  const agentFolders = await foldersOfAgents(list, { claude, cwd, env, timeoutMs: listMs });
+  const report = render(collect({ ...rest, cwd, env, agentFolders: agentFolders ?? [] }), rest);
+  out.write(agentFolders ? report : `${report}${LIST_FAILED}\n`);
   return 0;
 }
 
@@ -350,5 +421,7 @@ const isMain = () => {
 };
 
 if (isMain()) {
-  process.exitCode = main(process.argv.slice(2), { cwd: process.cwd(), env: process.env });
+  main(process.argv.slice(2), { cwd: process.cwd(), env: process.env }).then((code) => {
+    process.exitCode = code;
+  });
 }

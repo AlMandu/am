@@ -18,8 +18,10 @@ Sets up and runs the AD board on this PC for one person. Modes: **상태** (defa
 - Do everything only through `node "${CLAUDE_PLUGIN_ROOT}/scripts/board-setup.mjs" <command>` (call it `setup`). Never edit board.json or the app folder by hand.
 - Pass on every output line in plain Korean. On exit code 1, explain its line and stop that mode; exit code 2 means you called it wrongly, so fix the call.
 - Exception: when `setup config show` prints the stored settings and then ends with 1 (one key fails the check), do not stop, unless that key is not one of the config keys (set and unset refuse it; then explain the line and stop). Ask with AskUserQuestion whether to set that line's key again (for roots, keep the shown entries and change only the failing value; `common` takes only ASCII letters, digits, `.`, `_`, `-`) or to unset it, fix only that key, run `setup config show` again and go on.
+<!-- am:shared:ask:start -->
 - Ask with AskUserQuestion, one question at a time, as a pick from options; put your recommendation first and end its label with "(추천)".
-- Show every file and folder as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII.
+- Show every result, evidence or settings file or folder one per line as a Markdown link: text is the absolute path as Windows writes it, target is its `file:///` URI with `/` separators and percent-encoded spaces and non-ASCII (`[<absolute path>](file:///<encoded path>)`).
+<!-- am:shared:ask:end -->
 - Wrap a value the user gave in double quotes and a JSON value in single quotes. Refuse a value that holds `"`, `` ` ``, `$` or a line break, and ask again.
 - Never end a process yourself; only `setup stop` does that. Never remove an old link registration, a startup item or a settings folder: only pass on what the script reports.
 

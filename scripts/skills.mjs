@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Run from anywhere: node scripts/skills.mjs [--check]
 // The files under shared/ at the repository root are the one source of the text several SKILL.md files share: the
-// common rules block of every am skill and the owner rules of the am-art skills (the am-auto skills' shared flow is read at run time from auto/flow/ instead).
+// common rules block of every am skill, the owner rules of the am-art skills and the question and link rules of the
+// am-art, git-sync and board skills (the am-auto skills' shared flow is read at run time from auto/flow/ instead).
 // No plugin reads shared/ at runtime (it is not shipped): this script writes each source between its markers in every SKILL.md that carries it.
 // Without arguments it rewrites those files; with --check it only lists what differs and exits 1.
 // Every target must hold its marker pair exactly once, and a marker in a file that is not a target of its block stops
@@ -15,6 +16,7 @@ const skill = (dir) => (name) => `${dir}/skills/${name}/SKILL.md`;
 const am = skill('plugin');
 const auto = skill('auto');
 const art = (name) => `art/claude-skills/${name}/SKILL.md`;
+const ART_SKILLS = ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'];
 // Block name -> its source, its marker lines (each on a line of its own) and the SKILL.md files that carry it.
 export const BLOCKS = {
   common: {
@@ -28,7 +30,14 @@ export const BLOCKS = {
     source: 'shared/art.md',
     start: '<!-- am:shared:art:start -->',
     end: '<!-- am:shared:art:end -->',
-    targets: ['ad-review', 'pipe-apply', 'log-compare', 'log-resume'].map(art),
+    targets: ART_SKILLS.map(art),
+  },
+  // How to ask and how to show files, for the skills without the common block; it names no reader (owner, artist or board user).
+  ask: {
+    source: 'shared/ask.md',
+    start: '<!-- am:shared:ask:start -->',
+    end: '<!-- am:shared:ask:end -->',
+    targets: [...ART_SKILLS.map(art), skill('util')('git-sync'), skill('board')('board')],
   },
 };
 // Every SKILL.md under these folders is scanned for markers, targets or not (a missing folder is skipped).
