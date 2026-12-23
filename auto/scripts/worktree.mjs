@@ -1,14 +1,16 @@
 // The git work of am-auto:relay's implementation worktree (the relay of Claude Code and of Codex both use it).
-// The worktree is <repository root>/.claude/worktrees/<owner> on the branch <owner>; <owner> is the task's slug, for a part
-// <owner>-p<k> the parent's. A task of one implementation run is implemented there only, and `merge` brings it into the folder
-// relay runs in (the original folder) as an open merge that its check and commit stages conclude. A part is implemented,
+// The worktree is <repository root>/.claude/worktrees/<owner> on the branch feat/<owner> (a record made by an earlier version
+// keeps its own `branch`, <owner>); <owner> is the task's slug, for a part <owner>-p<k> the parent's. A task of one
+// implementation run is implemented there only, and `merge` brings it into the folder relay runs in (the original folder)
+// as an open merge that its check and commit stages conclude. A part is implemented,
 // checked and fixed there, and `commit` commits it on the branch; after the last part `merge <owner>` brings all of them
 // into the original folder at once, and the parent's check and commit stages conclude that merge.
 //   decide <task>   Decides once whether this task implements in a worktree (`mode` worktree) or in the original folder
 //                   (`original`: the repository has a checked-out submodule, or a task the earlier Codex relay started
 //                   here (relay-base.txt)) and records it. Changes nothing in git.
-//   open <task>     Makes the worktree and its branch at the original folder's HEAD; the next part goes on from the branch as
-//                   it is, without looking at the original folder. A task whose do stage already ran in the original folder
+//   open <task>     Makes the worktree and its branch at the original folder's HEAD, unless the original folder has uncommitted
+//                   changes in files the whole plan or the task's own plan names (a part may have no plan yet); the
+//                   next part goes on from the branch as it is, without looking at the original folder. A task whose do stage already ran in the original folder
 //                   stays there (mode original). For a task that is merged already it prints merged or nothing: the do stage
 //                   to run again is a --fix run. For a part committed already it prints committed.
 //   merge <task>    Commits what the do stage left in the worktree (message .am/<task>/branch-message.txt, with a
@@ -279,7 +281,7 @@ class Run {
       reason: submodule ? `the repository has a checked-out submodule (${submodule})` : codex ? `this task was started in this folder by the earlier Codex way of am-auto:relay (${codex})` : null,
       original: slash(path.resolve(this.cwd)),
       worktree: `${slash(path.resolve(this.cwd))}/${WORKTREE_DIR}/${this.owner}`,
-      branch: this.owner,
+      branch: `feat/${this.owner}`,
       startBranch: null,
       created: false,
       op: null,
@@ -365,7 +367,8 @@ class Run {
     if (!head) throw new Stop('the repository has no commit yet: make a first commit, then run this again');
     const changes = await g.changes(this.cwd);
     this.noStaged(changes);
-    const plan = readText(path.join(this.cwd, '.am', task, 'plan.md')).replaceAll('\\', '/');
+    // 부분은 계획 단계 전에 열리므로 자기 계획이 아직 없을 수 있다: 전체 계획도 함께 본다.
+    const plan = [...new Set([this.owner, task])].map((name) => readText(path.join(this.cwd, '.am', name, 'plan.md'))).join('\n').replaceAll('\\', '/');
     const shared = changes.map((c) => c.path).filter((p) => namesPath(plan, p));
     if (shared.length) throw new Stop('the original folder has uncommitted changes in files the plan names, which the worktree would not have: commit them or put them aside, then run this again', shared);
     if (!rec.created) await this.create(head, branch);
@@ -765,9 +768,10 @@ async function unstageForeign(g, cwd, t) {
 }
 
 /**
- * What a relay stage started with --worktree works on: {worktree, merge, inWorktree, parts, note (commit stage)} or
- * {error}. The do stage (no fix) works in the open worktree (`inWorktree`). A part of the new way is checked and fixed in
- * the worktree while it is open (`inWorktree`); `worktree.mjs commit <part>` commits it, never a commit stage. Otherwise
+ * What a relay stage started with --worktree works on: {worktree, branch (plan stage), merge, inWorktree, parts, note
+ * (commit stage)} or {error}. The plan stage of a part reads the open worktree (`inWorktree`) and its `branch`; the whole
+ * task is planned in the original folder. The do stage (no fix) works in the open worktree (`inWorktree`). A part of the
+ * new way is checked and fixed in the worktree while it is open (`inWorktree`); `worktree.mjs commit <part>` commits it, never a commit stage. Otherwise
  * the check stage, `do --fix` and the commit stage need this task's merge, open or already committed (`merge`: whether it
  * is open); for the owner of parts that is the one merge of all of them (`parts`). The last push (commit with push) needs
  * only the record.
@@ -775,6 +779,7 @@ async function unstageForeign(g, cwd, t) {
 export async function stageWorktree(cwd, task, { stage, fix = false, push = false, env = process.env, gitMs = GIT_MS }) {
   const who = taskOwner(cwd, task);
   if (who.error) return { error: who.error };
+  if (stage === 'plan' && who.owner === task) return { error: `--worktree: the plan stage takes a part only; the whole task ${task} is planned in the original folder, so start its plan stage without --worktree` };
   const rec = readWorktree(path.join(cwd, '.am', who.owner));
   if (!rec) return { error: `--worktree: no .am/${who.owner}/${WORKTREE_FILE}; run worktree.mjs open ${task} first` };
   if (rec.trial) return { error: `--worktree: the temporary merge of ${rec.trial.task} is open in the original folder; run worktree.mjs untrial ${rec.trial.task} first` };
@@ -783,12 +788,14 @@ export async function stageWorktree(cwd, task, { stage, fix = false, push = fals
   const isPart = who.owner !== task;
   const end = !isPart && Object.entries(rec.tasks ?? {}).some(([name, x]) => name !== task && x?.mode === 'worktree');
   if (end && !t && rec.mode === 'worktree') return { error: `--worktree: the parts of ${task} are not merged into the original folder yet; run worktree.mjs merge ${task} first` };
+  // 아직 열지 않은 부분을 --worktree 없이 계획하면 앞 부분이 없는 옛 코드를 보게 되므로 open 을 먼저 시킨다.
+  if (stage === 'plan' && rec.mode === 'worktree' && !t) return { error: `--worktree: ${task} has no worktree yet; run worktree.mjs open ${task} first` };
   if (rec.mode !== 'worktree' || t?.mode !== 'worktree') return { error: `--worktree: ${task} is not implemented in a worktree, so start its stages without --worktree` };
   const gone = () => !existsSync(path.join(rec.worktree, '.git'));
-  if (stage === 'do' && !fix) {
+  if (stage === 'plan' || (stage === 'do' && !fix)) {
     if (t.state !== 'open') return { error: `--worktree: the implementation of ${task} is already ${t.state === 'committed' ? 'committed on the branch' : 'merged'} (${t.state})` };
     if (gone()) return { error: `--worktree: the worktree ${rec.worktree} is gone` };
-    return { worktree: rec.worktree, merge: false, inWorktree: true };
+    return { worktree: rec.worktree, ...(stage === 'plan' ? { branch: rec.branch } : {}), merge: false, inWorktree: true };
   }
   if (isPart && (t.state === 'open' || t.state === 'committed')) {
     if (stage === 'commit') return { error: `--worktree: a part is committed with worktree.mjs commit ${task}, not by a commit stage` };
@@ -876,10 +883,11 @@ const someOf = (files) => `${files.slice(0, 20).join(', ')}${files.length > 20 ?
  * What changed outside .am/ in the original folder during a stage that works in the worktree only: {files, reasons, notice, lost}.
  * `files` are the paths that differ from the snapshot plus those committed since the recorded HEAD (a record without
  * `head` skips that). A path the task's plan.md or do-result.md names (every path when plan.md cannot be read or is empty)
- * is a reason, and so is a HEAD that does not follow the recorded one; other paths are only the `notice`. `lost` tells of
+ * is a reason, and so is a HEAD that does not follow the recorded one; other paths are only the `notice`. After a plan
+ * stage that left no plan.md the plan of `owner`, the whole task, is judged by instead. `lost` tells of
  * recorded changes that are gone, not committed and of other content, as the user's work may have been reverted.
  */
-async function strayChanges(g, cwd, task, record, { was, differ, gone }) {
+async function strayChanges(g, cwd, task, owner, record, { was, differ, gone }) {
   const reasons = [];
   let committed = [];
   if (record.head) {
@@ -889,13 +897,15 @@ async function strayChanges(g, cwd, task, record, { was, differ, gone }) {
   }
   const files = [...new Set([...differ, ...committed])].sort();
   const during = `appeared, changed or vanished during the ${record.stage} stage, which works in the worktree only`;
-  const own = (name) => readText(path.join(cwd, '.am', task, name));
-  const plan = own('plan.md');
-  if (files.length && !plan.trim()) reasons.push(`files of the original folder outside .am/ ${during}, and .am/${task}/plan.md cannot be read or is empty, so whether they are this task's is unknown`);
+  const textOf = (slug, name) => readText(path.join(cwd, '.am', slug, name));
+  // 계획을 쓰지 못하고 끝난 계획 단계는 전체 계획으로 판정한다.
+  const from = record.stage === 'plan' && !textOf(task, 'plan.md').trim() ? owner : task;
+  const plan = textOf(from, 'plan.md');
+  if (files.length && !plan.trim()) reasons.push(`files of the original folder outside .am/ ${during}, and .am/${from}/plan.md cannot be read or is empty, so whether they are this task's is unknown`);
   else {
-    const text = `${plan}\n${own('do-result.md')}`.replaceAll('\\', '/');
+    const text = `${plan}\n${textOf(task, 'do-result.md')}`.replaceAll('\\', '/');
     const named = files.filter((f) => namesPath(text, f));
-    if (named.length) reasons.push(`files of the original folder outside .am/ that this task's plan.md or do-result.md names ${during}: ${named.join(', ')}`);
+    if (named.length) reasons.push(`files of the original folder outside .am/ that ${from === task ? "this task's plan.md or do-result.md" : `the whole task's plan .am/${from}/plan.md`} names ${during}: ${named.join(', ')}`);
   }
   // 내용이 그대로면 (새로 무시된 파일 등) 되돌려진 것이 아니다.
   const undone = gone.filter((f) => !committed.includes(f) && fileHash(path.join(cwd, f)) !== was[f].split(' ').pop());
@@ -926,7 +936,7 @@ export async function settleState(cwd, task, record, { env = process.env, gitMs 
   let notice = null;
   let undone = null;
   if (record.inWorktree === true) {
-    const stray = await strayChanges(g, cwd, task, record, { was, differ: files, gone: Object.keys(was).filter((f) => !(f in now)) });
+    const stray = await strayChanges(g, cwd, task, who.owner ?? task, record, { was, differ: files, gone: Object.keys(was).filter((f) => !(f in now)) });
     ({ files, notice, lost: undone } = stray);
     reasons.push(...stray.reasons);
   }

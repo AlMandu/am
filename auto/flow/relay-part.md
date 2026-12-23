@@ -13,7 +13,7 @@ The request hands this session one part of a larger task: run its stages here as
 3. Stages: read `flow/stage-agents.md` beside this file and follow its `## Stage agents (Claude Code)` section for the slug `<part>` alone, with these changes:
    - `${CLAUDE_PLUGIN_ROOT}` there means the plugin root above. Do not read `flow/run.md` or any skill file; its single-session fallback does not apply (step 2 took its place).
    - Begin with its resume rule for `<part>`; `.am/<part>/request.md` already exists.
-   - Read `flow/relay-worktree.md` beside this file too and follow its `## Worktree stages` section for `<part>` (not its other sections): the implementation, the check and the fixes run in a worktree, its `commit` commits the part on the branch there, and nothing comes into this folder (except for a part merged before that flow). Where it differs from the stage agents section, it wins.
+   - Read `flow/relay-worktree.md` beside this file too and follow its `## Worktree stages` section for `<part>` (not its other sections): the plan is made from the code in a worktree, the implementation, the check and the fixes run there, its command `commit` commits the part on the branch there, and nothing comes into this folder (except for a part merged before that flow). Where it differs from the stage agents section, it wins.
    - Every `start` gets `--part --dispatch <id>`, `--fix` where that section says and `--worktree` where the worktree section says, never `--push`: the session that sent the request pushes once after the last part.
    - Call the Agent tool in the foreground, never in the background, and wait for its result. If it still runs in the background, wait for its completion notice and do nothing else meanwhile.
    - Never switch to the parent slug, and never go on to another part or to a Parts loop.
@@ -22,6 +22,6 @@ The request hands this session one part of a larger task: run its stages here as
    - a stage ends `NEEDS_DECISION`, or on resume `card` prints an open card: do not ask (the sender asks the user), and write `NEEDS_DECISION` with that stage; `card` ending with exit code 2 runs that stage again as that section says;
    - a stage ends `BLOCKED`, or `failed` after its one retry, or the check stage ends `BLOCK` after the run with `--fix`;
    - `start` prints an `error`: write `failed` with that stage;
-   - a worktree command prints `stopped`: write `failed` with the stage `do` for `open`, `check` for `merge`, `trial` and `untrial`, `commit` for `commit`, and for `decide` the stage it came before;
+   - a worktree command prints `stopped`: write `failed` with the stage `check` for `merge`, `trial` and `untrial`, `commit` for `commit`, and for `open` (`plan` or `do`) and `decide` the stage it came before;
    - any other stop of that section: that stage and the status it last ended with.
    It prints one JSON line `{recorded, reason}`. Then end with one line: the part, the stage and the status, or, if `recorded` is false, its `reason`.

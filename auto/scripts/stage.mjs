@@ -469,7 +469,8 @@ function trialRule(slug, root, ownRoot, codex = false) {
 }
 
 /**
- * The extra rules of an am-auto:relay stage started with --worktree (agent-stage.mjs): do implements in the worktree `dir`;
+ * The extra rules of an am-auto:relay stage started with --worktree (agent-stage.mjs): plan (a part's) reads the code of the
+ * worktree `dir` and of its `branch`, where the earlier parts are, and writes under `root`/.am/ only; do implements in `dir`;
  * do --fix, check and commit work in the repository folder `root`, where the branch is merged and not committed (`merge`:
  * still open); commit with push only pushes what the earlier stages committed, judging the gate by the task's check.md and
  * reply-commit.md and by those of each part folder that has a reply-commit.md (a part checked and committed in `root`).
@@ -480,13 +481,19 @@ function trialRule(slug, root, ownRoot, codex = false) {
  * guard enforces what it can. With `codex` the same rules are worded for a Codex subagent (agent-stage.mjs rules): no stage
  * hook guards it, so the text names what not to do instead of what is refused.
  */
-export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, ownRoot = OWN_ROOT, codex = false } = {}) {
+export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, branch = null, ownRoot = OWN_ROOT, codex = false } = {}) {
   // Codex 문구는 훅이 없으므로 거절 대신 하지 말 일을 적는다. 다른 문장만 여기서 고른다.
   // 커밋 단계(restore)는 머지를 커밋으로 닫으므로 "Keep the merge open" 없이 금지 목록만 둔다.
   const elsewhere = codex ? 'Change no file anywhere else.' : 'Every other place is refused by the am stage hook.';
   const writeTool = codex ? 'with your file-editing tool' : 'with the Write tool';
   const keepMerge = codex ? 'Keep the merge open: do not run git merge (also `git merge --abort`), reset, restore, stash, rebase, clean or checkout, and do not commit chosen paths (`git commit <paths>`).' : 'Keep the merge open: git merge, restore, rebase and clean are refused.';
   const restore = codex ? 'While the merge is open, do not run git merge (also `git merge --abort`), reset, restore, stash, rebase, clean or checkout, and do not commit chosen paths (`git commit <paths>`).' : '`git restore` is refused while the merge is open.';
+  // 부분의 계획: 앞 부분은 워크트리의 브랜치에만 있다. 훅이 다른 폴더의 명령을 거절하므로 읽기 도구와 브랜치 이름으로 본다.
+  if (stage === 'plan') return `- Worktree: this part is implemented in the git worktree ${dir}, on the branch ${branch}, not in the repository folder ${root}, and the work of the earlier parts is only there. Read the project's files under ${dir}, by their absolute paths, and always give Grep and Glob (or any other search) that folder as the path: a search in ${root} finds the old code without the earlier parts.
+- Run every command from the repository root ${root}. \`git status\`, \`git diff\`, \`git log\` and \`git ls-files\` do not show the earlier parts there: use \`git log ${branch} --\` for their commits and \`git diff HEAD ${branch} --\` for their changes.
+- In plan.md write each file of the project by its path from the repository root (such as \`src/a.js\`), never by an absolute path under ${dir}: the later checks do not recognize a file named that way.
+- Write only in ${root}/.am/${slug}/; the worktree has no .am/ folder, and this stage changes nothing in it. ${elsewhere} Run the skill's second-opinion commands as they are given, from the repository root, with the brief as .am/${slug}/opinion-<round>.md, and say in the brief that the code to read is under ${dir}.
+`;
   // 워크트리에서 일하는 단계(do, inWorktree 인 check 와 do --fix)가 함께 쓰는 줄들.
   const where = (verb, source) => `- Worktree: ${verb} in the git worktree ${dir}, not in the repository folder ${root}. Every path ${source} gives for a file of the project means that file under ${dir}: read and edit it there, by its absolute path. Paths that start with .am/ always mean ${root}/.am/; the worktree has no .am/ folder. ${elsewhere}\n`;
   const shell = codex
@@ -522,7 +529,7 @@ ${parts ? '- The branch holds one commit per part: the message describes the who
 
 /**
  * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
- * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts}) the worktreeRule, and
+ * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch}) the worktreeRule, and
  * last the status line with this run's runId.
  */
 export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT, worktree = null } = {}) {

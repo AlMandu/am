@@ -393,6 +393,16 @@ test('relay check and do --fix with inWorktree: the worktree rules of the do sta
   commit.done();
 });
 
+test('relay plan stage of a part (inWorktree): it reads the branch from the root and writes only in its .am folder', () => {
+  const s = relaySetup('plan', { inWorktree: true });
+  for (const f of ['.am/task/plan.md', '.am/task/opinion-1.md']) assert.equal(s.write(f), 'allow', f);
+  for (const c of ['git log feat/task --', 'git diff HEAD feat/task --', 'git log task --', 'git status']) assert.equal(s.bash(c), 'allow', c);
+  for (const name of OUTSIDE) assert.equal(s.bash(`node "${PLUGIN}/scripts/${name}" .am/task/opinion-1.md`), 'allow', name);
+  for (const f of [path.join(s.wt, 'src/a.js'), 'src/a.js', '.am/other/plan.md', '.am/task/worktree.json']) assert.equal(s.write(f), 'deny', f);
+  for (const c of [`cd "${s.worktree}" && git log`, `git -C ${s.worktree} log`, `git -C "${s.worktree}" log`]) assert.equal(s.bash(c), 'deny', c);
+  s.done();
+});
+
 test('a commit message file is checked when it is written: a subject of at most 150 characters, then an empty line', () => {
   for (const [name, s, file] of [
     ['commit', setup('commit'), 'commit-message.txt'],
