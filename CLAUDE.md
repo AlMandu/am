@@ -1,6 +1,6 @@
 # am plugin repository
 
-Lightweight plan/do/check/commit workflow plugin for Claude Code and Codex CLI. The repository root is the marketplace (`.claude-plugin/marketplace.json`) and lists six plugins, each installed into users' caches on its own: `plugin/` is `am` (plan, do, check, commit, the commit gate, the second opinion), `auto/` is `am-auto` (depends on am: the unattended run skills agent and relay for both tools, and, Claude Code only, the sessions report, stage agents, and the stage runner that no skill calls now), `util/` is `am-util` (land, update-branch, tidy-commits, git-sync), `art/` is `am-art` (art skills; Claude Code and Codex see different skill folders), `orchestrator/` is `am-orchestrator` (Claude Code only, runs the am skills task by task over a design document) and `board/` is `am-board` (Claude Code only, needs Python: the AD board server, its setup script and the board skill).
+Lightweight plan/do/check/commit workflow plugin for Claude Code and Codex CLI. The repository root is the marketplace (`.claude-plugin/marketplace.json`) and lists six plugins, each installed into users' caches on its own: `plugin/` is `am` (plan, do, check, commit, the commit gate, the second opinion), `auto/` is `am-auto` (depends on am: the unattended run skills agent and relay for both tools, and, Claude Code only, the sessions report, stage agents, and the stage runner that no skill calls now), `util/` is `am-util` (land, update-branch, tidy-commits, worktree, git-sync), `art/` is `am-art` (art skills; Claude Code and Codex see different skill folders), `orchestrator/` is `am-orchestrator` (Claude Code only, runs the am skills task by task over a design document) and `board/` is `am-board` (Claude Code only, needs Python: the AD board server, its setup script and the board skill).
 
 The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rules every change needs and an index into that file.
 
@@ -24,7 +24,7 @@ The full maintainer rules live in `CLAUDE.full.md`. This file keeps only the rul
 Before editing files in an area below, read its entry in `CLAUDE.full.md`; keep that file current (see its header). Entries are named as "section, bullet label".
 - `auto/hooks/stage-hook.mjs`, `stage-guard.mjs`, `auto/hooks/hooks.json`, `auto/scripts/agent-stage.mjs` -> Rules, `Stage guard:`
 - `auto/hooks/handover.mjs` (`findCore`, `AM_MIN_VERSION`); any am skill file, am:do's done mark, the plan skeleton, `codex-opinion.mjs`, `antigravity-opinion.mjs` or plugin.json `name`/`version` -> Rules, `Core lookup:`
-- `auto/flow/`, the `## Parts` lines, skill size limits and skill homes -> Rules, `Skills:`
+- `auto/flow/`, the `## Parts` lines, the `## Back to the backup` sections of update-branch and tidy-commits, skill size limits and skill homes -> Rules, `Skills:`
 - `auto/flow/run.md`'s rules for running without stops -> also Rules, `Stage sessions:` and the Orchestrator plugin section's bullet beginning `Its rules for running without a user`
 - `plugin/agents/`, `auto/agents/`, `scripts/second-opinion.md` -> Rules, `Second opinion:`; `codex-opinion.mjs`, `antigravity-opinion.mjs`, `claude-opinion.mjs`, `opinion-in-codex.md` -> Rules, `Codex second opinion (and Antigravity):`
 - `models.json`, `scripts/models.mjs`, skill frontmatter -> Rules, `Model and effort:` and `One source for model and effort:`
