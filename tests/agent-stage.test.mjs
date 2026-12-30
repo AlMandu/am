@@ -18,6 +18,8 @@ import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OWN = path.join(REPO, 'auto'); // am-auto: stage agents, claude-opinion
 const AM = path.join(REPO, 'plugin'); // the core am: skills
+// main 의 머지를 열린 채 남긴다: 옛 버전의 머지나 git 훅이 커밋을 거절한 머지와 같다.
+const KEEP_OPEN = ['config', 'branch.main.mergeOptions', '--no-ff --no-commit'];
 const LIVE = 101;
 const OTHER = 103;
 const DEAD = 102;
@@ -233,6 +235,7 @@ test('start --worktree: the record names the worktree and the open merge, and th
   assert.match((await run(repo, ['start', 'check', 'demo', '--worktree'])).json.error, /not merged into the original folder/);
   writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
   git(worktree, 'commit', '-q', '-am', 'feat: x');
+  git(dir, ...KEEP_OPEN);
   assert.equal((await tree('merge')).state, 'merged');
   for (const args of [['do', 'demo', '--fix', '--worktree'], ['check', 'demo', '--worktree'], ['commit', 'demo', '--worktree']]) {
     const s = await go(...args);
@@ -337,6 +340,7 @@ test('rules --codex: the Codex rules file and the original folder before the sta
   writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
   git(worktree, 'commit', '-q', '-am', 'feat: x');
   const branchCommit = git(worktree, 'rev-parse', 'HEAD');
+  git(dir, ...KEEP_OPEN);
   assert.equal((await tree('merge')).state, 'merged');
   writeFileSync(path.join(dir, 'b.txt'), 'B\n');
   const head = git(dir, 'rev-parse', 'HEAD');
@@ -355,6 +359,31 @@ test('rules --codex: the Codex rules file and the original folder before the sta
   assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), branchCommit);
   assert.ok(!existsSync(path.join(dir, '.git', 'am-stage-index')), 'the temporary index is removed');
   noStageFiles(dir);
+});
+
+test('a task whose work is committed by merge: start --worktree and rules --codex give its stages the same range', async (t) => {
+  const { repo, dir, git, tree, root } = gitRepo(t);
+  const base = git(dir, 'rev-parse', 'HEAD');
+  const { worktree } = await tree('open');
+  writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
+  git(worktree, 'commit', '-q', '-am', 'feat: x');
+  const { commit } = await tree('merge');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), commit);
+  const range = { base, commit };
+  for (const [stage, ...flags] of [['check'], ['do', '--fix'], ['commit']]) {
+    const fix = flags.includes('--fix');
+    const c = await codexRun(repo, ['rules', stage, 'demo', ...flags, '--codex']);
+    assert.equal(c.json.error, null);
+    const codex = read(dir, c.json.rules);
+    assert.equal(codex, worktreeRule(stage, 'demo', { dir: worktree, root, merge: false, fix, range, ownRoot: OWN, codex: true }), stage);
+    const s = await run(repo, ['start', stage, 'demo', ...flags, '--worktree']);
+    assert.equal(s.json.error, null);
+    const claude = read(dir, s.json.rules);
+    assert.equal(claude, agentRules(stage, 'demo', { fix, runId: s.json.runId, ownRoot: OWN, worktree: { dir: worktree, root, merge: false, range } }), stage);
+    for (const text of [codex, claude]) assert.ok(text.includes(`\`git diff ${base} ${commit}\``), stage);
+    await run(repo, ['end', 'demo', s.json.runId, 'BLOCKED']);
+    for (const name of [AGENT_RECORD, 'progress.jsonl']) rmSync(path.join(dir, '.am', 'demo', name));
+  }
 });
 
 test('rules --codex: refusals and waits write nothing; bad arguments print the usage', async (t) => {
@@ -501,6 +530,7 @@ test('rules --codex and rules merge: the wait before a merge, and no wait while 
   noOther();
   writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
   git(worktree, 'commit', '-q', '-am', 'feat: x');
+  git(dir, ...KEEP_OPEN);
   assert.equal((await tree('merge')).state, 'merged');
   // The merge open: fine alone, an error with another run or a held lock.
   assert.deepEqual(await kept(mergeCmd), free);
@@ -760,6 +790,7 @@ test('settle --codex: the merge open before a check or commit stage must stay op
     const { worktree } = await g.tree('open');
     writeFileSync(path.join(worktree, 'a.txt'), 'A\n');
     g.git(worktree, 'commit', '-q', '-am', 'feat: x');
+    g.git(g.dir, ...KEEP_OPEN);
     assert.equal((await g.tree('merge')).state, 'merged');
     assert.equal((await codexRun(g.repo, ['rules', stage, 'demo', '--codex'])).json.error, null);
     const rec = JSON.parse(read(g.dir, '.am/demo/codex-stage.json'));

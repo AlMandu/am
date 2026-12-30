@@ -256,7 +256,7 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   // rules 파일이 다른 글보다 먼저이고 이긴다: 메시지와 에이전트 글 두 곳.
   for (const t of [driver, agents]) for (const s of ['Read it before anything else', 'Work from the repository root']) assert.ok(t.includes(s), s);
   assert.ok(driver.includes('Rules file: <path>. Read it before anything else;'), 'the message line');
-  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user', '`git diff --name-only HEAD...MERGE_HEAD`']) assert.ok(agents.includes(s), s);
+  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user', '`git diff --name-only HEAD...MERGE_HEAD`', 'conclude it only when your rules file says that it is this task\'s merge; otherwise commit nothing, write that in your report and end with `BLOCKED`']) assert.ok(agents.includes(s), s);
   // 커밋 메시지 형식은 stage.mjs 의 문장과 글자까지 같다.
   const { MESSAGE_FORM } = await import('../auto/scripts/stage.mjs');
   assert.ok(agents.split('\n- `commit`: ')[1].split('\n')[0].includes(`${MESSAGE_FORM} This form comes before the message step (step 4) of the am:commit skill.`), 'the message form');

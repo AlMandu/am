@@ -88,14 +88,19 @@ async function runPart(dir, k, files) {
   implement(dir, files, task);
   return (await good(dir, 'commit', task, 'committed')).commit;
 }
-/** One implementation run: open, implement, merge, the commit stage's commit, sync. Returns the merge commit. */
+/** One implementation run whose commit stage has nothing to do: open, implement, merge, sync. Returns the landed commit. */
 async function runWhole(dir, files) {
   await good(dir, 'open', 'demo', 'open');
   implement(dir, files);
   await good(dir, 'merge', 'demo', 'merged');
-  git(dir, 'commit', '-q', '-m', 'feat: all');
   return (await good(dir, 'sync', 'demo', 'synced')).commit;
 }
+/**
+ * Merges on main stay open from here on, whatever the command: as a merge of an earlier version, or one whose commit a git
+ * hook refused, is left.
+ */
+const keepOpen = (dir) => git(dir, 'config', 'branch.main.mergeOptions', '--no-ff --no-commit');
+const parentsOf = (dir, ref = 'HEAD') => git(dir, 'rev-list', '--parents', '-1', ref).split(' ').slice(1);
 const firstParents = (dir) => git(dir, 'log', '--first-parent', '--format=%s').split('\n');
 
 test('arguments, names and owners', async (t) => {
@@ -117,7 +122,7 @@ test('arguments, names and owners', async (t) => {
   assert.match((await run(dir, 'commit', 'demo')).error, /takes a part's slug/);
 });
 
-test('one implementation run: the original folder stays clean while it runs, then one merge commit, and nothing is left', async (t) => {
+test('one implementation run: the original folder stays clean while it runs, then its commit is there at once, and nothing is left', async (t) => {
   const dir = makeRepo(t);
   const start = git(dir, 'rev-parse', 'HEAD');
   const opened = await good(dir, 'open', 'demo', 'open');
@@ -133,15 +138,21 @@ test('one implementation run: the original folder stays clean while it runs, the
   put(dir, 'user.txt', 'mine\n');
   put(dir, 'untracked.txt', 'mine\n');
   const merged = await good(dir, 'merge', 'demo', 'merged');
-  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), merged.commit);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), start, 'not committed');
+  // The branch of the original folder did not move: a fast-forward, with no merge commit.
+  assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), merged.commit);
+  assert.deepEqual(parentsOf(dir), [start]);
   assert.equal(read(dir, 'a.txt'), 'A\n');
   assert.equal(read(dir, 'user.txt'), 'mine\n');
-  assert.equal((await good(dir, 'merge', 'demo', 'merged')).commit, merged.commit, 'run again');
-  // Not concluded yet.
-  assert.match((await run(dir, 'sync', 'demo')).error, /still open/);
-  assert.match(record(dir).error.text, /still open/);
-  git(dir, 'commit', '-q', '-m', 'feat: all');
+  const { landed, ...entry } = record(dir).tasks.demo;
+  assert.deepEqual(entry, { mode: 'worktree', state: 'merged', branchCommit: merged.commit, base: start });
+  assert.equal(landed.commit, merged.commit);
+  assert.ok(Math.abs(Date.now() - landed.t) < 10 * 60000);
+  assert.equal(read(dir, '.am/demo/commits.md'), `${merged.commit} feat: work of demo\n`);
+  const again = await good(dir, 'merge', 'demo', 'merged');
+  assert.deepEqual([again.commit, again.notice], [merged.commit, null], 'run again');
+  assert.deepEqual(record(dir).tasks.demo.landed, landed);
+  assert.equal(read(dir, '.am/demo/commits.md'), `${merged.commit} feat: work of demo\n`);
   const synced = await good(dir, 'sync', 'demo', 'synced');
   assert.equal(record(dir).error, null);
   assert.equal(synced.commit, git(dir, 'rev-parse', 'HEAD'));
@@ -152,7 +163,7 @@ test('one implementation run: the original folder stays clean while it runs, the
   await good(dir, 'close', 'demo', 'closed');
   assert.ok(!existsSync(wtOf(dir)), 'removed although it held an ignored file');
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
-  assert.deepEqual(firstParents(dir), ['feat: all', 'start']);
+  assert.deepEqual(firstParents(dir), ['feat: work of demo', 'start']);
   assert.deepEqual(git(dir, 'status', '--porcelain').split('\n'), ['M user.txt', '?? untracked.txt']);
   await good(dir, 'close', 'demo', 'closed');
   // A closed record starts over, also when the task has run in a worktree before.
@@ -208,7 +219,6 @@ test('the branch is feat/<slug>; a record of an earlier version keeps its branch
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'demo\nmain');
   implement(dir, { 'a.txt': 'A\n' });
   await good(dir, 'merge', 'demo', 'merged');
-  git(dir, 'commit', '-q', '-m', 'feat: all');
   assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, git(dir, 'rev-parse', 'refs/heads/demo'));
   await good(dir, 'close', 'demo', 'closed');
   assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
@@ -396,7 +406,9 @@ test('merge: a conflict leaves the original folder as it was; the branch takes t
   await good(dir, 'merge', 'demo', 'merged');
   assert.doesNotMatch(git(dir, 'log', '-1', '--format=%B', BRANCH), /Conflicts/);
   assert.equal(read(dir, 'a.txt'), 'both\n');
-  git(dir, 'commit', '-q', '-m', 'feat: all');
+  // The branch holds main now, so it is fast-forwarded: both of its own commits are recorded, main's is not.
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', BRANCH));
+  assert.deepEqual(read(dir, '.am/demo/commits.md').trim().split('\n').map((l) => l.slice(41)), ['feat: work of demo', `Merge branch 'main' into ${BRANCH}`]);
   await good(dir, 'sync', 'demo', 'synced');
 });
 
@@ -414,10 +426,130 @@ test('merge: an uncommitted change in a merged file, staged changes and an undon
   assert.deepEqual(staged.files, ['b.txt']);
   git(dir, 'restore', '--staged', '--worktree', 'b.txt');
   await good(dir, 'merge', 'demo', 'merged');
-  git(dir, 'merge', '--abort');
-  assert.match((await run(dir, 'sync', 'demo')).error, /no merge commit with the parents/);
+  const landed = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+  assert.match((await run(dir, 'sync', 'demo')).error, /was not found on main[\s\S]*run `merge demo` to merge it again/);
   await good(dir, 'merge', 'demo', 'merged');
   assert.equal(read(dir, 'b.txt'), 'B\n');
+  assert.equal(record(dir).tasks.demo.landed.commit, landed);
+  assert.equal(read(dir, '.am/demo/commits.md'), `${landed} feat: work of demo\n`, 'the same commit is recorded once');
+  // Undone once more, and main moved meanwhile: the new merge commit takes its place.
+  git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'user');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(record(dir).tasks.demo.landed.commit, git(dir, 'rev-parse', 'HEAD'));
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, git(dir, 'rev-parse', 'HEAD'));
+});
+
+test('merge of one implementation run: a branch that moved gets a merge commit at once; an interrupted call and fixes on top go on', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  put(dir, 'user.txt', 'user 2\n');
+  git(dir, 'commit', '-q', '-am', 'user');
+  const moved = git(dir, 'rev-parse', 'HEAD');
+  put(dir, '.am/demo/commits.md', 'an earlier line');
+  const { commit: tip } = await good(dir, 'merge', 'demo', 'merged');
+  const merge = git(dir, 'rev-parse', 'HEAD');
+  assert.deepEqual(parentsOf(dir), [moved, tip]);
+  assert.equal(git(dir, 'log', '-1', '--format=%s'), `Merge branch '${BRANCH}'`);
+  const listed = `an earlier line\n${merge} Merge branch '${BRANCH}'\n`;
+  assert.equal(read(dir, '.am/demo/commits.md'), listed);
+  assert.equal(record(dir).tasks.demo.landed.commit, merge);
+  // As if the call had been killed right after git committed: no landed, no lines.
+  const cut = record(dir);
+  delete cut.tasks.demo.landed;
+  cut.tasks.demo.state = 'merging';
+  cut.op = { name: 'merge', task: 'demo' };
+  put(dir, '.am/demo/worktree.json', JSON.stringify(cut));
+  put(dir, '.am/demo/commits.md', 'an earlier line\n');
+  const again = await good(dir, 'merge', 'demo', 'merged');
+  assert.deepEqual([again.commit, again.notice], [tip, null]);
+  const { state, landed, base } = record(dir).tasks.demo;
+  assert.deepEqual([state, landed.commit, base, record(dir).op], ['merged', merge, moved, null]);
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(read(dir, '.am/demo/commits.md'), listed);
+  // The commit stage's commit of a fix is not the task's landed commit.
+  put(dir, 'a.txt', 'A fixed\n');
+  git(dir, 'commit', '-q', '-am', 'fix: after the check');
+  assert.deepEqual((await stageWorktree(dir, 'demo', { stage: 'check' })).range, { base: moved, commit: merge });
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, merge);
+  assert.deepEqual(record(dir).merges, [{ task: 'demo', commit: merge, base: moved, branchCommit: tip }]);
+  await good(dir, 'close', 'demo', 'closed');
+  assert.equal(git(dir, 'branch', '--format=%(refname:short)'), 'main');
+});
+
+test('merge of one implementation run follows merge.ff: only stops at a branch that moved, false always makes a merge commit', async (t) => {
+  const only = makeRepo(t);
+  await good(only, 'open', 'demo', 'open');
+  implement(only, { 'a.txt': 'A\n' });
+  git(only, 'commit', '-q', '--allow-empty', '-m', 'user');
+  git(only, 'config', 'merge.ff', 'only');
+  const head = git(only, 'rev-parse', 'HEAD');
+  const r = await run(only, 'merge', 'demo');
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /git did not merge the branch into the original folder: [\s\S]*fast-forward/);
+  assert.deepEqual([git(only, 'rev-parse', 'HEAD'), git(only, 'status', '--porcelain'), read(only, 'a.txt')], [head, '', 'a\n']);
+  assert.deepEqual([record(only).tasks.demo.state, 'landed' in record(only).tasks.demo], ['open', false]);
+  assert.ok(!existsSync(path.join(only, '.am/demo/commits.md')));
+  // With the start branch merged in the worktree it goes on.
+  git(wtOf(only), 'merge', '-q', '--no-ff', '-m', 'main', 'main');
+  await good(only, 'merge', 'demo', 'merged');
+
+  const never = makeRepo(t);
+  await good(never, 'open', 'demo', 'open');
+  implement(never, { 'a.txt': 'A\n' });
+  git(never, 'config', 'merge.ff', 'false');
+  const start = git(never, 'rev-parse', 'HEAD');
+  const { commit } = await good(never, 'merge', 'demo', 'merged');
+  assert.deepEqual(parentsOf(never), [start, commit]);
+  assert.equal((await good(never, 'sync', 'demo', 'synced')).commit, git(never, 'rev-parse', 'HEAD'));
+});
+
+test('merge of one implementation run: a git hook that refuses the merge commit leaves the merge open, and it goes on', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'user');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  const hook = path.join(dir, '.git', 'hooks', 'pre-merge-commit');
+  put(dir, '.git/hooks/pre-merge-commit', '#!/bin/sh\necho "no merges" >&2\nexit 1\n');
+  chmodSync(hook, 0o755);
+  const r = await run(dir, 'merge', 'demo');
+  assert.equal(r.state, 'stopped');
+  assert.match(r.error, /the merge is open in the original folder, but git reported a problem: [\s\S]*no merges/);
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  const { commit } = await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), commit);
+  assert.ok(!('landed' in record(dir).tasks.demo));
+  assert.ok(!existsSync(path.join(dir, '.am/demo/commits.md')), 'the commit stage writes its commit');
+  assert.deepEqual(await stageWorktree(dir, 'demo', { stage: 'check' }), { worktree: slash(wtOf(dir)), merge: true });
+  // The commit stage concludes it, with the hook content.
+  rmSync(hook);
+  assert.match((await run(dir, 'sync', 'demo')).error, /still open/);
+  git(dir, 'commit', '-q', '-m', 'feat: all');
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, git(dir, 'rev-parse', 'HEAD'));
+});
+
+test('merge of one implementation run: a commit the user makes right before git merges does not end as "changed no file"', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  let user = null;
+  const rename = (from, to) => {
+    renameSync(from, to);
+    if (user || !to.endsWith('worktree.json') || record(dir).tasks.demo.state !== 'merging') return;
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'user');
+    user = git(dir, 'rev-parse', 'HEAD');
+  };
+  const r = await runWith(dir, { rename }, 'merge', 'demo');
+  assert.deepEqual([r.state, r.error], ['merged', null]);
+  assert.ok(user);
+  assert.deepEqual(parentsOf(dir), [user, r.commit]);
+  const merge = git(dir, 'rev-parse', 'HEAD');
+  assert.deepEqual([record(dir).tasks.demo.base, record(dir).tasks.demo.landed.commit], [user, merge]);
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, merge);
 });
 
 test('merge: secret-looking files, new files the result does not name, a missing message and a refusing git hook stop it', async (t) => {
@@ -652,6 +784,7 @@ test('a collapse of an earlier version that stopped halfway is undone by merge a
 
 test('the commit stage keeps a file the merge moved by a rename on the other side', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
   put(dir, 'old/x.txt', Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join(''));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'old');
@@ -700,6 +833,8 @@ test('close: a folder git no longer knows does not keep the branch', async (t) =
 
 test('stageWorktree: each stage started with --worktree gets its folder only in the right state', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
+  const start = git(dir, 'rev-parse', 'HEAD');
   const at = (stage, o = {}) => stageWorktree(dir, 'demo', { stage, ...o });
   assert.match((await at('do')).error, /no \.am\/demo\/worktree\.json/);
   await good(dir, 'open', 'demo', 'open');
@@ -733,7 +868,7 @@ test('stageWorktree: each stage started with --worktree gets its folder only in 
   git(dir, 'restore', '--staged', 'user.txt');
   assert.deepEqual(await at('commit'), { worktree, merge: true, note: null });
   git(dir, 'commit', '-q', '-m', 'feat: all');
-  assert.deepEqual(await at('commit'), { worktree, merge: false }, 'committed already');
+  assert.deepEqual(await at('commit'), { worktree, merge: false, range: { base: start, commit: git(dir, 'rev-parse', 'HEAD') } }, 'committed already');
   git(dir, 'reset', '-q', '--hard', 'HEAD~1');
   assert.match((await at('check')).error, /no longer open/);
   assert.deepEqual(await at('commit', { push: true }), { worktree: null, merge: false });
@@ -757,7 +892,8 @@ test('stageWorktree: a part is checked and fixed in the worktree, and the end st
   assert.deepEqual(await at('demo', 'commit'), { worktree, merge: true, note: null, parts: true });
   assert.deepEqual(await at('demo', 'commit', { push: true }), { worktree: null, merge: false });
   git(dir, 'commit', '-q', '-m', 'feat: all');
-  assert.deepEqual(await at('demo', 'check'), { worktree, merge: false, parts: true });
+  assert.deepEqual(await at('demo', 'check'), { worktree, merge: false, parts: true }, 'no range for the end merge');
+  assert.ok(!('landed' in record(dir).tasks.demo) && !existsSync(path.join(dir, '.am/demo/commits.md')));
 });
 
 test('stageWorktree: the plan stage of a part reads the open worktree; the whole task and every other state are refused', async (t) => {
@@ -934,6 +1070,7 @@ async function otherTask(dir) {
 
 test('merge: while another task\'s merge is open in the original folder it ends with wait, and changes nothing there', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
   await good(dir, 'open', 'demo', 'open');
   await otherTask(dir);
   implement(dir, { 'a.txt': 'A\n' });
@@ -953,6 +1090,7 @@ test('merge: while another task\'s merge is open in the original folder it ends 
 
 test('sync: another task\'s open merge does not keep a task from ending', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
   await good(dir, 'open', 'demo', 'open');
   await otherTask(dir);
   implement(dir, { 'a.txt': 'A\n' });
@@ -971,6 +1109,7 @@ test('sync: another task\'s open merge does not keep a task from ending', async 
 
 test('sync: the merge of another task that was committed meanwhile does not matter', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
   await good(dir, 'open', 'demo', 'open');
   await otherTask(dir);
   implement(dir, { 'a.txt': 'A\n' });
@@ -1008,6 +1147,7 @@ function otherStage(dir, stage, fields = {}) {
 /** A repository where demo is ready to merge and other's merge is open; demo is a task Claude Code runs. */
 async function bothReady(t) {
   const dir = makeRepo(t);
+  keepOpen(dir);
   await good(dir, 'open', 'demo', 'open');
   await otherTask(dir);
   implement(dir, { 'a.txt': 'A\n' });
@@ -1105,6 +1245,7 @@ test('merge: a call whose whole time went by in a pause (the PC slept) ends with
 
 test('open and trial wait for another task\'s merge too; the next part\'s open and commit do not', async (t) => {
   const dir = makeRepo(t);
+  keepOpen(dir);
   await otherTask(dir);
   await good(dir, 'merge', 'other', 'merged');
   const p1 = part(dir, 1);
@@ -1238,6 +1379,101 @@ test('merge: a merge whose task shows no activity stops it after the whole wait;
   assert.match((await runWith(dir, LONG, 'merge', 'demo')).error, /in the middle of a git operation \(MERGE_HEAD\)/);
 });
 
+test('a task whose work is committed holds the folder until it is synced or quiet; its commit stage never concludes another merge', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  implement(dir, { 'b.txt': 'demo\n' });
+  const start = git(dir, 'rev-parse', 'HEAD');
+  const { commit: theirs } = await good(dir, 'merge', 'other', 'merged');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), theirs);
+  const held = await runWith(dir, SHORT, 'merge', 'demo');
+  assert.deepEqual([held.state, held.error], ['wait', null]);
+  assert.match(held.notice, /other \(its work is committed in this folder and its check is not finished yet\)/);
+  // 20분 넘게 조용하면 멈춤 오류 없이 진행한다. 충돌을 풀고 빨리 감기 하면 other 의 커밋은 둘째 부모 쪽으로 간다.
+  quiet(dir, 'other');
+  assert.match((await run(dir, 'merge', 'demo')).error, /conflicts with the original folder's main/);
+  spawnSync('git', ['merge', 'main'], { cwd: wtOf(dir) });
+  put(wtOf(dir), 'b.txt', 'both\n');
+  git(wtOf(dir), 'add', 'b.txt');
+  const { commit: mine } = await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), mine);
+  assert.equal(parentsOf(dir)[1], theirs);
+  const range = { base: start, commit: theirs };
+  assert.deepEqual((await stageWorktree(dir, 'other', { stage: 'check' })).range, range);
+  // Merge is run again before each check: demo's commit at HEAD, whose second parent is other's, is not taken for other's.
+  const [before, listed] = [record(dir, 'other').tasks.other, read(dir, '.am/other/commits.md')];
+  await good(dir, 'merge', 'other', 'merged');
+  assert.deepEqual([record(dir, 'other').tasks.other, read(dir, '.am/other/commits.md')], [before, listed]);
+  // The user's merge is open: checking goes on, the commit stage does not start.
+  git(dir, 'branch', 'side', start);
+  git(dir, 'switch', '-q', 'side');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'side');
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  assert.deepEqual((await stageWorktree(dir, 'other', { stage: 'check' })).range, range);
+  assert.match((await stageWorktree(dir, 'other', { stage: 'commit' })).error, /another merge \([0-9a-f]{10}\) is open in the original folder[\s\S]*run this again once that merge is committed or aborted/);
+  git(dir, 'merge', '--abort');
+  assert.deepEqual(await stageWorktree(dir, 'other', { stage: 'commit' }), { worktree: slash(wtOf(dir, 'other')), merge: false, range });
+  assert.equal((await good(dir, 'sync', 'other', 'synced')).commit, theirs);
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, mine);
+  // Synced, although its records just changed: the folder is free.
+  put(dir, '.am/again/plan.md', '# again\n');
+  await good(dir, 'open', 'again', 'open');
+});
+
+test('push: it stops while the branch holds commits of another task that is not finished', async (t) => {
+  const dir = makeRepo(t);
+  const start = git(dir, 'rev-parse', 'HEAD');
+  const push = (task) => stageWorktree(dir, task, { stage: 'commit', push: true });
+  const free = { worktree: null, merge: false };
+  await good(dir, 'open', 'demo', 'open');
+  await otherTask(dir);
+  const { commit } = await good(dir, 'merge', 'other', 'merged');
+  const stops = async (task = 'demo') => {
+    const { error } = await push(task);
+    assert.match(error, /nothing was pushed: .*tasks whose check is not finished: other \([0-9a-f]{10}\)\. Finish the am-auto:relay run of that task first/);
+    assert.ok(error.includes(commit.slice(0, 10)) && error.includes('not one the user makes'));
+  };
+  await stops();
+  assert.deepEqual(await push('other'), free, 'its own commits do not count');
+  // 조용해진 작업도, 원래 폴더에서 구현한 작업의 push 에서도 센다.
+  quiet(dir, 'other');
+  await stops();
+  put(dir, '.am/plain/worktree.json', JSON.stringify({ ...record(dir), slug: 'plain', mode: 'original', tasks: {} }));
+  put(dir, '.am/plain/plan.md', '# plain\n');
+  await stops('plain');
+  // The upstream does not have it yet, then has it.
+  for (const [k, v] of [['remote.origin.url', 'x'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], ['branch.main.remote', 'origin'], ['branch.main.merge', 'refs/heads/main']]) git(dir, 'config', k, v);
+  git(dir, 'update-ref', 'refs/remotes/origin/main', start);
+  await stops();
+  git(dir, 'update-ref', 'refs/remotes/origin/main', commit);
+  assert.deepEqual(await push('demo'), free, 'on the remote already');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', start);
+  // Undone: not in HEAD; also a commit this repository does not have.
+  git(dir, 'reset', '-q', '--hard', start);
+  assert.deepEqual(await push('demo'), free, 'not in HEAD');
+  const text = read(dir, '.am/other/worktree.json');
+  put(dir, '.am/other/worktree.json', text.replaceAll(commit, 'd'.repeat(40)));
+  assert.deepEqual(await push('demo'), free, 'an unknown commit');
+  put(dir, '.am/other/worktree.json', text);
+  git(dir, 'merge', '-q', '--ff-only', commit);
+  await stops();
+  // Cut off right after git committed, before `landed` was written.
+  const cut = JSON.parse(text);
+  delete cut.tasks.other.landed;
+  cut.tasks.other.state = 'merging';
+  put(dir, '.am/other/worktree.json', JSON.stringify(cut));
+  await stops();
+  put(dir, '.am/other/worktree.json', text);
+  // A record that cannot be read is not "none".
+  mkdirSync(path.join(dir, '.am/unread/worktree.json'), { recursive: true });
+  assert.match((await push('demo')).error, /nothing was pushed: .*\.am\/unread\/worktree\.json cannot be read now; run this again/);
+  rmSync(path.join(dir, '.am/unread'), { recursive: true });
+  await good(dir, 'sync', 'other', 'synced');
+  assert.deepEqual(await push('demo'), free, 'finished');
+});
+
 test('merge: a start lock an old live pid holds stops it after the whole wait and the settle time, and is never taken away', async (t) => {
   const dir = makeRepo(t);
   await good(dir, 'open', 'demo', 'open');
@@ -1282,6 +1518,7 @@ test('the wait and turn lines: only for a task Claude Code runs, and a line an e
   assert.deepEqual(stages(dir, 'demo'), ['wait-merge', 'turn']);
   // 띄운 부분: 주인의 파일이 없어도 dispatch 가 claimed 면 쓴다.
   const own = makeRepo(t);
+  keepOpen(own);
   await otherTask(own);
   await good(own, 'merge', 'other', 'merged');
   const p1 = part(own, 1);

@@ -479,11 +479,13 @@ function trialRule(slug, root, ownRoot, codex = false) {
  * With `inWorktree` the check stage and do --fix work in the worktree too (a part's check before its branch commit); that
  * check may merge the part into `root` for a while with worktree.mjs trial under `ownRoot` and undo it with untrial. With
  * `parts` (the parent's end check and commit over the merge of all its parts) the check also runs what the parts left to
- * the end check, also when the merge is not open (`merge` false), and the commit message covers the whole task. The stage
+ * the end check, also when the merge is not open (`merge` false), and the commit message covers the whole task. With `range`
+ * {base, commit} (`merge` false; a task of one implementation run) the work is committed in `root` already: check and do --fix
+ * look at base..commit plus the uncommitted changes, and commit takes only what a later stage changed. The stage
  * guard enforces what it can. With `codex` the same rules are worded for a Codex subagent (agent-stage.mjs rules): no stage
  * hook guards it, so the text names what not to do instead of what is refused.
  */
-export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, branch = null, ownRoot = OWN_ROOT, codex = false } = {}) {
+export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, branch = null, range = null, ownRoot = OWN_ROOT, codex = false } = {}) {
   // Codex 문구는 훅이 없으므로 거절 대신 하지 말 일을 적는다. 다른 문장만 여기서 고른다.
   // 커밋 단계(restore)는 머지를 커밋으로 닫으므로 "Keep the merge open" 없이 금지 목록만 둔다.
   const elsewhere = codex ? 'Change no file anywhere else.' : 'Every other place is refused by the am stage hook.';
@@ -518,6 +520,15 @@ ${files}- When your fixes change what the commit of this task should say, rewrit
   // 부분 묶음의 끝 점검: 부분이 넘긴 확인을 돌리는 줄과, 부모 Steps 를 diff 로 판단하라는 줄.
   const leftChecks = `- This check covers all parts of this task at once: in each part folder .am/${slug}-p<k>/ that exists, read do-result.md and check.md, and run here every check they left to the end check (their \`Left to the end check:\` lines and the checks do-result.md left to the check stage).\n`;
   const byDiff = `- The parts implemented the Steps of .am/${slug}/plan.md (its Change log has a \`- Part <k> done:\` line for each part), so judge those Steps by the diff, not by their done marks.\n`;
+  if (!merge && range) {
+    const diff = `git diff ${range.base} ${range.commit}`;
+    if (stage === 'commit') return `- The implementation of this task is already committed in this repository folder (\`${diff}\` shows it). Commit only what a later stage of this task changed after it and has not committed; when there is nothing of that, commit nothing. The message describes only that change, not the whole task.
+- .am/${slug}/commits.md may already list the implementation's commits: do not add a commit it already lists again.
+`;
+    return `- This task was implemented on a branch, and that work is already committed in this repository folder. That is the expected state. Work in this folder, not in the worktree ${dir}.
+- What to look at: \`${diff}\` (the implementation) and then \`git diff HEAD\` with this task's new files (what a later stage changed and has not committed). This replaces the skill's scope of uncommitted changes only: an empty \`git diff HEAD\` does not mean that there is nothing to check or fix. The first range ends at ${range.commit}, not at HEAD, because a commit after it may belong to other work.
+${stage === 'check' ? `- .am/${slug}/do-result.md may name checks left to this stage because the worktree had no installed dependencies or build caches: run them here.\n` : ''}`;
+  }
   if (!merge) return stage === 'commit'
     ? '- This task\'s merge is already committed, or its implementation changed nothing: commit only what a later stage of this task changed, if anything.\n'
     : `- This task's merge is already committed, or its implementation changed nothing, so there may be no uncommitted change of it here.\n${parts ? leftChecks : ''}`;
@@ -539,7 +550,7 @@ export const newsRule = (slug) => `- What you are doing now: every 5 minutes the
 
 /**
  * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
- * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch}) the worktreeRule, with
+ * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch, range}) the worktreeRule, with
  * `news` (a part handed out by am-auto:relay) the newsRule but for commit, which may not write that file, and last the
  * status line with this run's runId.
  */
@@ -980,24 +991,42 @@ function openWorktree(cwd, name) {
   }
 }
 
-/**
- * The one task family that holds this folder with a merge, or null: {owner, task, kind, active, idleMin}. `kind` is `merge`
- * (MERGE_HEAD is the branch commit of one of its tasks), `trial` (its temporary merge; also one recorded but not open, left
- * by a stop) or `command` (a live process marked `folder` within agentStaleMs). MERGE_HEAD decides first; else the earliest
- * mark or trial, by name on a tie, so that a left trial and another family's open merge never hold each other. `active`: a
- * stage of the family is live or one of its records changed within agentStaleMs; idleMin: minutes since the last change.
- * {unreadable: <what>} when a record or MERGE_HEAD exists but cannot be read now: look again. With `owner` (who asks),
- * an unreadable MERGE_HEAD is null when no other family has an open record here. A MERGE_HEAD no record names is not looked at.
- */
-export function folderHolder(cwd, { now = Date.now, alive = pidAlive, graceMs = GRACE_MS, staleMs = WORKER_STALE_MS, agentStaleMs = AGENT_STALE_MS, trustStale = false, owner = null } = {}) {
-  const families = taskFamilies(path.join(cwd, '.am'));
+/** The open worktree.json records of this folder: {records: [{name, rec}] by name}, or {unreadable: <path>} when one cannot be read now. */
+export function worktreeRecords(cwd, families = taskFamilies(path.join(cwd, '.am'))) {
   const records = [];
   for (const name of [...families.values()].flat().sort()) {
     const { rec, unreadable } = openWorktree(cwd, name);
     if (unreadable) return { unreadable: `.am/${name}/${WORKTREE_FILE}` };
     if (rec) records.push({ name, rec });
   }
+  return { records };
+}
+
+/**
+ * The one task family that holds this folder, or null: {owner, task, kind, active, idleMin}. `kind` is `merge`
+ * (MERGE_HEAD is the branch commit of one of its tasks), `trial` (its temporary merge; also one recorded but not open, left
+ * by a stop), `command` (a live process marked `folder` within agentStaleMs) or `landed` (worktree.mjs merge committed its work
+ * here and it is not synced yet: its check, fixes and commit still use the folder; only while it is `active`, so that a run
+ * that was given up lets the others go on without a stop). MERGE_HEAD decides first; else the earliest
+ * mark or trial, by name on a tie, so that a left trial and another family's open merge never hold each other; else the
+ * earliest `landed`, last because a command or trial that runs now got its turn while that task was quiet. `active`: a
+ * stage of the family is live or one of its records changed within agentStaleMs; idleMin: minutes since the last change.
+ * {unreadable: <what>} when a record or MERGE_HEAD exists but cannot be read now: look again. With `owner` (who asks),
+ * an unreadable MERGE_HEAD is null when no other family has an open record here. A MERGE_HEAD no record names is not looked at.
+ */
+export function folderHolder(cwd, { now = Date.now, alive = pidAlive, graceMs = GRACE_MS, staleMs = WORKER_STALE_MS, agentStaleMs = AGENT_STALE_MS, trustStale = false, owner = null } = {}) {
+  const families = taskFamilies(path.join(cwd, '.am'));
+  const { records, unreadable } = worktreeRecords(cwd, families);
+  if (unreadable) return { unreadable };
   if (!records.length) return null;
+  const o = { now, alive, graceMs, staleMs, agentStaleMs, trustStale };
+  const activityOf = (name) => {
+    const members = [...new Set([name, ...(families.get(name) ?? [])])];
+    // codex-stage.json: Codex 의 단계는 stage.json 을 남기지 않는다.
+    const latest = Math.max(0, ...members.map((m) => dispatchActivity(path.join(cwd, '.am', m), ['codex-stage.json', WORKTREE_FILE])));
+    const active = now() - latest <= agentStaleMs || members.some((m) => memberState(cwd, name, m, o).live);
+    return { active, idleMin: Math.max(0, Math.floor((now() - latest) / 60000)) };
+  };
   // 기록을 모두 읽은 뒤에 읽는다: 거꾸로면 표시를 지우고 머지가 열린 순간을 비었다고 본다.
   const head = mergeHead(cwd);
   if (head.unreadable) return records.some((r) => r.name !== owner) ? { unreadable: 'MERGE_HEAD' } : null;
@@ -1012,31 +1041,26 @@ export function folderHolder(cwd, { now = Date.now, alive = pidAlive, graceMs = 
   }
   if (!found) {
     const claims = [];
+    const landed = [];
     for (const { name, rec } of records) {
+      for (const [task, x] of Object.entries(rec.tasks ?? {})) if (x?.landed && x.state !== 'synced') landed.push({ owner: name, task, kind: 'landed', t: Number(x.landed.t) || 0 });
       const f = rec.folder;
       if (rec.trial) claims.push({ owner: name, task: rec.trial.task ?? name, kind: 'trial', t: Number(rec.trial.t) || 0 });
       if (f && Number.isInteger(f.pid) && f.pid > 0 && alive(f.pid) && now() - f.t <= agentStaleMs) claims.push({ owner: name, task: f.task ?? name, kind: 'command', t: f.t });
     }
     // records 가 이름 순이고 정렬이 안정적이라 같은 때면 이름 순이다.
-    const first = claims.sort((a, b) => a.t - b.t)[0];
+    const byTime = (a, b) => a.t - b.t;
+    // 도는 명령과 임시 머지가 먼저다: 조용해서 비켜 준 landed 작업이 다시 움직여도 도는 머지 위에서 시작하지 않는다.
+    const first = claims.sort(byTime)[0] ?? landed.sort(byTime).find((c) => activityOf(c.owner).active);
     if (!first) return null;
     found = { owner: first.owner, task: first.task, kind: first.kind };
   }
-  const members = [...new Set([found.owner, ...(families.get(found.owner) ?? [])])];
-  let latest = 0;
-  for (const m of members) {
-    const dir = path.join(cwd, '.am', m);
-    // codex-stage.json: Codex 의 단계는 stage.json 을 남기지 않는다.
-    latest = Math.max(latest, dispatchActivity(dir, ['codex-stage.json', WORKTREE_FILE]));
-  }
-  const o = { now, alive, graceMs, staleMs, agentStaleMs, trustStale };
-  const active = now() - latest <= agentStaleMs || members.some((m) => memberState(cwd, found.owner, m, o).live);
-  return { ...found, active, idleMin: Math.max(0, Math.floor((now() - latest) / 60000)) };
+  return { ...found, ...activityOf(found.owner) };
 }
 
 /** What a folderHolder does in this folder, for the line that names what blocks. */
 function holderText({ owner, task, kind, active, idleMin }) {
-  const what = kind === 'merge' ? 'its merge is open in this folder' : kind === 'trial' ? `the temporary merge of ${task} is open in this folder` : 'it is merging in this folder';
+  const what = kind === 'merge' ? 'its merge is open in this folder' : kind === 'trial' ? `the temporary merge of ${task} is open in this folder` : kind === 'landed' ? 'its work is committed in this folder and its check is not finished yet' : 'it is merging in this folder';
   return `${owner} (${what}${active ? '' : `, no activity for ${idleMin} minutes`})`;
 }
 
