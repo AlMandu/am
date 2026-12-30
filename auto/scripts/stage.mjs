@@ -529,18 +529,28 @@ ${files}- When your fixes change what the commit of this task should say, rewrit
 ${parts ? '- The branch holds one commit per part: the message describes the whole task, not one part; read the parts\' commits with `git log --format=%s HEAD..MERGE_HEAD` for reference.\n' : ''}`;
 }
 
+// 단계 에이전트가 "지금 하는 일"을 적는 파일(.am/<slug>/). agent-stage.mjs 의 wait 가 읽어 5분 알림에 넣는다.
+export const NOW_FILE = 'now.md';
+
+/** The rules of a stage whose user is told every 5 minutes what it does now: keep NOW_FILE current, and describe each Bash call. */
+export const newsRule = (slug) => `- What you are doing now: every 5 minutes the user is told what this stage is doing, from the file .am/${slug}/${NOW_FILE}. Write it whole with the Write tool, in the plan's language and in 1-2 plain sentences: what you are doing now, why, and what you have found or tried so far. It is not a log: replace the text, never add to it. Write it right after reading these rules, when the work changes, when you learn why something takes long, and before you start anything that takes more than a few minutes.
+- Give every Bash call a \`description\` that says in plain words what it does and why: the user is told from these too.
+`;
+
 /**
  * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
- * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch}) the worktreeRule, and
- * last the status line with this run's runId.
+ * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch}) the worktreeRule, with
+ * `news` (a part handed out by am-auto:relay) the newsRule but for commit, which may not write that file, and last the
+ * status line with this run's runId.
  */
-export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT, worktree = null } = {}) {
+export function agentRules(stage, slug, { push = false, fix = false, part = false, owner = '', runId = '', ownRoot = OWN_ROOT, worktree = null, news = false } = {}) {
   const { swaps, status } = agentSwaps(stage, slug, { part, owner, runId });
   const text = applySwaps(agentBase(stage, slug, { push, fix, part, owner }), swaps);
   const submodule = stage === 'commit' ? submoduleRule(slug) : '';
   const opinion = stage === 'plan' ? `- Claude reviewer: this stage has no Agent tool, so instead of the am:second-opinion subagent run \`node "${ownRoot.split(path.sep).join('/')}/scripts/claude-opinion.mjs" <brief file>\` from the repository root with a 10-minute timeout; it prints the answer under \`Claude's answer:\`. Run it once in each round for every Claude name on the reviewer check's list, with \`--as 1\` or \`--as 2\` when the name has a number; once when the check failed and there is no list; and once more, as the skill's rule for a single answer says, when only Claude answered (both then run in each later round). A Claude reviewer that the skill's rules say is not called again is left out of the later rounds. Exit code 2 of this command means no Claude reviewer can run.\n` : '';
   const tree = worktree ? worktreeRule(stage, slug, { ...worktree, fix, push, ownRoot }) : '';
-  return `${text}${opinion}${submodule}${tree}${status}\n`;
+  const now = news && stage !== 'commit' ? newsRule(slug) : '';
+  return `${text}${opinion}${submodule}${tree}${now}${status}\n`;
 }
 
 /**

@@ -77,8 +77,10 @@
 //     in `claude agents --json`: blocked, or done with no open stage, or no longer listed, on two lists in a row with nothing
 //     recorded in between, closes it as blocked or gone. Prints {state, status, stage, reason,
 //     dispatchId, progress}; state is ended, closed, gone, unclaimed, stale, blocked, started or running; dispatchId is the
-//     given id; progress is partProgress for running, started and ended (up to the end), else null; a running dispatch
-//     nobody claimed has the reason `not claimed yet`. Before a final line (not started or running) it stops the launched session (`claude stop`) and,
+//     given id; progress is partProgress for running, started and ended (up to the end), else null; only for running it
+//     also holds `activity` (partActivity): what the open stage does now, from its .am/<part>/now.md (NOW_FILE, which a
+//     start with --dispatch removes and whose rule it adds: newsRule of stage.mjs) and the end of its agent's transcript
+//     under the config folder's projects/. A running dispatch nobody claimed has the reason `not claimed yet`. Before a final line (not started or running) it stops the launched session (`claude stop`) and,
 //     after COMMITTED, NOTHING, NEEDS_DECISION or unable, removes it (`claude rm`); what was done goes to `released` of an
 //     ended or closed record. Its claude calls and lock waits end within RELAY_SLACK_MS past RELAY_WAIT_MS.
 //   close <part> <id> <reason>   closes the dispatch while it is still open ({closed, reason}).
@@ -96,13 +98,15 @@
 // Node only, no dependencies.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendEvent, isWaitNote, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, staleStartLock, takeLock, taskState, worktreeRule } from './stage.mjs';
+import { AGENT_RECORD, AGENT_STAGES, AGENT_STALE_MS, DISPATCH_FILE, GRACE_MS, MARKS, NOW_FILE, POLL_MS, RECORD_SETTLE_MS, WAIT_MS, WORKER_STALE_MS, agentRules, claimedText, dispatchActivity, ensureIgnored, exec, inlineSkill, leaseOf, liveClaim, otherRuns, ownerState, pluginDirFor, readDispatch, readWorktree, skillCall, staleStartLock, takeLock, taskState, worktreeRule } from './stage.mjs';
 import { OPINION_MODELS, frontmatterModels, readUserModels, resolveUser, userModelsFile } from './user-models.mjs';
 import { findCore, installedPaths, planSteps, pluginList } from '../hooks/handover.mjs';
+import { CLAIM_FILE } from '../hooks/stage-guard.mjs';
 import { DRIVER_MODE_FILE, DRIVER_MODES } from '../hooks/stage-hook.mjs';
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -356,6 +360,157 @@ export function partProgress(dir, d, at) {
     }
   }
   return progress;
+}
+
+// How much of the end of a stage agent's transcript partActivity reads (a transcript can be larger than a string may be).
+export const TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
+const STATUS_CHARS = 300;
+const RECENT_MAX = 5;
+const RECENT_CHARS = 120;
+// A session or agent ID that may become part of a transcript's path.
+const PATH_ID = /^[A-Za-z0-9_-]+$/;
+const READ_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead', 'LS'];
+const EDIT_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+
+/** Text on one line, at most max characters (code points; a cut text ends with an ellipsis). */
+function oneLine(text, max) {
+  const chars = [...String(text ?? '').replace(/\s+/g, ' ').trim()];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
+}
+
+/** The transcript of a stage agent under the config folder's projects/, or null when it is not found. */
+function transcriptFile(env, sessionId, agentId) {
+  if (![sessionId, agentId].every((id) => typeof id === 'string' && PATH_ID.test(id))) return null;
+  const projects = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  let names;
+  try {
+    names = readdirSync(projects);
+  } catch {
+    return null;
+  }
+  return names.map((n) => path.join(projects, n, sessionId, 'subagents', `agent-${agentId}.jsonl`)).find((f) => existsSync(f)) ?? null;
+}
+
+/** The entries (JSON objects) in the last TRANSCRIPT_TAIL_BYTES of a transcript; a cut first line and broken lines are left out. */
+function tailEntries(file) {
+  const fd = openSync(file, 'r');
+  let buf;
+  let start;
+  try {
+    const { size } = fstatSync(fd);
+    start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
+    buf = Buffer.alloc(size - start);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, start + got);
+      if (!n) break;
+      got += n;
+    }
+    buf = buf.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+  // 줄바꿈 바이트에서 잘라 여러 바이트 글자가 깨지지 않게 한다.
+  if (start > 0) buf = buf.subarray(buf.includes(10) ? buf.indexOf(10) + 1 : buf.length);
+  const entries = [];
+  for (const line of buf.toString('utf8').split('\n')) {
+    try {
+      const e = JSON.parse(line);
+      if (e && typeof e === 'object') entries.push(e);
+    } catch {
+      // 빈 줄, 쓰는 중인 마지막 줄, 깨진 줄.
+    }
+  }
+  return entries;
+}
+
+/** What one tool call of a stage agent does, in a few words; null for a write of its own NOW_FILE (part: the task's slug). */
+function callText(call, part) {
+  const input = call.input && typeof call.input === 'object' ? call.input : {};
+  if (READ_TOOLS.includes(call.name)) return 'read or searched files';
+  if (EDIT_TOOLS.includes(call.name)) {
+    const file = String(input.file_path ?? input.notebook_path ?? '').replace(/\\/g, '/');
+    return file.endsWith(`.am/${part}/${NOW_FILE}`) ? null : `edited ${file.split('/').pop() || 'a file'}`;
+  }
+  if (typeof input.description === 'string' && input.description.trim()) return `${call.name === 'Agent' || call.name === 'Task' ? 'subagent' : 'ran'}: ${input.description}`;
+  // 워크트리 단계의 명령은 모두 같은 cd 로 시작하므로 떼고 줄인다.
+  if (typeof input.command === 'string') return `command: ${input.command.replace(/^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, '')}`;
+  return `used ${call.name}`;
+}
+
+/** What a transcript file tells at `at` (ms): {recent, pending, lastMinutes} as partActivity gives them. */
+function transcriptActivity(file, part, at) {
+  const none = { recent: [], pending: null, lastMinutes: null };
+  let entries = [];
+  try {
+    entries = tailEntries(file);
+  } catch {
+    // 읽지 못하면 아래에서 파일의 수정 시각만 본다.
+  }
+  const done = [];
+  const answered = new Set();
+  let calls = []; // the calls of the last message that made any (parallel calls are entries of one message)
+  let last = NaN;
+  for (const e of entries) {
+    const t = Date.parse(e.timestamp);
+    if (!Number.isFinite(t)) continue;
+    last = t;
+    const content = Array.isArray(e.message?.content) ? e.message.content : [];
+    for (const c of content) {
+      if (!c || typeof c !== 'object') continue;
+      if (e.type === 'user' && c.type === 'tool_result') answered.add(c.tool_use_id);
+      if (e.type !== 'assistant') continue;
+      let what = null;
+      if (c.type === 'text' && typeof c.text === 'string' && c.text.trim()) what = `said: ${c.text}`;
+      else if (c.type === 'tool_use') {
+        what = callText(c, part);
+        const message = e.message.id ?? null;
+        if (message === null || calls[0]?.message !== message) calls = [];
+        calls.push({ id: c.id, message, t, what });
+      }
+      if (what) done.push({ t, what: oneLine(what, RECENT_CHARS) });
+    }
+  }
+  if (!Number.isFinite(last)) {
+    try {
+      return { ...none, lastMinutes: minutesBetween(statSync(file).mtimeMs, at) };
+    } catch {
+      return none;
+    }
+  }
+  // 이어지는 같은 것은 마지막 때의 하나로 줄인다. 최근 것이 앞.
+  const merged = done.filter((d, i) => d.what !== done[i + 1]?.what);
+  const open = calls.find((c) => c.what && !answered.has(c.id));
+  return {
+    recent: merged.slice(-RECENT_MAX).reverse().map((d) => ({ minutes: minutesBetween(d.t, at), what: d.what })),
+    pending: open ? { minutes: minutesBetween(open.t, at), what: oneLine(open.what, RECENT_CHARS) } : null,
+    lastMinutes: minutesBetween(last, at),
+  };
+}
+
+/**
+ * What the open stage of dispatch d's part does at `at` (ms), only read, never an error: {status: {text, minutes} | null (its
+ * NOW_FILE, when written since the stage started), recent: [{minutes, what}] (its agent's last texts and calls, newest first),
+ * pending: {minutes, what} | null (a last call with no result recorded yet), lastMinutes (since its last recorded entry;
+ * null: no transcript found)}. null when nobody claimed the part, no stage of it is open or it waits for another run.
+ * `sessionId` stands in for a target without one.
+ */
+export function partActivity(dir, d, at, { env = process.env, sessionId = null } = {}) {
+  const progress = partProgress(dir, d, at);
+  const rec = readJson(path.join(dir, AGENT_RECORD));
+  if (!progress?.stage || progress.waiting || !rec || rec.ended) return null;
+  let status = null;
+  try {
+    const file = path.join(dir, NOW_FILE);
+    const { mtimeMs } = statSync(file);
+    const text = oneLine(readFileSync(file, 'utf8'), STATUS_CHARS);
+    if (text && mtimeMs >= rec.t) status = { text, minutes: minutesBetween(mtimeMs, at) };
+  } catch {
+    // 아직 쓰지 않았거나 읽을 수 없다.
+  }
+  const claim = readJson(path.join(dir, CLAIM_FILE));
+  const file = claim && rec.runId && claim.runId === rec.runId ? transcriptFile(env, d.target?.sessionId ?? sessionId, claim.agentId) : null;
+  return { status, ...(file ? transcriptActivity(file, path.basename(dir), at) : { recent: [], pending: null, lastMinutes: null }) };
 }
 
 /** partProgress of a dispatch that ended: up to its outcome, else its last end since the claim, so a later look gives the same minutes. */
@@ -704,12 +859,20 @@ async function start(argv, o) {
   const write = (runId) => {
     const rel = (name) => `.am/${slug}/${name}`;
     const record = path.join(dir, AGENT_RECORD);
+    const news = args.dispatch !== null;
+    if (news) {
+      try {
+        rmSync(path.join(dir, NOW_FILE), { force: true });
+      } catch {
+        // 앞 단계의 글이 남아도 partActivity 가 수정 시각으로 거른다.
+      }
+    }
     const recErr = writeAtomic(record, `${JSON.stringify({ pid, runId, stage, slug, push, fix, part, ...(tree ? { worktree: tree.worktree, merge: tree.merge, ...(tree.inWorktree === true ? { inWorktree: true } : {}) } : {}), core: coreRoot, t: now() })}\n`);
     if (recErr) return { error: `could not write ${rel(AGENT_RECORD)}: ${recErr}` };
     try {
       const sc = skillCall(stage, slug, { push });
       writeFileSync(path.join(dir, `skill-${stage}.md`), inlineSkill(readFileSync(path.join(coreRoot, 'skills', sc.skill, 'SKILL.md'), 'utf8'), sc.args, coreRoot));
-      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && treeRuleArgs(cwd, tree) }));
+      writeFileSync(path.join(dir, `rules-${stage}.md`), agentRules(stage, slug, { push, fix, part, owner: owner ?? '', runId, ownRoot, worktree: tree && treeRuleArgs(cwd, tree), news }));
       if (!event({ ev: 'start', text: `stage ${stage} started`, pid, stage })) throw new Error(`could not write ${rel('progress.jsonl')}`);
     } catch (err) {
       rmSync(record, { force: true });
@@ -1100,6 +1263,7 @@ async function wait(argv, o) {
   // gone from the list after it was listed, on two lists in a row with nothing recorded in between, closes the dispatch.
   // The count lives in this process only (writing it would move the activity it compares).
   let seenRow = null;
+  let rowSession = null; // its session ID in the list, for a target without one
   let streak = { kind: null, activity: 0 };
   let lastList = -Infinity;
   const openStage = () => {
@@ -1121,6 +1285,7 @@ async function wait(argv, o) {
     }
     const row = got.rows.find((r) => r && typeof r === 'object' && r.id === bgId) ?? null;
     if (row) seenRow = true;
+    if (row?.sessionId) rowSession = row.sessionId;
     let kind = null;
     if (row?.state === 'blocked') kind = 'blocked';
     else if (row?.state === 'done' && !openStage()) kind = 'gone-done';
@@ -1198,7 +1363,12 @@ async function wait(argv, o) {
       return result(o.out, { ...r, dispatchId: id });
     }
     const left = o.relayWaitMs - (Date.now() - began);
-    if (left <= 0) return result(o.out, waitLine({ state: 'running', reason: last?.state === 'open' ? 'not claimed yet' : null, dispatchId: id, progress: partProgress(dir, last, now()) }));
+    if (left <= 0) {
+      const at = now();
+      const progress = partProgress(dir, last, at);
+      if (progress) progress.activity = partActivity(dir, last, at, { env: o.env, sessionId: rowSession });
+      return result(o.out, waitLine({ state: 'running', reason: last?.state === 'open' ? 'not claimed yet' : null, dispatchId: id, progress }));
+    }
     await sleep(Math.min(o.relayPollMs, left));
   }
 }

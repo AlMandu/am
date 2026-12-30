@@ -10,8 +10,8 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, CLAIM_WAIT_MS, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, RELAY_LIST_MS, RELAY_WAIT_MS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, RELAY_SETTINGS, parseAgents, parseLaunched, partProgress, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
-import { AGENT_RECORD, AGENT_STALE_MS, agentRules, inlineSkill, worktreeRule } from '../auto/scripts/stage.mjs';
+import { ANSWER_LINE, CARD_ANSWERED, CARD_END, CARD_OPEN, CLAIM_WAIT_MS, MAX_ANSWER_BYTES, PARENT_SESSION_VARS, RELAY_LIST_MS, RELAY_WAIT_MS, findCards, isRelayName, launchEnv, main, newRunId, RELAY_SESSION_MODEL, RELAY_SETTINGS, TRANSCRIPT_TAIL_BYTES, parseAgents, parseLaunched, partActivity, partProgress, relayMessage, relayName, startArgs } from '../auto/scripts/agent-stage.mjs';
+import { AGENT_RECORD, AGENT_STALE_MS, NOW_FILE, agentRules, inlineSkill, worktreeRule } from '../auto/scripts/stage.mjs';
 import { main as worktreeMain } from '../auto/scripts/worktree.mjs';
 import { frontmatterModels } from '../plugin/scripts/user-models.mjs';
 
@@ -1814,11 +1814,11 @@ test('wait: ended, closed, gone, unclaimed, stale, running and superseded', asyn
   // Running: a live claim past the wait.
   writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: OTHER, claimedAt: Date.now() });
   const began = Date.now();
-  assert.deepEqual(await w({ relayWaitMs: 100 }), { state: 'running', status: null, stage: null, reason: null, dispatchId: id, progress: claimedP() });
+  assert.deepEqual(await w({ relayWaitMs: 100 }), { state: 'running', status: null, stage: null, reason: null, dispatchId: id, progress: claimedP({ activity: null }) });
   assert.ok(Date.now() - began >= 90);
   // An open dispatch whose target is alive, within claimMs: running too.
   writeD(repo.dir, 'demo-p1', {});
-  assert.deepEqual(await w(), { state: 'running', status: null, stage: null, reason: 'not claimed yet', dispatchId: id, progress: NOT_CLAIMED });
+  assert.deepEqual(await w(), { state: 'running', status: null, stage: null, reason: 'not claimed yet', dispatchId: id, progress: { ...NOT_CLAIMED, activity: null } });
   // Superseded: another id, or no record.
   writeD(repo.dir, 'demo-p1', { id: 'x2-abcdef' });
   assert.deepEqual(await w(), { state: 'closed', status: null, stage: null, reason: 'superseded', dispatchId: id, progress: null });
@@ -1892,6 +1892,172 @@ test('partProgress: computed from the records of this claim only, and nothing is
   mkdirSync(path.join(dir, 'progress.jsonl'));
   const unread = partProgress(dir, d, at);
   assert.deepEqual([unread.ended, unread.waiting, unread.minutes], [null, null, 42]);
+});
+
+test('start --dispatch: the status file of the stage before is removed and the rules ask for a new one; without it both stay', async (t) => {
+  const repo = makeParts(t);
+  const id = 'x1-abcdef';
+  const now = path.join(repo.dir, '.am', 'demo-p1', NOW_FILE);
+  const start = async (...args) => {
+    const r = await relay(repo, ['start', 'do', 'demo-p1', '--part', ...args], asPid(OTHER));
+    assert.equal(r.json.error, null);
+    const rules = read(repo.dir, r.json.rules);
+    await relay(repo, ['end', 'demo-p1', r.json.runId, 'DONE'], asPid(OTHER));
+    return { rules, plain: (news) => agentRules('do', 'demo-p1', { part: true, owner: 'demo', runId: r.json.runId, ownRoot: OWN, news }) };
+  };
+  writeFileSync(now, '앞 단계의 글');
+  const alone = await start();
+  assert.equal(alone.rules, alone.plain(false));
+  assert.equal(readFileSync(now, 'utf8'), '앞 단계의 글');
+  writeD(repo.dir, 'demo-p1', { state: 'claimed', claimedBy: OTHER, claimedAt: Date.now() });
+  const handed = await start('--dispatch', id);
+  assert.equal(handed.rules, handed.plain(true));
+  assert.notEqual(handed.rules, handed.plain(false));
+  assert.ok(!existsSync(now));
+  // 지우지 못해도(폴더) 단계는 시작한다.
+  mkdirSync(path.join(now, 'x'), { recursive: true });
+  await start('--dispatch', id);
+});
+
+const MIN = 60000;
+/** An open do stage of demo-p1 (claimed 30 minutes ago, started 20 ago) and its agent's transcript under the config folder. */
+function openStage(t) {
+  const repo = makeParts(t);
+  const dir = path.join(repo.dir, '.am', 'demo-p1');
+  const at = Date.now();
+  const d = { state: 'claimed', claimedBy: OTHER, claimedAt: at - 30 * MIN, target: { bgId: 'b-A', name: relayName('demo-p1', 'x1-abcdef'), sessionId: 's-A', pid: T1 } };
+  writeFileSync(path.join(dir, AGENT_RECORD), JSON.stringify({ pid: OTHER, runId: 'r1-abcdef', stage: 'do', fix: false, t: at - 20 * MIN }));
+  writeFileSync(path.join(dir, 'stage-claim.json'), JSON.stringify({ runId: 'r1-abcdef', agentId: 'a1' }));
+  const file = path.join(repo.cfg, 'projects', 'C--x', 's-A', 'subagents', 'agent-a1.jsonl');
+  mkdirSync(path.dirname(file), { recursive: true });
+  mkdirSync(path.join(repo.cfg, 'projects', 'another'));
+  const ago = (min) => new Date(at - min * MIN).toISOString();
+  const env = { CLAUDE_CONFIG_DIR: repo.cfg };
+  return {
+    repo, dir, at, d, file, env,
+    look: (o = {}, record = d) => partActivity(dir, record, at, { env, ...o }),
+    /** The file's lines: a string as it is, an entry as JSON. */
+    log: (...lines) => writeFileSync(file, lines.map((l) => `${typeof l === 'string' ? l : JSON.stringify(l)}\n`).join('')),
+    say: (min, text) => ({ type: 'assistant', timestamp: ago(min), message: { id: `m${min}`, content: [{ type: 'text', text }] } }),
+    call: (min, id, name, input, message = `m-${id}`) => ({ type: 'assistant', timestamp: ago(min), message: { id: message, content: [{ type: 'tool_use', id, name, input }] } }),
+    answer: (min, id) => ({ type: 'user', timestamp: ago(min), message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }),
+  };
+}
+const NOTHING_SEEN = { recent: [], pending: null, lastMinutes: null };
+
+test('partActivity: the status file counts only when written since the stage started', (t) => {
+  const s = openStage(t);
+  const now = path.join(s.dir, NOW_FILE);
+  const put = (text, min) => {
+    writeFileSync(now, text);
+    const when = new Date(s.at - min * MIN);
+    utimesSync(now, when, when);
+  };
+  assert.deepEqual(s.look(), { status: null, ...NOTHING_SEEN }, 'no status and no transcript yet');
+  put('원인을 찾는 중입니다.\n\n  드물게 납니다.\n', 3);
+  assert.deepEqual(s.look().status, { text: '원인을 찾는 중입니다. 드물게 납니다.', minutes: 3 });
+  put('가'.repeat(400), 3);
+  assert.equal([...s.look().status.text].length, 300);
+  put('앞 단계의 글', 21);
+  assert.equal(s.look().status, null);
+  put(' \n', 3);
+  assert.equal(s.look().status, null);
+  // 맡지 않았거나, 열린 단계가 없거나, 다른 실행을 기다리는 동안은 통째로 null.
+  put('글', 3);
+  assert.equal(s.look({}, null), null);
+  assert.equal(s.look({}, { state: 'open', claimedAt: null }), null);
+  taskEvents(s.repo.dir, 'demo-p1', [{ ev: 'note', text: 'w', stage: 'wait' }]);
+  assert.equal(s.look(), null);
+  taskEvents(s.repo.dir, 'demo-p1', [{ ev: 'start', text: 's', stage: 'do', pid: OTHER }]);
+  assert.equal(s.look().status.text, '글');
+  const rec = JSON.parse(readFileSync(path.join(s.dir, AGENT_RECORD), 'utf8'));
+  writeFileSync(path.join(s.dir, AGENT_RECORD), JSON.stringify({ ...rec, ended: s.at }));
+  assert.equal(s.look(), null);
+});
+
+test('partActivity: the last texts and calls of the stage agent, the call with no result yet, and nothing is written', (t) => {
+  const s = openStage(t);
+  s.log(
+    s.say(19, '맨 앞의 글'),
+    s.call(18, 'c0', 'Bash', { command: 'x', description: '오래된 것' }),
+    s.answer(18, 'c0'),
+    s.call(12, 'c1', 'Read', { file_path: 'a' }),
+    s.call(11, 'c2', 'Grep', { pattern: 'a' }),
+    '{"broken',
+    s.call(10, 'n1', 'Write', { file_path: 'C:\\r\\.am\\demo-p1\\now.md', content: 'x' }),
+    s.call(9, 'c3', 'Glob', { pattern: 'a' }),
+    s.answer(9, 'c3'),
+    s.call(8, 'c4', 'Edit', { file_path: 'C:\\r\\src\\a.mjs' }),
+    s.call(7, 'c5', 'Edit', { file_path: 'C:/r/src/a.mjs' }),
+    s.call(6, 'c6', 'Bash', { command: `cd "C:/r/.claude/worktrees/demo" && node --test ${'x'.repeat(200)}` }),
+    s.call(5, 'c7', 'Agent', { description: 'review the change', prompt: 'p' }),
+    s.answer(5, 'c7'),
+    s.call(4, 'c8', 'Bash', { command: 'npm test', description: '게임을\n여러 번 돌려 봄' }),
+  );
+  const files = () => [path.join(s.dir, AGENT_RECORD), path.join(s.dir, 'stage-claim.json'), s.file].map((f) => statSync(f).mtimeMs);
+  const names = readdirSync(s.dir).sort();
+  const before = files();
+  const got = s.look();
+  assert.deepEqual(got.recent.map((r) => [r.minutes, r.what.slice(0, 24)]), [[4, 'ran: 게임을 여러 번 돌려 봄'], [5, 'subagent: review the cha'], [6, 'command: node --test xxx'], [7, 'edited a.mjs'], [9, 'read or searched files']]);
+  assert.equal([...got.recent[2].what].length, 120);
+  assert.deepEqual([got.pending, got.lastMinutes], [{ minutes: 4, what: 'ran: 게임을 여러 번 돌려 봄' }, 4]);
+  assert.deepEqual([files(), readdirSync(s.dir).sort()], [before, names]);
+  // 답이 기록되면 pending 이 아니다. 한 메시지에서 함께 부른 것은 아직 답이 없는 것을 본다.
+  s.log(s.call(4, 'c8', 'Bash', { command: 'npm test' }), s.answer(1, 'c8'));
+  assert.deepEqual([s.look().pending, s.look().lastMinutes], [null, 1]);
+  s.log(s.call(9, 'old', 'Bash', { command: 'lost' }), s.call(4, 'p1', 'Bash', { command: 'long' }, 'm'), s.call(4, 'p2', 'Bash', { command: 'short' }, 'm'), s.answer(3, 'p2'), s.say(2, '글'));
+  assert.deepEqual(s.look().pending, { minutes: 4, what: 'command: long' });
+  s.log(s.call(4, 'n1', 'Write', { file_path: '/r/.am/demo-p1/now.md' }));
+  assert.deepEqual([s.look().pending, s.look().recent, s.look().lastMinutes], [null, [], 4]);
+});
+
+test('partActivity: only the end of a large transcript is read, and a last line longer than that leaves the file time', (t) => {
+  const s = openStage(t);
+  const filler = s.answer(15, 'x'.repeat(1024 * 1024));
+  s.log(s.say(19, '맨 앞의 글'), filler, filler, filler, filler, filler, s.say(2, '맨 끝의 글'));
+  assert.ok(statSync(s.file).size > TRANSCRIPT_TAIL_BYTES);
+  assert.deepEqual(s.look(), { status: null, recent: [{ minutes: 2, what: 'said: 맨 끝의 글' }], pending: null, lastMinutes: 2 });
+  s.log(s.say(19, '맨 앞의 글'), s.answer(3, 'x'.repeat(TRANSCRIPT_TAIL_BYTES + 10)));
+  const when = new Date(s.at - 3 * MIN);
+  utimesSync(s.file, when, when);
+  assert.deepEqual(s.look(), { status: null, recent: [], pending: null, lastMinutes: 3 });
+});
+
+test('partActivity: the transcript of this stage\'s agent only, by plain IDs', (t) => {
+  const s = openStage(t);
+  s.log(s.say(2, '글'));
+  const seen = (o, d) => s.look(o, d).recent.length;
+  assert.equal(seen(), 1);
+  const noId = { ...s.d, target: { ...s.d.target, sessionId: null } };
+  assert.deepEqual(s.look({}, noId), { status: null, ...NOTHING_SEEN });
+  assert.equal(seen({ sessionId: 's-A' }, noId), 1, 'the ID the session list gave');
+  assert.equal(seen({ sessionId: 's-B' }), 1, 'the target\'s own ID first');
+  for (const bad of ['../C--x/s-A', 's-A/.', '', 7]) assert.equal(seen({}, { ...s.d, target: { ...s.d.target, sessionId: bad } }), 0, String(bad));
+  const claimFile = path.join(s.dir, 'stage-claim.json');
+  for (const text of [JSON.stringify({ runId: 'r0-abcdef', agentId: 'a1' }), JSON.stringify({ runId: 'r1-abcdef', agentId: '../a1' }), '{', 'null']) {
+    writeFileSync(claimFile, text);
+    assert.deepEqual(s.look(), { status: null, ...NOTHING_SEEN }, text);
+  }
+  rmSync(claimFile);
+  assert.equal(seen(), 0);
+  rmSync(path.join(s.repo.cfg, 'projects'), { recursive: true });
+  assert.equal(seen(), 0);
+});
+
+test('wait: running tells what the open stage does, with the session ID of the list when the target has none', async (t) => {
+  const s = openStage(t);
+  const id = 'x1-abcdef';
+  s.log(s.call(4, 'c1', 'Bash', { command: 'npm test', description: '시험' }));
+  const rows = [bgRow(s.repo.dir, 'b-A', relayName('demo-p1', id), { state: 'working', sessionId: 's-A' })];
+  const w = async (target) => {
+    writeD(s.repo.dir, 'demo-p1', { ...s.d, target });
+    return (await relay(s.repo, ['wait', 'demo-p1', id], { listAgents: listSeq([rows]), stopSession: noCall, removeSession: noCall })).json;
+  };
+  for (const target of [s.d.target, { ...s.d.target, sessionId: null }]) {
+    const r = await w(target);
+    assert.deepEqual([r.state, r.progress.stage], ['running', 'do']);
+    assert.deepEqual(r.progress.activity.pending, { minutes: 4, what: 'ran: 시험' });
+  }
 });
 
 test('wait: started once it sees an open dispatch claimed, and progress in running, started and ended', async (t) => {
