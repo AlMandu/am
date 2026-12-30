@@ -248,6 +248,9 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   for (const t of [driver, agents]) assert.ok(!t.includes('relay-base.txt'), 'no relay-base.txt');
   // 워크트리 단계: rules 파일로 시작하고, 끝나면 settle 로 원래 폴더를 확인한다.
   for (const s of ['`relay-worktree.md`', '`untrial`', 'rules <stage> <task>', 'settle <task> --codex', '`ok` false goes to `## Stops`', '`open` or `merging`', '`## Stops with a worktree`']) assert.ok(driver.includes(s), s);
+  // 마지막 답은 규모에 따라 둘 중 하나이고, 멈춘 답은 이미 커밋된 작업도 말한다.
+  const end = driver.split('\n## End\n')[1];
+  for (const s of ['"Final reply with parts"', '"Final reply at Scale 1"', 'work already committed in this folder although its check is not finished']) assert.ok(end.includes(s), s);
   // 끝나지 않은 Claude Code 작업은 이어 가지 않는다.
   for (const s of ['`progress.jsonl`', '`stage.json`', 'has no `closed` value', '`dispatch.json`', '`open` or `claimed`', 'continue it with am-auto:relay in Claude Code']) assert.ok(driver.includes(s), s);
   // 멈춤은 진단 → 수정 카드 → 승인된 수정 → 이어 가기.
@@ -256,7 +259,7 @@ test('am-auto:relay in Codex drives fresh subagents one at a time and verifies t
   // rules 파일이 다른 글보다 먼저이고 이긴다: 메시지와 에이전트 글 두 곳.
   for (const t of [driver, agents]) for (const s of ['Read it before anything else', 'Work from the repository root']) assert.ok(t.includes(s), s);
   assert.ok(driver.includes('Rules file: <path>. Read it before anything else;'), 'the message line');
-  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user', '`git diff --name-only HEAD...MERGE_HEAD`']) assert.ok(agents.includes(s), s);
+  for (const s of ['stop once `.am/<task>/do-result.md` is written: do not go on to the am:check skill, and do not commit', 'never in push mode: do not push', 'commit nothing and change no file but your report', 'nor any rule to ask the user', '`git diff --name-only HEAD...MERGE_HEAD`', 'conclude it only when your rules file says that it is this task\'s merge; otherwise commit nothing, write that in your report and end with `BLOCKED`']) assert.ok(agents.includes(s), s);
   // 커밋 메시지 형식은 stage.mjs 의 문장과 글자까지 같다.
   const { MESSAGE_FORM } = await import('../auto/scripts/stage.mjs');
   assert.ok(agents.split('\n- `commit`: ')[1].split('\n')[0].includes(`${MESSAGE_FORM} This form comes before the message step (step 4) of the am:commit skill.`), 'the message form');
@@ -860,6 +863,13 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   for (const s of ['never commit or undo it from here', 'let that session finish and never start the same task a second time', 'run the `untrial` that `error` names only when the user picks exactly that on the card', 'delete it only after the user picks exactly that on the card']) assert.ok(stops.includes(s), s);
   for (const s of ['prints the `state` `wait` has not ended: run the same command again, as often as needed, and record no outcome for it', 'run the worktree command `untrial` before you write the outcome']) assert.ok(flowFile('relay-part.md').includes(s), s);
   for (const s of ['the `state` `wait` of any `<worktree>` command, whose reason is in `notice`: neither an end nor a stop', 'for `open` and `merge` that starts again at the `rules merge` before it']) assert.ok(flowFile('relay-codex.md').includes(s), s);
+  // 구현 1회는 점검 전에 바로 커밋되고, 부분의 끝 머지는 열린 채다. 멈춘 답과 마지막 답이 이미 커밋된 것을 말한다.
+  for (const s of ['committed there at once, before its check', 'For `<slug>` after its parts it leaves the merge open', 'so `NOTHING` is a normal end there']) assert.ok(waiting.includes(s), s);
+  const steps = text.split('\n## Driver steps\n')[1].split('\n## ')[0];
+  for (const s of ['\n- Final reply with parts: ', '\n- Final reply at Scale 1: ', 'also when the commit stage ended `NOTHING`', '`git merge-base --is-ancestor <hash> HEAD`']) assert.ok(steps.includes(s), s);
+  for (const s of ['already committed in the original folder, although its check is not finished', 'merge --no-ff --no-commit <startBranch>', 'Finish the tasks that `error` names first', 'undo a commit that `merge` made (reset, revert)', 'run `merge <task> --again` only when the user picks it on the card, never on your own']) assert.ok(stops.includes(s), s);
+  assert.ok(!text.includes('merges the branch without a commit'), 'the merge of one implementation run is committed');
+  for (const s of ['landed', 'startBranch', 'synced']) assert.ok(text.includes(`\`${s}\``) && script.includes(s), `${s} in the script`);
   for (const s of ['`<worktree> finish', '`collapsed`', '`kept`', 'merge-message.txt']) assert.ok(!text.includes(s), `no ${s}`);
   assert.ok(flowFile('relay-part.md').includes('`flow/relay-worktree.md`') && flowFile('relay-part.md').includes('`## Worktree stages`'));
   assert.ok(flowFile('relay-part.md').includes('the worktree command `commit` prints `committed` or `nothing`: write `COMMITTED` or `NOTHING` with the stage `commit`'), 'a part ends at its branch commit');

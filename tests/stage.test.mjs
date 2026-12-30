@@ -508,6 +508,22 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(!doneCheck.includes('`- Part <k> done:`'));
   assert.ok(!worktreeRule('check', 'demo', worktree).includes('.am/demo-p<k>/'));
   assert.ok(!worktreeRule('commit', 'demo', worktree).includes('HEAD..MERGE_HEAD'));
+  // merge 가 바로 커밋한 작업(range): 볼 범위는 반영된 커밋까지이고, 커밋 단계는 나중에 바뀐 것만 커밋한다.
+  const range = { base: 'b'.repeat(40), commit: 'c'.repeat(40) };
+  const landed = (stage, o = {}) => worktreeRule(stage, 'demo', { ...worktree, merge: false, range, ...o });
+  const scope = `\`git diff ${range.base} ${range.commit}\``;
+  for (const [stage, o] of [['check'], ['do', { fix: true }], ['commit']]) {
+    const rule = landed(stage, o);
+    assert.ok(rule.includes(scope), stage);
+    assert.equal(landed(stage, { ...o, codex: true }), rule, 'the same text for both tools');
+    assert.doesNotMatch(rule, /session|AM_STAGE|refused|am stage hook|Write tool/i, stage);
+    assert.ok(rule.endsWith('\n') && rule.split('\n').slice(0, -1).every((l) => l.startsWith('- ')), stage);
+    assert.equal(worktreeRule(stage, 'demo', { ...worktree, merge: false, ...o, range: null }), worktreeRule(stage, 'demo', { ...worktree, merge: false, ...o }), stage);
+    assert.equal(landed(stage, { ...o, merge: true }), worktreeRule(stage, 'demo', { ...worktree, ...o }), 'an open merge comes first');
+  }
+  for (const s of ['Work in this folder, not in the worktree', "This replaces the skill's scope of uncommitted changes only", '`git diff HEAD`', `ends at ${range.commit}, not at HEAD`]) for (const rule of [landed('check'), landed('do', { fix: true })]) assert.ok(rule.includes(s), s);
+  assert.ok(landed('check').includes('may name checks left to this stage') && !landed('do', { fix: true }).includes('may name checks left to this stage'));
+  for (const s of ['Commit only what a later stage of this task changed', 'describes only that change', 'do not add a commit it already lists again']) assert.ok(landed('commit').includes(s), s);
   // Codex 하위 에이전트용 문구(agent-stage.mjs rules): 훅·거절·Write 도구·세션 말이 없고, 기본 문구는 그대로.
   const branches = [{ stage: 'plan', inWorktree: true }, { stage: 'do' }, { stage: 'do', fix: true }, { stage: 'check' }, { stage: 'commit' }, { stage: 'commit', push: true }, { stage: 'check', inWorktree: true }, { stage: 'do', fix: true, inWorktree: true }, { stage: 'check', parts: true }, { stage: 'commit', parts: true }, { stage: 'check', merge: false, parts: true }];
   const codexRule = (o) => {
@@ -2052,6 +2068,48 @@ test('folderHolder and stale: a holder with no activity for 20 minutes is named 
   assert.deepEqual(ask(dir, 'a'), { runs: [], text: '', merge: false, stale: null });
 });
 
+/** A task whose work `merge` committed in the folder `min` minutes ago and that is not synced. */
+const landedTask = (sha, min, fields = {}) => ({ mode: 'worktree', state: 'merged', branchCommit: sha, landed: { commit: sha, t: NOW - min * 60000 }, ...fields });
+
+test('folderHolder: a task whose work is committed holds the folder until it is synced or quiet, after an open merge or a running command', (t) => {
+  const dir = makeRepo(t);
+  const quiet = AGENT_STALE_MS / 60000 + 5;
+  const got = () => {
+    const h = holder(dir);
+    return h && `${h.owner} ${h.task} ${h.kind}`;
+  };
+  treeJson(dir, 'a', { tasks: { a: landedTask(SHA, 9) } });
+  assert.deepEqual(holder(dir), { owner: 'a', task: 'a', kind: 'landed', active: true, idleMin: 0 });
+  assert.deepEqual(ask(dir, 'demo'), { runs: ['a'], text: 'a (its work is committed in this folder and its check is not finished yet)', merge: true, stale: null });
+  assert.deepEqual(ask(dir, 'a').runs, []);
+  // Quiet: it lets the others go on, with no error; a live stage or a new record is activity.
+  treeJson(dir, 'a', { tasks: { a: landedTask(SHA, 9) } }, quiet);
+  assert.equal(got(), null);
+  assert.deepEqual(ask(dir, 'demo'), { runs: [], text: '', merge: false, stale: null });
+  amFile(dir, 'a', 'progress.jsonl', starts(quiet, 'check'), quiet);
+  assert.equal(got(), 'a a landed');
+  rmSync(inAm(dir, 'a', 'progress.jsonl'));
+  amFile(dir, 'a', 'codex-stage.json', '{}', 3);
+  assert.equal(got(), 'a a landed');
+  // Synced, closed: no hold.
+  treeJson(dir, 'a', { tasks: { a: landedTask(SHA, 9, { state: 'synced' }) } });
+  assert.equal(got(), null);
+  treeJson(dir, 'a', { tasks: { a: landedTask(SHA, 9) }, closed: NOW });
+  assert.equal(got(), null);
+  // Two: the earlier one that is not quiet.
+  treeJson(dir, 'a', { tasks: { a: landedTask(SHA, 9) } });
+  treeJson(dir, 'b', { tasks: { b: landedTask(SHB, 12) } });
+  assert.equal(got(), 'b b landed');
+  treeJson(dir, 'b', { tasks: { b: landedTask(SHB, 12) } }, quiet);
+  assert.equal(got(), 'a a landed');
+  // A command that runs, and any task's open merge, come first although they are later.
+  treeJson(dir, 'c', { folder: { command: 'merge', task: 'c', pid: LIVE, t: NOW - 1000 } });
+  assert.equal(got(), 'c c command');
+  treeJson(dir, 'c', { tasks: { c: { branchCommit: 'c'.repeat(40) } } });
+  openMerge(dir, 'c'.repeat(40));
+  assert.equal(got(), 'c c merge');
+});
+
 test('otherRuns place: a left trial and another family\'s open merge do not hold each other', (t) => {
   const dir = makeRepo(t);
   openMerge(dir, SHA);
@@ -2067,6 +2125,10 @@ const STATES = {
     taskEvents(dir, slug, [starts(seat, 'plan', DEAD), stops(seat - 1, 'plan', 'READY')]);
     treeJson(dir, slug, { tasks: { [slug]: { branchCommit: sha } } });
     openMerge(dir, sha);
+  },
+  landed: (dir, slug, seat, sha) => {
+    taskEvents(dir, slug, [starts(seat, 'plan', DEAD), stops(seat - 1, 'plan', 'READY')]);
+    treeJson(dir, slug, { tasks: { [slug]: landedTask(sha, seat) } });
   },
   gap: (dir, slug, seat) => taskEvents(dir, slug, [starts(seat, 'do', DEAD), stops(5, 'do', 'DONE')]),
   'waits in a gap': (dir, slug, seat) => taskEvents(dir, slug, [starts(seat, 'do', DEAD), stops(seat - 5, 'do', 'DONE'), waits(1)]),
@@ -2090,7 +2152,7 @@ test('otherRuns place: no two families block each other, whatever their states a
         STATES[y](dir, 'y', sy, SHB);
         const [ax, ay] = [ask(dir, 'x').runs, ask(dir, 'y').runs];
         assert.ok(!(ax.length && ay.length), `${x} (${sx}) and ${y} (${sy}): ${ax} / ${ay}`);
-        const rank = (s) => ({ holds: 3, gap: 2, 'waits in a gap': 2, waits: 1 })[s] ?? 0;
+        const rank = (s) => ({ holds: 3, landed: 3, gap: 2, 'waits in a gap': 2, waits: 1 })[s] ?? 0;
         if (rank(x) > Math.max(1, rank(y))) assert.deepEqual([ax, ay], [[], ['x']], `${x} before ${y}`);
       }
     }
