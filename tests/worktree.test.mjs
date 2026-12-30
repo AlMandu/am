@@ -492,8 +492,8 @@ test('merge of one implementation run follows merge.ff: only stops at a branch t
   assert.deepEqual([git(only, 'rev-parse', 'HEAD'), git(only, 'status', '--porcelain'), read(only, 'a.txt')], [head, '', 'a\n']);
   assert.deepEqual([record(only).tasks.demo.state, 'landed' in record(only).tasks.demo], ['open', false]);
   assert.ok(!existsSync(path.join(only, '.am/demo/commits.md')));
-  // With the start branch merged in the worktree it goes on.
-  git(wtOf(only), 'merge', '-q', '--no-ff', '-m', 'main', 'main');
+  // The way out relay-worktree.md gives: the start branch merged in the worktree, which `merge` commits there.
+  git(wtOf(only), 'merge', '-q', '--no-ff', '--no-commit', 'main');
   await good(only, 'merge', 'demo', 'merged');
 
   const never = makeRepo(t);
