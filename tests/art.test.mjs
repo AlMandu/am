@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,7 +251,8 @@ const noPillow = noPython || (PY.pil ? false : 'Python has no Pillow');
 
 // Fake art: an opaque 600x300 background, a transparent 64x64 sprite and a missing file, under a Korean folder with a space.
 function artFixture() {
-  const base = mkdtempSync(path.join(os.tmpdir(), 'am-art-gen-'));
+  // macOS 의 임시 폴더는 링크라, 스크립트가 적는 실제 경로와 맞춘다.
+  const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'am-art-gen-')));
   const src = path.join(base, '원본 이미지');
   mkdirSync(src);
   const script = [
