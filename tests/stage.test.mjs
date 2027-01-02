@@ -9,7 +9,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, folderHolder, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, NOW_FILE, newsRule, MESSAGE_FORM, SUBJECT_MAX, messageProblem, spacedMessage, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
+import { MARKS, STAGES, claudeArgs, doKind, instructions, lastMark, main, parseResult, permissions, pluginDirFor, estimateTokens, contextFiles, pickCompaction, CONTEXT_LIMIT, CONTEXT_TARGET, COMPACT_MARKS, COMPACT_MODEL, TIMEOUT_MIN, compactInstructions, compactionProblem, cmdExeArgs, interrupt, runRelay, RELAY_MS, CACHE_5M_KINDS, otherRuns, takeLock, ownerState, folderHolder, GRACE_MS, POLL_MS, WAIT_MS, skillDefaults, inlineSkill, inlinePrompt, skillCall, CODEX_STAGES, SECOND_MARK, secondOpinionLines, opinionWatch, OPINION_MS, worker, WORKER_FILES, HANDOVER_OWNER, follow, stageArgs, stageLine, sessionEnv, stopHandedRun, DELIVERED_PREFIX, claimResult, fileState, FOLLOW_LIMIT_MS, hhmm, stillRunning, COMPACT_PENDING, recoverCompaction, RECORD_SETTLE_MS, WORKER_STALE_MS, exec, CLEANUP_MS, cleanedNote, STAGE_MCP_FILE, EMPTY_MCP_CONFIG, PART_LINE, SOLO_CONTEXT_LIMIT, SOLO_CONTEXT_PROMPT, SOLO_COMPACT_PROMPT, contextShare, GIT_PLAIN, GIT_PLAIN_STAGES, AGENT_RECORD, AGENT_STALE_MS, AGENT_STAGES, agentRules, agentBase, agentSwaps, submoduleRule, worktreeRule, NOW_FILE, newsRule, MESSAGE_FORM, SUBJECT_MAX, messageProblem, spacedMessage, autoMessage, withNote, applySwaps, leaseOf, coreCommand, DISPATCH_FILE, DISPATCH_STATES, readDispatch, dispatchActivity, liveClaim, claimedText } from '../auto/scripts/stage.mjs';
 import { DEFAULTS, formatEvent, isWaitNote, pidAlive, stateLine } from '../auto/scripts/progress.mjs';
 import { handedStartBranch, readPlan } from '../auto/hooks/handover.mjs';
 import { CODEX_EFFORTS, OPINION_MODELS, USER_EFFORTS, USER_MODEL_KEYS, readUserModels, resolveOwn, resolveUser, userModelsFile } from '../plugin/scripts/user-models.mjs';
@@ -508,6 +508,18 @@ test('agentRules: the stage rules for an am-auto:agent subagent, with no session
   assert.ok(!doneCheck.includes('`- Part <k> done:`'));
   assert.ok(!worktreeRule('check', 'demo', worktree).includes('.am/demo-p<k>/'));
   assert.ok(!worktreeRule('commit', 'demo', worktree).includes('HEAD..MERGE_HEAD'));
+  // 머지 커밋의 메시지: 제목은 바뀐 것, 본문은 이유. 충돌을 푼 이유는 그대로 넘기고, 두 도구가 같은 글을 받는다.
+  const notes = ['충돌 해결: main 을 "유지"했다.\n둘로 나뉘기 때문이다.', 'second'];
+  const reasons = `: ${JSON.stringify('충돌 해결: main 을 "유지"했다. 둘로 나뉘기 때문이다.')}; "second"`;
+  for (const codex of [false, true]) {
+    const plain = worktreeRule('commit', 'demo', { ...worktree, codex });
+    for (const s of ["never git's automatic `Merge ...`", 'without a `merge:` prefix', 'the body says why', 'List neither commits nor files', 'keep no `# Conflicts:` line']) assert.ok(plain.includes(s), s);
+    assert.equal(worktreeRule('commit', 'demo', { ...worktree, codex, notes: [] }), plain);
+    const told = worktreeRule('commit', 'demo', { ...worktree, codex, notes });
+    assert.ok(told.includes('Put each of these reasons into the body as a paragraph of its own, before any trailers') && told.includes(reasons));
+    assert.ok(told.trimEnd().split('\n').every((l) => l.startsWith('- ')));
+  }
+  for (const o of [{ stage: 'check' }, { stage: 'do', fix: true }, { stage: 'commit', merge: false }, { stage: 'commit', push: true }]) assert.equal(worktreeRule(o.stage, 'demo', { ...worktree, ...o, notes }), worktreeRule(o.stage, 'demo', { ...worktree, ...o }), 'only for the commit that concludes the merge');
   // merge 가 바로 커밋한 작업(range): 볼 범위는 반영된 커밋까지이고, 커밋 단계는 나중에 바뀐 것만 커밋한다.
   const range = { base: 'b'.repeat(40), commit: 'c'.repeat(40) };
   const landed = (stage, o = {}) => worktreeRule(stage, 'demo', { ...worktree, merge: false, range, ...o });
@@ -584,6 +596,31 @@ test('messageProblem and spacedMessage: a short subject, an empty line, then the
     assert.equal(spacedMessage(text), spaced);
     assert.equal(messageProblem(spaced), null);
   }
+});
+
+test('autoMessage: git\'s own merge subjects, a merge: prefix and the # Conflicts: list, and nothing a person wrote', () => {
+  for (const bad of ["Merge branch 'feat/demo'", "Merge branch 'main' into feat/demo", "Merge branches 'a' and 'b'", "Merge remote-tracking branch 'origin/main'", "Merge commit 'abc123'", "Merge tag 'v1'", 'Merge pull request #12 from a/b', 'merge: x', 'merge(auto): x', 'Merge(auto)!: x', "\n\nMerge branch 'x'\n", "Merge branch 'x'\r\n\r\nbody\r\n", 'feat: x\n\nwhy\n\n# Conflicts:\n#\ta.txt\n']) {
+    assert.ok(autoMessage(bad), JSON.stringify(bad));
+    assert.equal(messageProblem(bad), autoMessage(bad), JSON.stringify(bad));
+  }
+  for (const ok of ['', 'Merge duplicate parsers', 'Merge branch handling into one function', 'feat(merge): x', 'merge two lists', 'feat: x\n\nIt now drops the `# Conflicts:` list.', "feat: x\n\nMerge branch 'main' was the old subject."]) assert.equal(autoMessage(ok), null, JSON.stringify(ok));
+});
+
+test('withNote: the note is the last paragraph of the body, before the trailers, and is never put in twice', () => {
+  const note = '충돌 해결: main 의 상태 머신을 유지했다.\n분기가 둘로 나뉘기 때문이다.';
+  for (const [text, want] of [
+    ['feat: x\n', `feat: x\n\n${note}\n`],
+    ['feat: x\n\nwhy\n', `feat: x\n\nwhy\n\n${note}\n`],
+    ['feat: x\nwhy', `feat: x\n\nwhy\n\n${note}\n`],
+    ['feat: x\r\n\r\nwhy\r\n', `feat: x\n\nwhy\n\n${note}\n`],
+    ['feat: x\n\nwhy\n\nCo-Authored-By: a <a@b.c>\nRefs: 1\n', `feat: x\n\nwhy\n\n${note}\n\nCo-Authored-By: a <a@b.c>\nRefs: 1\n`],
+    ['feat: x\n\nCo-Authored-By: a <a@b.c>\n', `feat: x\n\n${note}\n\nCo-Authored-By: a <a@b.c>\n`],
+  ]) {
+    assert.equal(withNote(text, note), want, JSON.stringify(text));
+    assert.equal(withNote(want, `\n${note.replace('\n', '\r\n')}\n`), want, 'once');
+    assert.equal(messageProblem(want), null);
+  }
+  for (const none of ['', ' \n', null, undefined]) assert.equal(withNote('feat: x', none), 'feat: x');
 });
 
 test('contextShare: reads the share of the window from the two token counts of /context, ignoring the percent; null when it is not there', () => {

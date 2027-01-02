@@ -624,8 +624,8 @@ export function staleSessionNote(ownRoot, env, plugins, platform = process.platf
   return `this session runs am-auto from ${ownRoot}, but the installed am-auto is ${installed.join(', ')}: the plugin was updated after this session started, so open a new Claude Code session to use the update`;
 }
 
-/** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts, branch, range}) from what stageWorktree returned. */
-const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true, branch: tree.branch ?? null, range: tree.range ?? null });
+/** worktreeRule's worktree arguments ({dir, merge, root, inWorktree, parts, branch, range, notes}) from what stageWorktree returned. */
+const treeRuleArgs = (cwd, tree) => ({ dir: tree.worktree, merge: tree.merge, root: path.resolve(cwd).split(path.sep).join('/'), inWorktree: tree.inWorktree === true, parts: tree.parts === true, branch: tree.branch ?? null, range: tree.range ?? null, notes: tree.notes ?? [] });
 
 /** The arguments of `rules`, or null: --codex is required, each flag once; `plan` and `merge` take no other flag. */
 export function rulesArgs(argv) {

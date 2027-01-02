@@ -17,20 +17,28 @@
 //   merge <task>    Commits what the do stage left in the worktree (message .am/<task>/branch-message.txt, with a
 //                   missing empty line after its subject put in), looks for conflicts without touching anything, then
 //                   merges the branch into the original folder: for a task of one implementation run with git's own choice of
-//                   a fast-forward or a merge commit (the repository's merge.ff is followed), writing its commits into
+//                   a fast-forward or a merge commit (the repository's merge.ff is followed; a branch that holds a merge is
+//                   never fast-forwarded), whose message is that of its one commit, or branch-message.txt when it has
+//                   several (mergeMessage), with the reasons of resolved conflicts, writing its commits into
 //                   .am/<task>/commits.md (run again it writes only the missing ones); when a git hook refuses that merge
 //                   commit the merge stays open, and run again it goes on with it. When that task's recorded work is no
 //                   longer on the branch, it is merged again only if HEAD is at `base` or before it (undone). With a commit
 //                   after `base` it may have been rewritten (amend, rebase), so it stops; `merge <task> --again`, for the
 //                   user's own choice only, puts the record back to open and merges it again. For the owner of parts without a commit.
-//                   Conflicts resolved and staged in the worktree are committed there first. For the owner of parts that are
+//                   At a conflict it stops with the command that takes the start branch in (catchUp): a rebase when the
+//                   branch is only the one commit this script made (`made`), else a merge. Once the conflicts are resolved
+//                   and staged, merge run again makes that commit, with the reason the resolver wrote into
+//                   .am/<task>/conflict-note.txt (`none`: nothing to judge; missing: it stops), and finishes the rebase.
+//                   Work that was dropped on the way stops it instead of ending as nothing. For the owner of parts that are
 //                   all committed it is the one merge of the whole branch; it stops at uncommitted changes of the original
 //                   folder in files the branch changes. A part of the new way is not merged on its own.
 //   commit <part>   Commits what the part's do and fix stages left in the worktree on the branch, with the message file as
 //                   merge takes it: committed, or nothing when the branch did not move. A part merged the earlier way
 //                   prints merged: its commit stage concludes it.
 //   sync <task>     After the commit stage: finds the merge commit by its two parents (for a task of one implementation run
-//                   also the fast-forwarded branch commit), records it and fast-forwards the branch.
+//                   also the fast-forwarded branch commit), records it and fast-forwards the branch. When that commit's
+//                   message is an automatic one (autoMessage of stage.mjs), `notice` says so, also when it runs again; the
+//                   commit is looked for again when it was amended since. The last push (stageWorktree with push) stops on it.
 //                   It stops while this task's own merge is still open; another task's open merge does not matter.
 //                   A committed part needs nothing.
 //   close <owner>   Removes the worktree and the branch name, never by force; what could not be removed is a notice.
@@ -75,7 +83,9 @@
 // The record .am/<owner>/worktree.json: {slug, mode, reason, original, worktree, branch, startBranch, created, op,
 // tasks: {<task>: {mode, state: open|merging|merged|nothing|committed|synced, branchCommit, base, landed: {commit, t} once
 // the merge of a task of one implementation run is committed by `merge` (commit: the merge commit, or the branch commit after a
-// fast-forward; absent for an open merge)}}, merges: [{task, commit, base, branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], closed, error: {command,
+// fast-forward; absent for an open merge), made: the one commit this script made for such a task (also after its rebase),
+// notes: [the reasons of resolved conflicts], asked: while a conflict note is asked for and not taken yet, the branch commit then, or true; dropped: the commit a stop said
+// would be lost, so that a reason written after it lets it go}}, merges: [{task, commit, base, branchCommit}], before: [tasks a closed record of this slug implemented in a worktree], closed, error: {command,
 // task, text, t}, trial: {task, commit, head, branch, files, snapshot: {<path>: "<status> <sha256>"}, t} while a temporary
 // merge is open, else null or absent, folder: {command, task, pid, t} from the moment open, merge or trial of that process
 // got its turn until it ends in any way (an opened merge then holds the folder by its MERGE_HEAD), else null or absent
@@ -91,7 +101,7 @@ import { pathToFileURL } from 'node:url';
 import { submoduleDir, submodulePaths } from '../hooks/stage-guard.mjs';
 import { NO_TRACK, partOwner } from './agent-stage.mjs';
 import { appendEvent, pidAlive, readFrom } from './progress.mjs';
-import { AGENT_STALE_MS, BRANCH_MESSAGE, GRACE_MS, POLL_MS, RECORD_SETTLE_MS, RESULT_RENAME_WAITS_MS, WORKTREE_FILE, ensureIgnored, exec, folderWaitOpen, otherRuns, readDispatch, readWorktree, sameFolder, spacedMessage, staleStartLock, takeLock, worktreeRecords } from './stage.mjs';
+import { AGENT_STALE_MS, BRANCH_MESSAGE, GRACE_MS, POLL_MS, RECORD_SETTLE_MS, RESULT_RENAME_WAITS_MS, WORKTREE_FILE, ensureIgnored, exec, folderWaitOpen, otherRuns, readDispatch, readWorktree, sameFolder, autoMessage, spacedMessage, withNote, staleStartLock, takeLock, worktreeRecords } from './stage.mjs';
 
 const USAGE = `usage: node worktree.mjs decide <slug|part>
        node worktree.mjs open <slug|part>
@@ -113,6 +123,9 @@ const PART_DONE = ['committed', 'synced', 'nothing'];
 const MERGED_BEFORE = ['merging', 'merged', 'nothing', 'synced'];
 export const WORKTREE_DIR = '.claude/worktrees';
 export { BRANCH_MESSAGE };
+// 충돌을 푼 쪽이 무엇을 왜 골랐는지 적는 파일(판단이 필요 없었으면 `none`), 스크립트가 머지·rebase 커밋에 쓰는 메시지 파일.
+export const CONFLICT_NOTE = 'conflict-note.txt';
+const MERGE_MESSAGE = 'merge-message.txt';
 const LOCK = '.worktree.lock';
 // 단계를 시작하는 쪽(agent-stage.mjs)과 함께 쓰는 시작 잠금.
 const START_LOCK = '.admission.lock';
@@ -240,6 +253,20 @@ function gitTools({ env, gitMs, until = Infinity }) {
     return r.stdout.trim();
   };
   const ok = async (dir, args) => (await git(dir, args)).code === 0;
+  /** What `git log` prints for a fixed format, whatever the user's log.showSignature and i18n.logOutputEncoding say: it goes into new commits. */
+  const log = (dir, args) => must(dir, ['log', '--no-show-signature', '--encoding=UTF-8', ...args], 'git log failed');
+  const messageOf = (dir, commit) => log(dir, ['-1', '--format=%B', commit]);
+  /** Name, mail and date of a commit's author, which stay through a rebase and an amend; null when the commit is gone. */
+  const authorOf = async (dir, commit) => ((await commitOf(dir, commit)) ? (await log(dir, ['-1', '--date=raw', '--format=%an%n%ae%n%ad', commit])).split(/\r?\n/) : null);
+  const sameAuthor = async (dir, a, b) => {
+    const [one, two] = [await authorOf(dir, a), await authorOf(dir, b)];
+    return one !== null && two !== null && one.join('\n') === two.join('\n');
+  };
+  /** Whether the repository lets this branch only be fast-forwarded (merge.ff, or its own mergeOptions). */
+  const ffOnly = async (dir, branch) => {
+    const config = async (key) => (await git(dir, ['config', '--get', key])).stdout.trim();
+    return (await config('merge.ff')) === 'only' || (await config(`branch.${branch}.mergeOptions`)).split(/\s+/).includes('--ff-only');
+  };
   const commitOf = async (dir, ref) => {
     const r = await git(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
     return r.code === 0 ? r.stdout.trim() : null;
@@ -288,7 +315,7 @@ function gitTools({ env, gitMs, until = Infinity }) {
     if (merge) return merge[0];
     return rows.some((l) => l[0] === tip) && (await ancestor(dir, base, tip)) ? tip : null;
   };
-  return { git, said, must, ok, commitOf, branchOf, changes, inProgress, ancestor, findMerge, landedCommit };
+  return { git, said, must, ok, log, messageOf, authorOf, sameAuthor, ffOnly, commitOf, branchOf, changes, inProgress, ancestor, findMerge, landedCommit };
 }
 
 /** One command's work on the owner's record. */
@@ -463,10 +490,25 @@ class Run {
     if (staged.length) throw new Stop('the original folder has staged changes, and git merges only with none: commit or unstage them, then run this again', staged);
   }
 
-  async worktreeReady() {
+  /** The rebase under way in the worktree: {branch, orig, onto}, or null. */
+  async rebaseState() {
+    const at = (name) => this.g.must(this.wt, ['rev-parse', '--git-path', name], 'git rev-parse failed').then((p) => path.resolve(this.wt, p));
+    const dir = await at('rebase-merge');
+    if (!existsSync(dir)) return existsSync(await at('rebase-apply')) ? { branch: null, orig: null, onto: null } : null;
+    const one = (name) => readText(path.join(dir, name)).trim();
+    return { branch: one('head-name').replace(/^refs\/heads\//, ''), orig: one('orig-head'), onto: one('onto') };
+  }
+
+  /** The worktree is there and on its branch. With `own` (a task's entry) a stopped rebase of that task's own commit is fine too, and is returned. */
+  async worktreeReady({ own = null } = {}) {
     if (!existsSync(path.join(this.wt, '.git'))) throw new Stop(`the worktree ${this.wt} is gone, but its branch ${this.rec.branch} may hold work: restore it with \`git worktree add -f "${this.wt}" ${this.rec.branch}\`, then run this again`);
     const branch = await this.g.branchOf(this.wt);
-    if (branch !== this.rec.branch) throw new Stop(`the worktree ${this.wt} is on ${branch ?? 'a detached HEAD'}, not on its branch ${this.rec.branch}: switch it back, then run this again`);
+    if (branch === this.rec.branch) return null;
+    const at = branch ? null : await this.rebaseState();
+    if (at && own && at.branch === this.rec.branch && (await this.isMade(own, at.orig))) return at;
+    // 여기서 브랜치를 바꾸라고 하면 rebase 중의 작업을 잃는다.
+    if (at) throw new Stop(`the worktree ${this.wt} is in the middle of a rebase: when \`merge ${this.task}\` gave its command, go on with \`merge ${this.task}\`; otherwise finish it there or undo it with \`git -C "${this.wt}" rebase --abort\`, then run this again`);
+    throw new Stop(`the worktree ${this.wt} is on ${branch ?? 'a detached HEAD'}, not on its branch ${this.rec.branch}: switch it back, then run this again`);
   }
 
   async worktreeClean() {
@@ -574,18 +616,136 @@ class Run {
     if (unknown.length) throw new Stop(`new files in ${this.wt} that .am/${task}/do-result.md does not name: remove them, or add their paths to the changed-files list there, then run this again`, unknown);
   }
 
-  /** Commits what the do stage left in the worktree; nothing when it is clean (the user may have committed there). */
-  async commitBranch() {
+  amFile(name) {
+    return path.join(this.cwd, '.am', this.task, name);
+  }
+
+  /** The reason the one who resolved a conflict wrote, or '' for `none`; stops when nothing is written. `asked` lets takeNote take it. */
+  note(t) {
+    // git 이 커밋 메시지에서 지우는 공백을 먼저 지운다: 다르면 withNote 가 이미 든 글을 못 알아본다.
+    const text = readText(this.amFile(CONFLICT_NOTE)).replace(/[ \t\r]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) throw new Stop(`the conflict is resolved in ${this.wt}, but .am/${this.task}/${CONFLICT_NOTE} is missing or empty, and nothing was merged: write there in one paragraph what was chosen and why (no list of files), or only \`none\` when no judgement was needed, then run this again`);
+    if (!t.asked) {
+      t.asked = true;
+      this.save();
+    }
+    return /^none\.?$/i.test(text) ? '' : text;
+  }
+
+  /**
+   * Once no catch-up with the start branch is under way any more: moves the note into the entry's `notes`, which the merge
+   * into the original folder takes the reasons from. The file goes only after the record is saved, so a call cut off between
+   * the commit and this finds it again. A file nobody asked for (`asked`) is an old one and is left out; the branch still at
+   * the commit it was asked at means that the resolution was undone, so its reason goes too.
+   */
+  async takeNote(t) {
+    const file = this.amFile(CONFLICT_NOTE);
+    if (!t.asked || !readText(file).trim()) return;
+    const gone = this.single && t.made && !(await this.g.ancestor(this.wt, t.made, 'HEAD')) && (await this.g.ancestor(this.wt, 'HEAD', `refs/heads/${this.rec.startBranch}`));
+    // 작업이 통째로 빠졌는데 그렇게 하라는 답(dropped)이 없으면 이 이유는 남은 것 없는 해결의 이유다.
+    if (t.asked === (await this.g.commitOf(this.wt, 'HEAD')) || (gone && t.dropped !== t.made)) {
+      rmSync(file, { force: true });
+      return;
+    }
+    const note = this.note(t);
+    delete t.asked;
+    if (note && !t.notes?.includes(note)) t.notes = [...(t.notes ?? []), note];
+    // 작업이 빠진다는 멈춤을 본 뒤에 이유를 적었다: 뒤의 `nothing` 이 잃은 작업으로 보지 않게 한다.
+    if (note && gone) t.made = null;
+    this.save();
+    rmSync(file, { force: true });
+  }
+
+  /** Whether `commit` is the commit this script made for the task (`made`), also rebased or amended since (author and author date stay). */
+  async isMade(t, commit) {
+    if (!t.made || !commit) return false;
+    return commit === t.made || this.g.sameAuthor(this.wt, t.made, commit);
+  }
+
+  /** Whether the branch is exactly the one commit this script made for the task on top of `head`, so that it may be rebased. */
+  async rebasable(t, head, tip) {
+    if (!this.single) return false;
+    const rows = (await this.g.must(this.wt, ['rev-list', '--parents', `${head}..${tip}`], 'git rev-list failed')).split(/\r?\n/).filter(Boolean);
+    if (rows.length !== 1 || rows[0].split(' ').length !== 2 || !(await this.isMade(t, tip))) return false;
+    t.made = tip;
+    return true;
+  }
+
+  /** What to do in the worktree so that the branch holds the start branch: the text for a stop. The note of an earlier conflict goes. */
+  async catchUp(t, head, tip) {
+    const { rec, wt } = this;
+    const rebase = await this.rebasable(t, head, tip);
+    t.asked = tip;
+    this.save();
+    rmSync(this.amFile(CONFLICT_NOTE), { force: true });
+    if (!rebase && this.single && (await this.g.ffOnly(this.cwd, rec.startBranch))) return `This repository allows only a fast-forward (merge.ff=only), and the branch does not hold only the one commit this script made, so it is not rebased for you: rebase ${rec.branch} on ${rec.startBranch} yourself in ${wt}, or change that setting, then run this again`;
+    const command = rebase ? `rebase --merge --no-autostash --no-update-refs ${rec.startBranch}` : `merge --no-ff ${rec.startBranch}`;
+    return `To go on, run \`git -C "${wt}" ${command}\`, resolve the conflicts there if there are any${rebase ? ` (in a rebase "ours" is ${rec.startBranch} and "theirs" is this task)` : ''}, \`git add\` each resolved file there without a commit${rebase ? ' and without `git rebase --continue` or `--skip`' : ''}, write into .am/${this.task}/${CONFLICT_NOTE} what was chosen and why (or only \`none\` when no judgement was needed), then run this again`;
+  }
+
+  /** Concludes a stopped rebase of the task's own commit whose conflicts are resolved; run again it does only what is left. */
+  async finishRebase(t, at, changes) {
+    const { g, wt, rec } = this;
+    if ((await g.commitOf(wt, 'HEAD')) === at.onto) {
+      const loose = changes.filter((c) => c.unstaged || c.untracked).map((c) => c.path);
+      if (loose.length) throw new Stop(`the rebase in ${wt} has files that are not staged: \`git add\` or remove them there, then run this again`, loose);
+      if (await g.ok(wt, ['diff', '--cached', '--quiet'])) {
+        // 충돌을 푼 이유는 늘 적혀 있으므로, 작업을 빼도 된다는 이유는 이 멈춤 뒤에 적은 것만 받는다.
+        if (t.dropped !== at.orig || !readText(this.amFile(CONFLICT_NOTE)).trim() || !this.note(t)) {
+          Object.assign(t, { dropped: at.orig, asked: true });
+          this.save();
+          rmSync(this.amFile(CONFLICT_NOTE), { force: true });
+          throw new Stop(`the conflict in ${wt} was resolved so that nothing of this task's work (${short(at.orig)}) is left: in a rebase "ours" is ${rec.startBranch} and "theirs" is this task. Resolve it again (\`git -C "${wt}" checkout -m -- <file>\` brings a conflict back); only when the work is meant to go, write the reason into .am/${this.task}/${CONFLICT_NOTE} (one written before does not count), then run this again`);
+        }
+        // isMade 로 알아본 커밋일 수 있다: takeNote 가 같은 커밋으로 보게 맞춘다.
+        t.made = at.orig;
+        this.save();
+        await g.must(wt, ['rebase', '--skip'], 'the rebase could not be finished in the worktree');
+        return;
+      }
+      const file = this.amFile(MERGE_MESSAGE);
+      writeFileSync(file, withNote(await g.messageOf(wt, at.orig), this.note(t)));
+      // `git rebase --continue` 는 pre-commit 훅을 돌리지 않으므로 여기서 커밋한다. 멈춘 rebase 의 git commit 은 원래 작성자를 모르므로 넘긴다(isMade 도 그것으로 알아본다).
+      const [name, email, date] = await g.authorOf(wt, at.orig);
+      const r = await g.git(wt, ['commit', '-F', file], { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date });
+      if (r.code !== 0) {
+        const way = (await g.ffOnly(this.cwd, rec.startBranch)) ? 'this repository allows only a fast-forward (merge.ff=only), so the hook or that setting has to change' : `undo the rebase with \`git -C "${wt}" rebase --abort\`, run \`git -C "${wt}" merge --no-ff ${rec.startBranch}\` instead and resolve the conflicts there`;
+        throw new Stop(`the resolved commit was refused in the worktree (a git hook of the repository may have refused it): ${g.said(r)}. Put its cause right and run this again; when the hook can never pass in the middle of a rebase (it reads the branch name, for example), ${way}`);
+      }
+      changes = await g.changes(wt);
+    }
+    // 커밋은 이미 있다: 다시 커밋하지 않는다.
+    this.note(t);
+    if (changes.length) throw new Stop(`the resolved commit is made in ${wt}, but there are changes after it (a git hook may have left them): undo them there, or add them to that commit with \`--amend\`, then run this again`, changes.map((c) => c.path));
+    await g.must(wt, ['rebase', '--continue'], 'the rebase could not be finished in the worktree');
+    t.made = await g.commitOf(wt, 'HEAD');
+    this.save();
+  }
+
+  /**
+   * Commits what the do stage left in the worktree; nothing when it is clean (the user may have committed there). `t`: the
+   * task's entry; `at`: the stopped rebase worktreeReady found.
+   */
+  async commitBranch(t, at = null) {
     const { g, task } = this;
     const changes = await g.changes(this.wt);
     const unmerged = changes.filter((c) => c.unmerged).map((c) => c.path);
     if (unmerged.length) throw new Stop(`files in ${this.wt} are still in conflict: resolve them there and \`git add\` each one, then run this again`, unmerged);
+    if (at) {
+      await this.finishRebase(t, at, changes);
+      return;
+    }
     const ops = await g.inProgress(this.wt);
     if (ops.some((n) => n !== 'MERGE_HEAD')) throw new Stop(`the worktree ${this.wt} is in the middle of a git operation (${ops.join(', ')}): finish it there, then run this again`);
     if (ops.length) {
       const loose = changes.filter((c) => c.unstaged).map((c) => c.path);
       if (loose.length) throw new Stop(`the merge in ${this.wt} has files that are not staged: \`git add\` or remove them there, then run this again`, loose);
-      await g.must(this.wt, ['commit', '--no-edit', '--cleanup=strip'], 'the resolved merge could not be committed in the worktree (a git hook of the repository may have refused it)');
+      const own = readText(path.resolve(this.wt, await g.must(this.wt, ['rev-parse', '--git-path', 'MERGE_MSG'], 'git rev-parse failed')));
+      // 충돌이 있었으면 git 이 MERGE_MSG 에 파일 목록을 적는다. 그 목록은 남기지 않고 이유만 남긴다.
+      const note = /^\S* ?Conflicts:\s*$/m.test(own) ? this.note(t) : '';
+      const file = this.amFile(MERGE_MESSAGE);
+      writeFileSync(file, withNote(`${own.split(/\r?\n/).find((l) => l.trim()) ?? `Merge branch '${this.rec.startBranch}' into ${this.rec.branch}`}\n`, note));
+      await g.must(this.wt, ['commit', '-F', file], 'the resolved merge could not be committed in the worktree (a git hook of the repository may have refused it)');
       return;
     }
     if (!changes.length) return;
@@ -600,6 +760,11 @@ class Run {
     // 줄 끝만 달랐던 파일은 add 뒤에 변경이 없다.
     if (await g.ok(this.wt, ['diff', '--cached', '--quiet'])) return;
     await g.must(this.wt, ['commit', '-F', message], 'the branch commit failed in the worktree (a git hook of the repository may have refused it)');
+    if (this.single) {
+      // 뒤에서 충돌하면 이 커밋만 rebase 한다. 차례를 기다리다 다시 시작해도 남게 바로 저장한다.
+      t.made = await g.commitOf(this.wt, 'HEAD');
+      this.save();
+    }
     const left = (await g.changes(this.wt)).map((c) => c.path);
     if (left.length) throw new Stop(`a git hook left changes in ${this.wt} after the branch commit: commit or undo them there, then run this again`, left);
   }
@@ -670,8 +835,13 @@ class Run {
     this.rec.op = null;
     // 기록이 먼저다: commits.md 쓰기가 실패해도 다시 부르면 채워진다.
     this.save();
+    await this.listCommits([`${t.base}..${commit}`]);
+  }
+
+  /** Adds the commits `git log --first-parent <range>` prints to .am/<task>/commits.md, each once. */
+  async listCommits(range) {
     const { g, task } = this;
-    const lines = (await g.must(this.cwd, ['log', '--reverse', '--first-parent', '--format=%H %s', `${t.base}..${commit}`], 'git log failed')).split(/\r?\n/).filter(Boolean);
+    const lines = (await g.log(this.cwd, ['--reverse', '--first-parent', '--format=%H %s', ...range])).split(/\r?\n/).filter(Boolean);
     const rel = `.am/${task}/commits.md`;
     const file = path.join(this.cwd, rel);
     try {
@@ -681,6 +851,19 @@ class Run {
     } catch (err) {
       throw new Stop(`the work of ${task} is committed in the original folder, but ${rel} could not be written: ${err?.message || err}. Run this again to write it`);
     }
+  }
+
+  /**
+   * The message of the merge commit of a task of one implementation run: that of its one commit (a user may have put it right
+   * in the worktree); with several, branch-message.txt, which was written for the whole work. The reasons of resolved
+   * conflicts are added when it does not hold them.
+   */
+  async mergeMessage(t, head, tip) {
+    const { g } = this;
+    const own = (await g.must(this.cwd, ['rev-list', '--no-merges', `${head}..${tip}`], 'git rev-list failed')).split(/\r?\n/).filter(Boolean);
+    const written = own.length === 1 ? '' : readText(this.amFile(BRANCH_MESSAGE));
+    const text = written.trim() ? written : `${await g.messageOf(this.cwd, own[0] ?? tip)}\n`;
+    return (t.notes ?? []).reduce(withNote, spacedMessage(text));
   }
 
   async merge() {
@@ -716,10 +899,11 @@ class Run {
       this.save();
       return this.line('merged', { commit: t.branchCommit, notice: 'the merge is already committed' });
     }
-    await this.worktreeReady();
+    const at = await this.worktreeReady({ own: single ? t : null });
     // 끝 머지: 부분들은 이미 브랜치에 커밋됐다. 워크트리에서 푼 충돌만 여기서 커밋한다.
-    if (!end || (await g.commitOf(this.wt, 'MERGE_HEAD'))) await this.commitBranch();
+    if (!end || (await g.commitOf(this.wt, 'MERGE_HEAD'))) await this.commitBranch(t, at);
     else await this.worktreeClean();
+    await this.takeNote(t);
     await this.turn();
     await this.originalReady();
     // 브랜치 커밋의 git 훅이 도는 사이 원래 폴더가 바뀌었을 수 있다.
@@ -727,6 +911,11 @@ class Run {
     const head = await g.commitOf(this.cwd, 'HEAD');
     const tip = await g.commitOf(this.wt, 'HEAD');
     if (await g.ancestor(this.cwd, tip, head)) {
+      // 충돌을 풀다 작업이 통째로 빠지면 `nothing` 뒤의 close 가 그 작업을 가진 마지막 브랜치를 지운다.
+      if (single && t.made && !(await g.ancestor(this.cwd, t.made, head))) {
+        Object.assign(t, { asked: true, dropped: t.made });
+        throw new Stop(`the branch ${rec.branch} holds nothing ${rec.startBranch} does not have, but the commit of this task's work (${short(t.made)}) is not on ${rec.startBranch}: it was dropped while the branch was rebased or reset. Nothing was merged. Bring it back with \`git -C "${this.wt}" cherry-pick ${short(t.made)}\`; only when the work is meant to go (or ${rec.startBranch} has the same change already), write the reason into .am/${task}/${CONFLICT_NOTE}, then run this again`);
+      }
       Object.assign(t, { state: 'nothing', branchCommit: tip, base: head });
       delete t.landed;
       this.save();
@@ -744,17 +933,24 @@ class Run {
     const test = await g.git(this.cwd, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, tip]);
     if (test.code === 1) {
       const files = [...new Set(test.stdout.split('\0').slice(1).filter(Boolean))];
-      throw new Stop(`the branch ${rec.branch} conflicts with the original folder's ${rec.startBranch}; nothing was merged. To go on, run \`git -C "${this.wt}" merge ${rec.startBranch}\`, resolve the conflicts there, \`git add\` each resolved file there without a commit, then run this again`, files);
+      throw new Stop(`the branch ${rec.branch} conflicts with the original folder's ${rec.startBranch}; nothing was merged. ${await this.catchUp(t, head, tip)}`, files);
     }
     if (test.code !== 0) throw new Stop(`the conflict test failed (git 2.38 or newer is needed): ${g.said(test)}`);
+    // 동기화 머지가 든 브랜치를 빨리 감으면 그 머지가 원래 브랜치의 끝이 되고, 그쪽의 앞 커밋들이 first-parent 이력에서 빠진다.
+    const holdsMerge = single && (await g.must(this.cwd, ['rev-list', '--merges', '-n', '1', `${head}..${tip}`], 'git rev-list failed')) !== '';
+    const moved = single && !(await g.ancestor(this.cwd, head, tip));
+    const ffOnly = (holdsMerge || moved) && (await g.ffOnly(this.cwd, rec.startBranch));
+    if (holdsMerge && ffOnly) throw new Stop(`the branch ${rec.branch} holds a merge commit, and this repository allows only a fast-forward (merge.ff=only), which would make the branch's own history the main line of ${rec.startBranch}; nothing was merged. Change that setting, or rebase the branch yourself in ${this.wt}, then run this again`);
+    const message = single ? this.amFile(MERGE_MESSAGE) : null;
+    if (message) writeFileSync(message, await this.mergeMessage(t, head, tip));
     const undone = single && ['merged', 'merging'].includes(t.state) ? { ...t } : null;
     Object.assign(t, { state: 'merging', branchCommit: tip, base: head });
     // 되돌린 뒤 다시 머지하는 경우의 옛 반영 기록.
     delete t.landed;
     rec.op = { name: 'merge', task };
     this.save();
-    // 구현 1회는 저장소의 merge 설정(merge.ff 등)을 따르고, 빨리 감기면 git 이 -m 을 쓰지 않는다.
-    const how = single ? ['-m', `Merge branch '${rec.branch}'`] : ['--no-ff', '--no-commit'];
+    // 구현 1회는 저장소의 merge 설정(merge.ff 등)을 따르고, 빨리 감기면 git 이 -F 를 쓰지 않는다. --no-log: merge.log 가 커밋 목록을 붙이지 않게.
+    const how = single ? ['-F', message, '--no-log', ...(holdsMerge ? ['--no-ff'] : [])] : ['--no-ff', '--no-commit'];
     const r = await g.git(this.cwd, ['merge', ...how, '--no-autostash', '--no-squash', tip]);
     if ((await g.commitOf(this.cwd, 'MERGE_HEAD')) !== tip) {
       const commit = single ? await this.landing(t) : null;
@@ -767,7 +963,7 @@ class Run {
       Object.assign(t, undone ?? { state: 'open' });
       rec.op = null;
       this.save();
-      throw new Stop(`git did not merge the branch into the original folder: ${g.said(r)}`);
+      throw new Stop(`git did not merge the branch into the original folder: ${g.said(r)}${moved && ffOnly ? `. ${await this.catchUp(t, head, tip)}` : ''}`);
     }
     t.state = 'merged';
     rec.op = null;
@@ -785,7 +981,8 @@ class Run {
     if (t.state === 'open') {
       await this.worktreeReady();
       const before = await g.commitOf(this.wt, 'HEAD');
-      await this.commitBranch();
+      await this.commitBranch(t);
+      await this.takeNote(t);
       // 옛 기록의 부분에는 base 가 없다: 커밋 전 브랜치 커밋으로 둔다.
       t.base ??= before;
       t.branchCommit = await g.commitOf(this.wt, 'HEAD');
@@ -915,7 +1112,7 @@ class Run {
     if (!t) return this.line('original');
     const { rec, g, task } = this;
     if (t.state === 'committed') return this.line('committed', { commit: t.branchCommit });
-    if (t.state === 'synced') return this.line('synced', { commit: rec.merges.find((m) => m.task === task)?.commit ?? null });
+    if (t.state === 'synced') return this.line('synced', await this.landedFields());
     // 새 흐름의 열린 부분은 머지하지 않고 브랜치에 커밋한다.
     if (t.state !== 'merged' && t.state !== 'nothing') throw new Stop(`${task} is not merged yet (${t.state}): run \`${this.isPart && t.state === 'open' ? 'commit' : 'merge'} ${task}\` first`);
     const open = await g.commitOf(this.cwd, 'MERGE_HEAD');
@@ -935,7 +1132,24 @@ class Run {
     if (commit) rec.merges.push({ task, commit, base: t.base, branchCommit: t.branchCommit });
     t.state = 'synced';
     this.save();
-    return this.line('synced', { commit });
+    // 점검 전에 커밋된 머지를 그 뒤에 고쳤으면(amend) commits.md 에는 옛 해시만 있다.
+    if (commit && this.single) await this.listCommits([`${t.base}..${commit}`]);
+    return this.line('synced', await this.landedFields());
+  }
+
+  /** {commit, notice} of a synced task: the commit its work landed with, looked for again when it was amended since, and what is wrong with its message. */
+  async landedFields() {
+    const { rec, g, task } = this;
+    const m = rec.merges.find((x) => x.task === task);
+    if (!m) return { commit: null };
+    const commit = await landedAgain(g, this.cwd, m);
+    if (commit && commit !== m.commit) {
+      m.commit = commit;
+      this.save();
+      await this.listCommits(['-n', '1', commit]);
+    }
+    const why = commit ? autoMessage(await g.messageOf(this.cwd, commit)) : null;
+    return { commit: m.commit, notice: why ? `the message of ${short(commit)}, this task's commit on ${rec.startBranch}, should say what changed and why: ${why}` : null };
   }
 
   /** Puts the worktree back on its branch after an earlier version's collapse that stopped halfway; an error text, or null. */
@@ -996,6 +1210,32 @@ async function unstageForeign(g, cwd, t) {
   return { note: `unstaged before the merge commit, their content is unchanged: ${foreign.join(', ')}` };
 }
 
+/** The commit of a `merges` entry as HEAD holds it now: the recorded one, or after an amend the one with its parents and author; null when it is gone. */
+async function landedAgain(g, cwd, m) {
+  if (await g.ancestor(cwd, m.commit, 'HEAD')) return m.commit;
+  const found = await g.landedCommit(cwd, m.base, m.branchCommit);
+  if (found || !(await g.commitOf(cwd, m.commit))) return found;
+  const parents = async (...range) => (await g.must(cwd, ['rev-list', '--parents', ...range], 'git rev-list failed')).split(/\r?\n/).filter(Boolean).map((l) => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]);
+  const [[, old]] = await parents('-n', '1', m.commit);
+  for (const [commit, same] of await parents(`${m.base}..HEAD`)) if (same === old && (await g.sameAuthor(cwd, m.commit, commit))) return commit;
+  return null;
+}
+
+/**
+ * The error that stops the last push while this task's own commit on the branch has an automatic message, or null. A commit
+ * that a remote-tracking branch holds already (the user pushed it) or that is gone does not count.
+ */
+async function automaticMessage(cwd, rec, { env, gitMs }) {
+  const g = gitTools({ env, gitMs });
+  for (const m of rec.merges ?? []) {
+    const commit = await landedAgain(g, cwd, m);
+    const why = commit ? autoMessage(await g.messageOf(cwd, commit)) : null;
+    if (!why || (await g.must(cwd, ['for-each-ref', '--count=1', '--contains', commit, 'refs/remotes'], 'git for-each-ref failed'))) continue;
+    return `--worktree: nothing was pushed: the message of ${short(commit)}, this task's commit on this branch, should say what changed and why: ${why}. After a push it can be changed only by force. Change the message, or push by hand to keep it, then run this again. This stops only relay's own push, not one the user makes`;
+  }
+  return null;
+}
+
 /**
  * The error that stops the last push while the current branch holds commits of another relay task that has not finished (its
  * record has `landed`, or was cut off in `merging` after git committed, and is not `synced`), or null. A task whose commit is not in HEAD (undone) or is on the upstream
@@ -1050,7 +1290,7 @@ export async function stageWorktree(cwd, task, { stage, fix = false, push = fals
   if (rec.trial) return { error: `--worktree: the temporary merge of ${rec.trial.task} is open in the original folder; run worktree.mjs untrial ${rec.trial.task} first` };
   if (stage === 'commit' && push) {
     try {
-      const error = await unfinishedLanded(cwd, who.owner, { env, gitMs });
+      const error = (await unfinishedLanded(cwd, who.owner, { env, gitMs })) ?? (await automaticMessage(cwd, rec, { env, gitMs }));
       return error ? { error } : { worktree: null, merge: false };
     } catch (err) {
       return { error: `--worktree: nothing was pushed: ${err?.message || err}` };
@@ -1093,7 +1333,9 @@ async function mergedStage(cwd, task, t, rec, { stage, env, gitMs, single }) {
     // 커밋 단계는 열린 머지에서 스테이징을 뺄 수 없으므로, 머지가 가져오지 않은 파일은 시작할 때 여기서 뺀다.
     try {
       const { note, error } = await unstageForeign(g, cwd, t);
-      return error ? { error } : { worktree: rec.worktree, merge: true, note };
+      // 부분의 워크트리에서 푼 충돌의 이유도 끝 머지에 남긴다.
+      const notes = Object.values(rec.tasks).flatMap((x) => x.notes ?? []);
+      return error ? { error } : { worktree: rec.worktree, merge: true, note, ...(notes.length ? { notes } : {}) };
     } catch (err) {
       return { error: `--worktree: ${err?.message || err}` };
     }

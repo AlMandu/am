@@ -8,7 +8,7 @@
 // as a heartbeat. The plan stage may run reviewers.mjs, codex-opinion.mjs and antigravity-opinion.mjs of this plugin, of the record's `core` am
 // (outside the repository) or of the development sibling ../plugin, and claude-opinion.mjs of this plugin only. SubagentStop blocks once when the final answer is not the one status line `AM_STAGE: <status> <runId>`.
 // A Write of the task's commit message file (branch-message.txt, commit-message.txt) is refused when its subject is too long or
-// the line after it is not empty (messageProblem of stage.mjs).
+// git's automatic one, or the line after it is not empty (messageProblem of stage.mjs).
 // A record with `worktree` (am-auto:relay, agent-stage.mjs --worktree): its do stage, and with `inWorktree` also its check
 // stage and do --fix, writes only in that worktree and in .am/<slug>/, and every shell command but a second-opinion script starts with `cd "<worktree>" && `; while `merge` is set (the branch is merged in this
 // folder and not committed) the do, check and commit stages may not merge, restore, rebase or clean. A hook input whose folder

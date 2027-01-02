@@ -408,7 +408,7 @@ test('relay plan stage of a part (inWorktree): it reads the branch from the root
   s.done();
 });
 
-test('a commit message file is checked when it is written: a subject of at most 150 characters, then an empty line', () => {
+test('a commit message file is checked when it is written: a subject of at most 150 characters that is not an automatic one, then an empty line', () => {
   for (const [name, s, file] of [
     ['commit', setup('commit'), 'commit-message.txt'],
     ['do in the worktree', relaySetup('do'), 'branch-message.txt'],
@@ -416,7 +416,7 @@ test('a commit message file is checked when it is written: a subject of at most 
   ]) {
     const put = (content, f = `.am/task/${file}`) => s.run({ tool_name: 'Write', tool_input: { file_path: path.join(s.root, f), content } });
     for (const ok of ['fix(a): 제목\n\n이유\n\nCo-Authored-By: x\n', 'fix(a): 제목만\n', '가'.repeat(150), 'fix: s\r\n\r\nbody\r\n']) assert.equal(verdict(put(ok)), 'allow', `${name}: ${JSON.stringify(ok)}`);
-    for (const bad of ['fix: s\nbody\n', 'fix: s\r\nbody\r\n', 'x'.repeat(151)]) {
+    for (const bad of ['fix: s\nbody\n', 'fix: s\r\nbody\r\n', 'x'.repeat(151), "Merge branch 'feat/task'\n", 'merge: x\n', 'fix: s\n\n# Conflicts:\n#\ta\n']) {
       const r = put(bad);
       assert.equal(verdict(r), 'deny', `${name}: ${JSON.stringify(bad)}`);
       const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;

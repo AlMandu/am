@@ -288,6 +288,9 @@ test('start --worktree: inWorktree goes to stage.json and the rules, parts to th
   assert.ok(!('inWorktree' in end.rec));
   assert.deepEqual([end.rec.worktree, end.rec.merge], [worktree, true]);
   assert.equal(end.rules, agentRules('check', 'demo', { runId: end.runId, ownRoot: OWN, worktree: { dir: worktree, merge: true, root, inWorktree: false, parts: true } }));
+  const reasons = await go('commit', { merge: true, parts: true, notes: ['kept both'] });
+  assert.ok(reasons.rules.includes('"kept both"'), 'the reasons of resolved conflicts reach the commit stage');
+  assert.ok(!('notes' in reasons.rec));
   // Only `true` counts.
   const loose = await go('check', { merge: false, inWorktree: 'yes' });
   assert.ok(!('inWorktree' in loose.rec));

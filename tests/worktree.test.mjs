@@ -145,7 +145,7 @@ test('one implementation run: the original folder stays clean while it runs, the
   assert.equal(read(dir, 'a.txt'), 'A\n');
   assert.equal(read(dir, 'user.txt'), 'mine\n');
   const { landed, ...entry } = record(dir).tasks.demo;
-  assert.deepEqual(entry, { mode: 'worktree', state: 'merged', branchCommit: merged.commit, base: start });
+  assert.deepEqual(entry, { mode: 'worktree', state: 'merged', branchCommit: merged.commit, base: start, made: merged.commit });
   assert.equal(landed.commit, merged.commit);
   assert.ok(Math.abs(Date.now() - landed.t) < 10 * 60000);
   assert.equal(read(dir, '.am/demo/commits.md'), `${merged.commit} feat: work of demo\n`);
@@ -380,36 +380,350 @@ function noRelayBase(dir) {
   assert.ok(!walk(path.join(dir, '.am')).includes('relay-base.txt'));
 }
 
-test('merge: a conflict leaves the original folder as it was; the branch takes the other side and it goes on', async (t) => {
-  const dir = makeRepo(t);
+/** A task of one run whose change of a.txt conflicts with a commit on main. Returns the stopped merge. */
+async function clash(dir, text = 'theirs\n') {
   await good(dir, 'open', 'demo', 'open');
-  implement(dir, { 'a.txt': 'theirs\n' });
-  put(dir, 'a.txt', 'ours\n');
-  git(dir, 'commit', '-q', '-am', 'ours');
+  implement(dir, { 'a.txt': text });
+  put(dir, '.am/demo/branch-message.txt', 'feat: work of demo\n\nwhy\n\nRefs: 1\n');
+  return mainMoves(dir, { 'a.txt': 'ours\n' });
+}
+/** Another commit on main, then `merge demo`. */
+async function mainMoves(dir, files) {
+  for (const [rel, text] of Object.entries(files)) put(dir, rel, text);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', `main ${Object.values(files).join('').trim()}`);
+  return run(dir, 'merge', 'demo');
+}
+/** Runs the command a stop gives for the worktree, as the driving session does, and returns its words. */
+function catchUp(dir, error) {
+  const [, where, words] = /`git -C "([^"]+)" ((?:rebase --merge|merge) [^`]+)`/.exec(error);
+  assert.equal(where, slash(wtOf(dir)));
+  spawnSync('git', ['-C', where, ...words.split(' ')], { windowsHide: true });
+  return words;
+}
+const REBASE = 'rebase --merge --no-autostash --no-update-refs main';
+const noteOf = (dir, text) => put(dir, '.am/demo/conflict-note.txt', text);
+const settle = (dir, text, note) => {
+  put(wtOf(dir), 'a.txt', text);
+  git(wtOf(dir), 'add', 'a.txt');
+  if (note !== undefined) noteOf(dir, note);
+};
+const bodyOf = (dir, ref = 'HEAD') => git(dir, 'log', '-1', '--format=%B', ref);
+const rebasing = (dir) => existsSync(path.resolve(wtOf(dir), git(wtOf(dir), 'rev-parse', '--git-path', 'rebase-merge')));
+
+test('merge: a conflict leaves the original folder as it was; the one commit is rebased with the reason and main stays one line', async (t) => {
+  const dir = makeRepo(t);
+  put(dir, '.am/demo/conflict-note.txt', 'an older reason\n');
+  git(dir, 'config', 'user.name', 'Author');
   put(dir, 'user.txt', 'mine\n');
+  git(dir, 'stash', '-q');
+  const r = await clash(dir);
+  git(dir, 'stash', 'pop', '-q');
   const before = [git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')];
-  const r = await run(dir, 'merge', 'demo');
   assert.match(r.error, /conflicts with the original folder's main; nothing was merged/);
   assert.deepEqual(r.files, ['a.txt']);
-  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before);
-  assert.equal(read(dir, 'a.txt'), 'ours\n');
   assert.ok(!existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
-  spawnSync('git', ['merge', 'main'], { cwd: wtOf(dir) });
-  // Nothing is committed while a file is in conflict, and a resolved file counts once it is staged.
-  const half = await run(dir, 'merge', 'demo');
-  assert.match(half.error, /still in conflict/);
-  assert.deepEqual(half.files, ['a.txt']);
-  assert.match(read(wtOf(dir), 'a.txt'), /<<<<<<</);
-  put(wtOf(dir), 'a.txt', 'both\n');
-  assert.match((await run(dir, 'merge', 'demo')).error, /still in conflict/);
+  assert.ok(!existsSync(path.join(dir, '.am/demo/conflict-note.txt')), 'the note of an earlier conflict goes');
+  const made = record(dir).tasks.demo.made;
+  assert.equal(made, git(dir, 'rev-parse', BRANCH));
+  git(dir, 'config', 'user.name', 'Resolver');
+  assert.equal(catchUp(dir, r.error), REBASE);
+  assert.ok(rebasing(dir));
+  // Nothing is committed while a file is in conflict or not staged, or while the reason is missing.
+  for (const f of ['x', null]) {
+    if (f) assert.match(read(wtOf(dir), 'a.txt'), /<<<<<<</);
+    else put(wtOf(dir), 'a.txt', 'both\n');
+    const half = await run(dir, 'merge', 'demo');
+    assert.match(half.error, /still in conflict/);
+    assert.deepEqual(half.files, ['a.txt']);
+  }
   git(wtOf(dir), 'add', 'a.txt');
+  for (const empty of [undefined, ' \n']) {
+    if (empty) noteOf(dir, empty);
+    assert.match((await run(dir, 'merge', 'demo')).error, /conflict-note\.txt is missing or empty, and nothing was merged/);
+  }
+  noteOf(dir, 'Conflict resolution: kept both.\nEach side is needed.\n');
+  put(wtOf(dir), 'new.txt', 'forgotten\n');
+  const loose = await run(dir, 'merge', 'demo');
+  assert.match(loose.error, /files that are not staged/);
+  assert.deepEqual(loose.files, ['new.txt']);
+  git(wtOf(dir), 'add', 'new.txt');
+  assert.match((await run(dir, 'open', 'demo')).error, /in the middle of a rebase/);
+  assert.deepEqual([git(dir, 'rev-parse', 'HEAD'), git(dir, 'status', '--porcelain')], before);
   await good(dir, 'merge', 'demo', 'merged');
-  assert.doesNotMatch(git(dir, 'log', '-1', '--format=%B', BRANCH), /Conflicts/);
+  assert.ok(!rebasing(dir));
+  assert.deepEqual(parentsOf(dir), [before[0]], 'one line: no merge commit of either direction');
+  assert.equal(bodyOf(dir), 'feat: work of demo\n\nwhy\n\nConflict resolution: kept both.\nEach side is needed.\n\nRefs: 1');
+  assert.equal(git(dir, 'log', '-1', '--format=%an %at'), git(dir, 'log', '-1', '--format=Author %at', made), 'the commit keeps its author and author date');
+  assert.deepEqual([read(dir, 'a.txt'), read(dir, 'new.txt'), read(dir, 'user.txt')], ['both\n', 'forgotten\n', 'mine\n']);
+  const entry = record(dir).tasks.demo;
+  assert.deepEqual([entry.made, entry.notes], [git(dir, 'rev-parse', 'HEAD'), ['Conflict resolution: kept both.\nEach side is needed.']]);
+  assert.ok(!existsSync(path.join(dir, '.am/demo/conflict-note.txt')));
+  assert.equal(read(dir, '.am/demo/commits.md'), `${git(dir, 'rev-parse', 'HEAD')} feat: work of demo\n`);
+  const synced = await good(dir, 'sync', 'demo', 'synced');
+  assert.equal(synced.notice, null);
+  await good(dir, 'close', 'demo', 'closed');
+});
+
+test('merge: a rebase that was cut off goes on from where it stopped, and nothing is committed twice', async (t) => {
+  const dir = makeRepo(t);
+  const first = await clash(dir);
+  const original = record(dir).tasks.demo.made;
+  catchUp(dir, first.error);
+  settle(dir, 'both\n', 'kept both\n');
+  // Killed between the script's commit and `git rebase --continue`.
+  git(wtOf(dir), 'commit', '-q', '-m', 'feat: work of demo\n\nkept both');
+  const commit = git(wtOf(dir), 'rev-parse', 'HEAD');
+  assert.ok(rebasing(dir));
+  // A git hook left a change after it: named, never committed a second time.
+  put(wtOf(dir), 'b.txt', 'hook\n');
+  const left = await run(dir, 'merge', 'demo');
+  assert.match(left.error, /the resolved commit is made in/);
+  assert.deepEqual(left.files, ['b.txt']);
+  git(wtOf(dir), 'restore', 'b.txt');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), commit);
+  assert.deepEqual([record(dir).tasks.demo.made, record(dir).tasks.demo.notes], [commit, ['kept both']]);
+
+  // Killed right after `--continue`, before the new hash was saved, and main moved again: still the script's own commit.
+  const late = makeRepo(t);
+  catchUp(late, (await clash(late)).error);
+  settle(late, 'both\n');
+  const old = record(late).tasks.demo.made;
+  git(wtOf(late), 'commit', '-q', '-C', old);
+  git(wtOf(late), 'rebase', '--continue');
+  assert.equal(record(late).tasks.demo.made, old);
+  const again = await mainMoves(late, { 'a.txt': 'ours 2\n' });
+  assert.equal(catchUp(late, again.error), REBASE);
+  settle(late, 'both 2\n', 'none\n');
+  await good(late, 'merge', 'demo', 'merged');
+  assert.deepEqual(firstParents(late), ['feat: work of demo', 'main ours 2', 'main ours', 'start']);
+  assert.ok(!('notes' in record(late).tasks.demo), 'none is no reason');
+  assert.notEqual(original, commit);
+});
+
+test('merge: a second conflict asks for its own reason, and both reasons are kept', async (t) => {
+  const dir = makeRepo(t);
+  catchUp(dir, (await clash(dir)).error);
+  settle(dir, 'both\n', 'first reason\n');
+  // main moves again while the first resolution is committed: that call ends with the next conflict.
+  put(dir, 'a.txt', 'ours 2\n');
+  git(dir, 'commit', '-q', '-am', 'main 2');
+  const second = await run(dir, 'merge', 'demo');
+  assert.match(second.error, /conflicts with the original folder's main/);
+  assert.equal(catchUp(dir, second.error), REBASE);
+  settle(dir, 'both 2\n');
+  assert.match((await run(dir, 'merge', 'demo')).error, /conflict-note\.txt is missing/);
+  noteOf(dir, 'second reason');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(bodyOf(dir), 'feat: work of demo\n\nwhy\n\nfirst reason\n\nsecond reason\n\nRefs: 1');
+  assert.deepEqual(record(dir).tasks.demo.notes, ['first reason', 'second reason']);
+});
+
+test('merge: a resolution that drops the whole task stops instead of ending as "changed no file"', async (t) => {
+  const dir = makeRepo(t);
+  const r = await clash(dir);
+  const { made } = record(dir).tasks.demo;
+  catchUp(dir, r.error);
+  // The wrong side taken by mistake, with the reason every judged conflict gets: that is no leave to drop the work.
+  for (const note of ['kept the wording of this task', 'none', undefined]) {
+    settle(dir, 'ours\n', note);
+    const dropped = await run(dir, 'merge', 'demo');
+    assert.match(dropped.error, /nothing of this task's work \([0-9a-f]{10}\) is left: in a rebase "ours" is main/);
+    assert.ok(rebasing(dir), 'nothing was done');
+    assert.ok(!existsSync(path.join(dir, '.am/demo/conflict-note.txt')), 'the reason of that resolution goes');
+  }
+  // The way back the error gives brings the conflict back.
+  git(wtOf(dir), 'checkout', '-m', '--', 'a.txt');
+  assert.match(read(wtOf(dir), 'a.txt'), /<<<<<<<[\s\S]*theirs/);
+  settle(dir, 'ours\n');
+  // Skipped by hand: the branch is main, and the work is only in its old commit.
+  noteOf(dir, 'kept the wording of this task');
+  const undecided = record(dir);
+  delete undecided.tasks.demo.dropped;
+  put(dir, '.am/demo/worktree.json', JSON.stringify(undecided));
+  git(wtOf(dir), 'rebase', '--skip');
+  const lost = await run(dir, 'merge', 'demo');
+  assert.ok(lost.error.includes(`(${made.slice(0, 10)}) is not on main`), lost.error);
+  assert.match(lost.error, /cherry-pick/);
+  assert.equal(record(dir).tasks.demo.state, 'open');
+  // Brought back by hand as another commit: merged like any other.
+  spawnSync('git', ['cherry-pick', made], { cwd: wtOf(dir), windowsHide: true });
+  settle(dir, 'both\n');
+  git(wtOf(dir), 'commit', '-q', '-m', 'feat: back');
+  await good(dir, 'merge', 'demo', 'merged');
   assert.equal(read(dir, 'a.txt'), 'both\n');
-  // The branch holds main now, so it is fast-forwarded: both of its own commits are recorded, main's is not.
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', BRANCH));
-  assert.deepEqual(read(dir, '.am/demo/commits.md').trim().split('\n').map((l) => l.slice(41)), ['feat: work of demo', `Merge branch 'main' into ${BRANCH}`]);
-  await good(dir, 'sync', 'demo', 'synced');
+  assert.ok(!('notes' in record(dir).tasks.demo));
+
+  // Meant that way: a reason written after the stop lets it end, also when the call is run again.
+  const meant = makeRepo(t);
+  catchUp(meant, (await clash(meant)).error);
+  settle(meant, 'ours\n', 'x');
+  assert.match((await run(meant, 'merge', 'demo')).error, /one written before does not count/);
+  noteOf(meant, 'main has a better fix already\n');
+  for (let i = 0; i < 2; i++) await good(meant, 'merge', 'demo', 'nothing');
+  assert.equal((await good(meant, 'sync', 'demo', 'synced')).commit, null);
+  await good(meant, 'close', 'demo', 'closed');
+});
+
+test('merge: the reason of a resolution that was undone does not go into the history', async (t) => {
+  const dir = makeRepo(t);
+  catchUp(dir, (await clash(dir)).error);
+  settle(dir, 'theirs\n', 'kept the wording of this task');
+  git(wtOf(dir), 'rebase', '--abort');
+  const again = await run(dir, 'merge', 'demo');
+  assert.equal(catchUp(dir, again.error), REBASE);
+  settle(dir, 'ours and theirs\n', 'kept the wording of main  \n\n\n\nIt is newer.\t\n');
+  // main moves without a conflict, so that the work lands with a merge commit: each reason is there once.
+  git(wtOf(dir), 'config', 'user.name', 'Someone');
+  put(dir, 'user.txt', 'moved\n');
+  git(dir, 'commit', '-q', '-am', 'main moves');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(parentsOf(dir).length, 2);
+  for (const ref of ['HEAD', 'HEAD^2']) assert.equal(bodyOf(dir, ref), 'feat: work of demo\n\nwhy\n\nkept the wording of main\n\nIt is newer.\n\nRefs: 1');
+  assert.deepEqual(record(dir).tasks.demo.notes, ['kept the wording of main\n\nIt is newer.']);
+});
+
+test('merge: messages and authors come out of git as they are, whatever the user set for git log', async (t) => {
+  for (const conflict of [false, true]) {
+    const dir = makeRepo(t);
+    git(dir, 'config', 'i18n.logOutputEncoding', 'euc-kr');
+    git(dir, 'config', 'log.showSignature', 'true');
+    git(dir, 'config', 'user.name', '홍길동');
+    await good(dir, 'open', 'demo', 'open');
+    implement(dir, { 'a.txt': 'theirs\n' });
+    put(dir, '.am/demo/branch-message.txt', 'feat: 저장\n\n이유\n');
+    const r = await mainMoves(dir, { [conflict ? 'a.txt' : 'user.txt']: 'ours\n' });
+    if (conflict) {
+      catchUp(dir, r.error);
+      settle(dir, 'both\n', '충돌 해결: 둘 다');
+      await good(dir, 'merge', 'demo', 'merged');
+    }
+    assert.equal(git(dir, 'log', '-1', '--encoding=UTF-8', '--format=%an|%B'), `홍길동|feat: 저장\n\n이유${conflict ? '\n\n충돌 해결: 둘 다' : ''}`);
+    assert.ok(read(dir, '.am/demo/commits.md').endsWith(' feat: 저장\n'));
+  }
+});
+
+test('sync: a fast-forwarded commit whose message was put right is found again by its parent and author', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'a.txt': 'A\n' });
+  put(dir, '.am/demo/branch-message.txt', 'merge: work\n');
+  await good(dir, 'merge', 'demo', 'merged');
+  const first = await good(dir, 'sync', 'demo', 'synced');
+  assert.match(first.notice, /`merge:` prefix/);
+  const push = () => stageWorktree(dir, 'demo', { stage: 'commit', push: true });
+  git(dir, 'commit', '-q', '--amend', '--only', '-m', 'merge: still');
+  assert.match((await push()).error, /nothing was pushed: the message of/);
+  git(dir, 'commit', '-q', '--amend', '--only', '-m', 'feat: work');
+  assert.deepEqual(await push(), { worktree: null, merge: false });
+  const right = await good(dir, 'sync', 'demo', 'synced');
+  assert.deepEqual([right.commit, right.notice], [git(dir, 'rev-parse', 'HEAD'), null]);
+  assert.ok(read(dir, '.am/demo/commits.md').endsWith(`${right.commit} feat: work\n`));
+  // Undone, with someone else's commit in its place: that is not taken for it.
+  git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+  git(dir, 'config', 'user.name', 'Other');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'merge: other');
+  assert.deepEqual(await push(), { worktree: null, merge: false });
+
+  // A merge commit amended before the first sync: the new hash is listed too.
+  const merged = makeRepo(t);
+  await good(merged, 'open', 'demo', 'open');
+  implement(merged, { 'a.txt': 'A\n' });
+  await mainMoves(merged, { 'user.txt': 'x\n' });
+  git(merged, 'commit', '-q', '--amend', '--only', '-m', 'feat: better');
+  const { commit } = await good(merged, 'sync', 'demo', 'synced');
+  assert.equal(commit, git(merged, 'rev-parse', 'HEAD'));
+  assert.ok(read(merged, '.am/demo/commits.md').endsWith(`${commit} feat: better\n`));
+});
+
+test('merge: a hook that refuses the commit in the middle of the rebase: run again, or the merge instead', async (t) => {
+  const dir = makeRepo(t);
+  catchUp(dir, (await clash(dir)).error);
+  settle(dir, 'both\n', 'kept both');
+  const hook = path.join(dir, '.git', 'hooks', 'pre-commit');
+  put(dir, '.git/hooks/pre-commit', '#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null || { echo "no branch name" >&2; exit 1; }\n');
+  chmodSync(hook, 0o755);
+  let r;
+  for (let i = 0; i < 2; i++) {
+    r = await run(dir, 'merge', 'demo');
+    assert.match(r.error, /was refused in the worktree[\s\S]*no branch name/);
+  }
+  assert.ok(rebasing(dir));
+  git(wtOf(dir), 'rebase', '--abort');
+  assert.ok(r.error.includes('rebase --abort'));
+  assert.equal(catchUp(dir, r.error.slice(r.error.indexOf('--abort'))), 'merge --no-ff main');
+  settle(dir, 'both\n');
+  await good(dir, 'merge', 'demo', 'merged');
+  assert.deepEqual(firstParents(dir), ['feat: work of demo', 'main ours', 'start']);
+  assert.ok(bodyOf(dir).includes('kept both'));
+});
+
+test('merge: a branch that is not only the script\'s own commit is never rebased; it lands with a merge commit that says what changed', async (t) => {
+  const dir = makeRepo(t);
+  await good(dir, 'open', 'demo', 'open');
+  implement(dir, { 'b.txt': 'B\n' });
+  put(dir, '.am/demo/branch-message.txt', 'feat: work of demo\n\nwhy\n');
+  put(wtOf(dir), 'a.txt', 'theirs\n');
+  git(wtOf(dir), 'commit', '-q', '-m', 'the user\'s own', 'a.txt');
+  const user = git(wtOf(dir), 'rev-parse', 'HEAD');
+  const r = await mainMoves(dir, { 'a.txt': 'ours\n' });
+  const ours = git(dir, 'rev-parse', 'HEAD');
+  assert.equal(catchUp(dir, r.error), 'merge --no-ff main');
+  settle(dir, 'both\n');
+  assert.match((await run(dir, 'merge', 'demo')).error, /conflict-note\.txt is missing/);
+  noteOf(dir, 'kept both');
+  const { commit: tip } = await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(bodyOf(dir, tip), `Merge branch 'main' into ${BRANCH}\n\nkept both`, 'the automatic subject, the reason, no list of files');
+  assert.deepEqual(parentsOf(dir), [ours, tip], 'main stays the first parent');
+  assert.equal(bodyOf(dir), 'feat: work of demo\n\nwhy\n\nkept both', 'the message for the whole work, not that of the newest commit');
+  git(dir, 'merge-base', '--is-ancestor', user, 'HEAD');
+  assert.equal(read(dir, '.am/demo/commits.md'), `${git(dir, 'rev-parse', 'HEAD')} feat: work of demo\n`);
+  assert.equal((await good(dir, 'sync', 'demo', 'synced')).notice, null);
+
+  // A record of an earlier version names no commit of its own.
+  const old = makeRepo(t);
+  await clash(old);
+  const rec = record(old);
+  delete rec.tasks.demo.made;
+  put(old, '.am/demo/worktree.json', JSON.stringify(rec));
+  assert.equal(catchUp(old, (await run(old, 'merge', 'demo')).error), 'merge --no-ff main');
+  // A rebase the user began there is not gone on with.
+  git(wtOf(old), 'merge', '--abort');
+  spawnSync('git', ['rebase', 'main'], { cwd: wtOf(old), windowsHide: true });
+  settle(old, 'both\n', 'x');
+  assert.match((await run(old, 'merge', 'demo')).error, /in the middle of a rebase/);
+  assert.ok(rebasing(old));
+});
+
+test('the merge commit of one implementation run says what the task changed: its commit\'s message, without a commit list', async (t) => {
+  const message = async (prepare) => {
+    const dir = makeRepo(t);
+    git(dir, 'config', 'merge.log', 'true');
+    await good(dir, 'open', 'demo', 'open');
+    implement(dir, { 'a.txt': 'A\n' });
+    put(dir, '.am/demo/branch-message.txt', 'feat(x): 제목\n이유\n');
+    const stop = await prepare(dir);
+    if (stop) assert.match(stop, /commit/);
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'user');
+    await good(dir, 'merge', 'demo', 'merged');
+    assert.equal(parentsOf(dir).length, 2);
+    return bodyOf(dir);
+  };
+  assert.equal(await message(() => null), 'feat(x): 제목\n\n이유');
+  // The user put the message right in the worktree.
+  assert.equal(await message((dir) => {
+    git(wtOf(dir), 'commit', '-q', '-am', 'feat(x): better\n\nreason');
+  }), 'feat(x): better\n\nreason');
+  // Several commits, and no message for the whole work.
+  const two = (text) => (dir) => {
+    git(wtOf(dir), 'commit', '-q', '-am', 'one');
+    put(wtOf(dir), 'b.txt', 'B\n');
+    git(wtOf(dir), 'commit', '-q', '-am', 'two');
+    put(dir, '.am/demo/branch-message.txt', text);
+  };
+  assert.equal(await message(two('feat(x): whole\n')), 'feat(x): whole');
+  assert.equal(await message(two('')), 'two');
 });
 
 test('merge: an uncommitted change in a merged file, staged changes and an undone merge', async (t) => {
@@ -530,9 +844,8 @@ test('merge --again: after a conflict a plain merge goes on, and work that is st
   const conflict = await run(dir, 'merge', 'demo', '--again');
   assert.deepEqual([conflict.state, conflict.files], ['stopped', ['a.txt']]);
   assert.deepEqual([record(dir).tasks.demo.state, 'landed' in record(dir).tasks.demo], ['open', false]);
-  spawnSync('git', ['merge', '-q', 'main'], { cwd: wtOf(dir), windowsHide: true });
-  put(wtOf(dir), 'a.txt', 'both\n');
-  git(wtOf(dir), 'add', 'a.txt');
+  assert.equal(catchUp(dir, conflict.error), REBASE);
+  settle(dir, 'both\n', 'none');
   await good(dir, 'merge', 'demo', 'merged');
   assert.equal(read(dir, 'a.txt'), 'both\n');
   assert.equal((await good(dir, 'sync', 'demo', 'synced')).commit, git(dir, 'rev-parse', 'HEAD'));
@@ -549,8 +862,8 @@ test('merge of one implementation run: a branch that moved gets a merge commit a
   const { commit: tip } = await good(dir, 'merge', 'demo', 'merged');
   const merge = git(dir, 'rev-parse', 'HEAD');
   assert.deepEqual(parentsOf(dir), [moved, tip]);
-  assert.equal(git(dir, 'log', '-1', '--format=%s'), `Merge branch '${BRANCH}'`);
-  const listed = `an earlier line\n${merge} Merge branch '${BRANCH}'\n`;
+  assert.equal(git(dir, 'log', '-1', '--format=%B'), 'feat: work of demo');
+  const listed = `an earlier line\n${merge} feat: work of demo\n`;
   assert.equal(read(dir, '.am/demo/commits.md'), listed);
   assert.equal(record(dir).tasks.demo.landed.commit, merge);
   // As if the call had been killed right after git committed: no landed, no lines.
@@ -589,9 +902,35 @@ test('merge of one implementation run follows merge.ff: only stops at a branch t
   assert.deepEqual([git(only, 'rev-parse', 'HEAD'), git(only, 'status', '--porcelain'), read(only, 'a.txt')], [head, '', 'a\n']);
   assert.deepEqual([record(only).tasks.demo.state, 'landed' in record(only).tasks.demo], ['open', false]);
   assert.ok(!existsSync(path.join(only, '.am/demo/commits.md')));
-  // The way out relay-worktree.md gives: the start branch merged in the worktree, which `merge` commits there.
-  git(wtOf(only), 'merge', '-q', '--no-ff', '--no-commit', 'main');
+  // The way out: the script's one commit is rebased, here by git alone since nothing conflicts. Main moves once more.
+  const moved = async (error) => {
+    assert.equal(catchUp(only, error), REBASE);
+    return git(only, 'commit', '-q', '--allow-empty', '-m', 'user again');
+  };
+  await moved(r.error);
+  const twice = await run(only, 'merge', 'demo');
+  assert.match(twice.error, /fast-forward/);
+  assert.equal(catchUp(only, twice.error), REBASE);
   await good(only, 'merge', 'demo', 'merged');
+  assert.deepEqual(firstParents(only), ['feat: work of demo', 'user again', 'user', 'start']);
+
+  // With a commit of the user's it is not rebased, and a merge in the branch never becomes the tip of main.
+  const mixed = makeRepo(t);
+  await good(mixed, 'open', 'demo', 'open');
+  implement(mixed, { 'a.txt': 'A\n' });
+  git(wtOf(mixed), 'commit', '-q', '--allow-empty', '-m', 'the user\'s own');
+  git(mixed, 'commit', '-q', '--allow-empty', '-m', 'user');
+  git(mixed, 'config', 'merge.ff', 'only');
+  const refused = await run(mixed, 'merge', 'demo');
+  assert.match(refused.error, /rebase feat\/demo on main yourself/);
+  assert.ok(!refused.error.includes('`git -C'));
+  git(wtOf(mixed), 'merge', '-q', '--no-ff', 'main');
+  const at = git(mixed, 'rev-parse', 'HEAD');
+  assert.match((await run(mixed, 'merge', 'demo')).error, /holds a merge commit, and this repository allows only a fast-forward/);
+  assert.equal(git(mixed, 'rev-parse', 'HEAD'), at);
+  git(mixed, 'config', '--unset', 'merge.ff');
+  await good(mixed, 'merge', 'demo', 'merged');
+  assert.equal(parentsOf(mixed)[0], at);
 
   const never = makeRepo(t);
   await good(never, 'open', 'demo', 'open');
@@ -1487,13 +1826,19 @@ test('a task whose work is committed holds the folder until it is synced or quie
   const held = await runWith(dir, SHORT, 'merge', 'demo');
   assert.deepEqual([held.state, held.error], ['wait', null]);
   assert.match(held.notice, /other \(its work is committed in this folder and its check is not finished yet\)/);
-  // 20분 넘게 조용하면 멈춤 오류 없이 진행한다. 충돌을 풀고 빨리 감기 하면 other 의 커밋은 둘째 부모 쪽으로 간다.
+  // 20분 넘게 조용하면 멈춤 오류 없이 진행한다. 옛 버전이나 사용자가 동기화 머지를 빨리 감기 하면 other 의 커밋은 둘째 부모 쪽으로 간다.
   quiet(dir, 'other');
-  assert.match((await run(dir, 'merge', 'demo')).error, /conflicts with the original folder's main/);
+  const clashed = await run(dir, 'merge', 'demo');
+  assert.match(clashed.error, /conflicts with the original folder's main/);
   spawnSync('git', ['merge', 'main'], { cwd: wtOf(dir) });
   put(wtOf(dir), 'b.txt', 'both\n');
-  git(wtOf(dir), 'add', 'b.txt');
-  const { commit: mine } = await good(dir, 'merge', 'demo', 'merged');
+  git(wtOf(dir), 'commit', '-q', '-am', 'a merge as the earlier version made it');
+  git(dir, 'merge', '-q', '--ff-only', BRANCH);
+  const mine = git(dir, 'rev-parse', 'HEAD');
+  const asBefore = record(dir);
+  Object.assign(asBefore.tasks.demo, { state: 'merged', branchCommit: mine, base: theirs, landed: { commit: mine, t: Date.now() } });
+  put(dir, '.am/demo/worktree.json', JSON.stringify(asBefore));
+  await good(dir, 'merge', 'demo', 'merged');
   assert.equal(git(dir, 'rev-parse', 'HEAD'), mine);
   assert.equal(parentsOf(dir)[1], theirs);
   const range = { base: start, commit: theirs };
@@ -1626,4 +1971,49 @@ test('the wait and turn lines: only for a task Claude Code runs, and a line an e
   assert.equal((await runWith(own, SHORT, 'open', p1)).state, 'wait');
   assert.deepEqual(stages(own, p1), ['wait-merge']);
   assert.ok(!has(own, '.am/demo/progress.jsonl'));
+});
+
+test('the end merge of parts: a conflict\'s reason reaches the commit stage; an automatic message is told by sync and holds only relay\'s own push', async (t) => {
+  const dir = makeRepo(t);
+  await runPart(dir, 1, { 'a.txt': 'theirs\n' });
+  await runPart(dir, 2, { 'b.txt': 'B\n' });
+  noteOf(dir, 'an old file nobody asked for');
+  const r = await mainMoves(dir, { 'a.txt': 'ours\n' });
+  assert.equal(catchUp(dir, r.error), 'merge --no-ff main', 'the parts\' commits are never rebased');
+  settle(dir, 'both\n', 'kept both\n');
+  const { commit: tip } = await good(dir, 'merge', 'demo', 'merged');
+  assert.equal(bodyOf(dir, tip), `Merge branch 'main' into ${BRANCH}\n\nkept both`);
+  assert.deepEqual((await stageWorktree(dir, 'demo', { stage: 'commit' })).notes, ['kept both']);
+  assert.ok(!('notes' in (await stageWorktree(dir, 'demo', { stage: 'check' }))));
+  const base = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'commit', '-q', '--no-edit');
+  const merge = git(dir, 'rev-parse', 'HEAD');
+  for (let i = 0; i < 2; i++) {
+    const synced = await good(dir, 'sync', 'demo', 'synced');
+    assert.equal(synced.commit, merge);
+    assert.match(synced.notice, /should say what changed and why: the subject "Merge commit '/, 'also when it runs again');
+  }
+  const push = (task = 'demo') => stageWorktree(dir, task, { stage: 'commit', push: true });
+  const held = await push();
+  assert.match(held.error, /nothing was pushed: the message of [0-9a-f]{10}[\s\S]*push by hand to keep it/);
+  // Another task is not held by it: this task's own reply told the user.
+  await otherTask(dir);
+  await good(dir, 'merge', 'other', 'merged');
+  await good(dir, 'sync', 'other', 'synced');
+  assert.deepEqual(await push('other'), { worktree: null, merge: false });
+  git(dir, 'reset', '-q', '--hard', merge);
+  // Pushed by hand, without an upstream: nothing to hold any more.
+  git(dir, 'update-ref', 'refs/remotes/origin/main', merge);
+  assert.deepEqual(await push(), { worktree: null, merge: false });
+  git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+  // Amended to another automatic one, then put right: found again by its parents.
+  git(dir, 'commit', '-q', '--amend', '--only', '-m', 'merge: all');
+  assert.match((await push()).error, /`merge:` prefix/);
+  git(dir, 'commit', '-q', '--amend', '--only', '-m', 'feat: all\n\nwhy');
+  assert.deepEqual(await push(), { worktree: null, merge: false });
+  const right = await good(dir, 'sync', 'demo', 'synced');
+  assert.deepEqual([right.commit, right.notice], [git(dir, 'rev-parse', 'HEAD'), null]);
+  assert.deepEqual(parentsOf(dir), [base, tip]);
+  assert.ok(read(dir, '.am/demo/commits.md').endsWith(`${right.commit} feat: all\n`));
+  assert.match((await good(dir, 'close', 'demo', 'left')).notice, /its branch is not/);
 });

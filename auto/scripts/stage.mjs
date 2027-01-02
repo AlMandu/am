@@ -481,11 +481,12 @@ function trialRule(slug, root, ownRoot, codex = false) {
  * `parts` (the parent's end check and commit over the merge of all its parts) the check also runs what the parts left to
  * the end check, also when the merge is not open (`merge` false), and the commit message covers the whole task. With `range`
  * {base, commit} (`merge` false; a task of one implementation run) the work is committed in `root` already: check and do --fix
- * look at base..commit plus the uncommitted changes, and commit takes only what a later stage changed. The stage
+ * look at base..commit plus the uncommitted changes, and commit takes only what a later stage changed. `notes` are the
+ * reasons of resolved conflicts for the commit that concludes the merge. The stage
  * guard enforces what it can. With `codex` the same rules are worded for a Codex subagent (agent-stage.mjs rules): no stage
  * hook guards it, so the text names what not to do instead of what is refused.
  */
-export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, branch = null, range = null, ownRoot = OWN_ROOT, codex = false } = {}) {
+export function worktreeRule(stage, slug, { dir = null, root = '', merge = false, fix = false, push = false, inWorktree = false, parts = false, branch = null, range = null, notes = [], ownRoot = OWN_ROOT, codex = false } = {}) {
   // Codex 문구는 훅이 없으므로 거절 대신 하지 말 일을 적는다. 다른 문장만 여기서 고른다.
   // 커밋 단계(restore)는 머지를 커밋으로 닫으므로 "Keep the merge open" 없이 금지 목록만 둔다.
   const elsewhere = codex ? 'Change no file anywhere else.' : 'Every other place is refused by the am stage hook.';
@@ -535,8 +536,8 @@ ${stage === 'check' ? `- .am/${slug}/do-result.md may name checks left to this s
   const open = `- This task was implemented on a branch, and that branch is merged into this repository folder without a commit yet: its files are staged, the merge is open, and \`git diff HEAD\` shows them. That is the expected state. Work in this folder, not in the worktree ${dir}. ${keepMerge}\n`;
   if (stage === 'do') return open;
   if (stage === 'check') return `${open}- .am/${slug}/do-result.md may name checks left to this stage because the worktree had no installed dependencies or build caches: run them here.\n${parts ? `${leftChecks}${byDiff}` : ''}`;
-  return `- This repository folder holds this task's open merge, with the files of its branch already staged. Conclude it with exactly one commit, also when the skill would split the changes: first \`git add\` the files of this task that a later stage changed and that are not staged yet (a script has just unstaged every file the merge did not bring, so also a file an earlier try had staged), then commit. That commit is the merge commit, so its message describes this task's whole change.
-- Do not unstage anything, whatever the rules above say: taking a merged file out of this commit would record it as undone. ${restore}
+  return `- This repository folder holds this task's open merge, with the files of its branch already staged. Conclude it with exactly one commit, also when the skill would split the changes: first \`git add\` the files of this task that a later stage changed and that are not staged yet (a script has just unstaged every file the merge did not bring, so also a file an earlier try had staged), then commit. That commit is the merge commit, so its message describes this task's whole change: the subject says what changed, never git's automatic \`Merge ...\` and without a \`merge:\` prefix, and the body says why (leave it out only for a small change whose reason is plain). List neither commits nor files, and keep no \`# Conflicts:\` line.
+${notes.length ? `- Conflicts with the original branch were resolved on the way. Put each of these reasons into the body as a paragraph of its own, before any trailers, in its own words: ${notes.map((n) => JSON.stringify(n.replace(/\s+/g, ' ').trim())).join('; ')}\n` : ''}- Do not unstage anything, whatever the rules above say: taking a merged file out of this commit would record it as undone. ${restore}
 ${parts ? '- The branch holds one commit per part: the message describes the whole task, not one part; read the parts\' commits with `git log --format=%s HEAD..MERGE_HEAD` for reference.\n' : ''}`;
 }
 
@@ -550,7 +551,7 @@ export const newsRule = (slug) => `- What you are doing now: every 5 minutes the
 
 /**
  * The rules file of one am-auto:agent subagent stage: agentBase's text with agentSwaps applied (it throws when a swap does not
- * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch, range}) the worktreeRule, with
+ * match exactly once), then, for plan, the Claude reviewer line, with `worktree` ({dir, root, merge, inWorktree, parts, branch, range, notes}) the worktreeRule, with
  * `news` (a part handed out by am-auto:relay) the newsRule but for commit, which may not write that file, and last the
  * status line with this run's runId.
  */
@@ -806,10 +807,27 @@ function messageLines(text) {
   return { lines, at: lines.findIndex((l) => l.trim() !== '') };
 }
 
-/** Why a commit message does not have the form of MESSAGE_FORM (subject too long, text right under it), or null. */
+// git 과 GitHub 가 스스로 만드는 머지 제목의 꼴. 사람이 쓴 "Merge duplicate parsers" 같은 제목은 걸리지 않는다.
+const AUTO_SUBJECT = /^Merge (?:(?:branch|branches|remote-tracking branch|remote-tracking branches|commit|commits|tag|tags) '|pull request #)/;
+const MERGE_PREFIX = /^merge(?:\([^)]*\))?!?:/i;
+
+/** What in a commit message git made on its own or says only that it is a merge (the subject, a `# Conflicts:` list), or null. */
+export function autoMessage(text) {
+  const { lines, at } = messageLines(text);
+  if (at < 0) return null;
+  const subject = lines[at].trim();
+  if (AUTO_SUBJECT.test(subject)) return `the subject "${subject}" is git's automatic one and does not say what changed`;
+  if (MERGE_PREFIX.test(subject)) return 'the subject starts with a `merge:` prefix instead of the type of the change';
+  if (lines.some((l) => /^# Conflicts:\s*$/.test(l))) return 'it holds the `# Conflicts:` list of git';
+  return null;
+}
+
+/** Why a commit message does not have the form of MESSAGE_FORM (subject too long, text right under it) or is automatic, or null. */
 export function messageProblem(text) {
   const { lines, at } = messageLines(text);
   if (at < 0) return null;
+  const auto = autoMessage(text);
+  if (auto) return auto;
   const length = [...lines[at].trim()].length;
   if (length > SUBJECT_MAX) return `the subject line has ${length} characters, more than ${SUBJECT_MAX}`;
   if ((lines[at + 1] ?? '').trim() !== '') return 'the line right after the subject is not empty';
@@ -824,6 +842,18 @@ export function spacedMessage(text) {
   // 제목 줄까지의 원문 뒤에만 끼워 넣어 나머지 글과 줄 끝은 그대로 둔다.
   const head = new RegExp(`^(?:[^\\n]*\\n){${at + 1}}`).exec(text)[0];
   return `${head}${eol}${text.slice(head.length)}`;
+}
+
+/** The message with the paragraph `note` as the end of its body, before trailers such as `Co-Authored-By`; unchanged when it holds the note already. */
+export function withNote(text, note) {
+  const add = String(note ?? '').replace(/\r\n/g, '\n').trim();
+  const whole = spacedMessage(String(text)).replace(/\r\n/g, '\n').trim();
+  if (!add || whole.includes(add)) return text;
+  const paragraphs = whole.split(/\n[ \t]*\n/);
+  const last = paragraphs.at(-1).split('\n');
+  const trailers = paragraphs.length > 1 && last.every((l) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(l));
+  paragraphs.splice(trailers ? -1 : paragraphs.length, 0, add);
+  return `${paragraphs.join('\n\n')}\n`;
 }
 
 /** The latest modification time (ms) of a task's dispatch.json, stage.json and progress.jsonl (and of `more`); 0 when none exists. */

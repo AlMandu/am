@@ -867,8 +867,14 @@ test('am-auto:relay implements in a worktree by flow/relay-worktree.md, and, in 
   for (const s of ['committed there at once, before its check', 'For `<slug>` after its parts it leaves the merge open', 'so `NOTHING` is a normal end there']) assert.ok(waiting.includes(s), s);
   const steps = text.split('\n## Driver steps\n')[1].split('\n## ')[0];
   for (const s of ['\n- Final reply with parts: ', '\n- Final reply at Scale 1: ', 'also when the commit stage ended `NOTHING`', '`git merge-base --is-ancestor <hash> HEAD`']) assert.ok(steps.includes(s), s);
-  for (const s of ['already committed in the original folder, although its check is not finished', 'merge --no-ff --no-commit <startBranch>', 'Finish the tasks that `error` names first', 'undo a commit that `merge` made (reset, revert)', 'run `merge <task> --again` only when the user picks it on the card, never on your own']) assert.ok(stops.includes(s), s);
+  for (const s of ['already committed in the original folder, although its check is not finished', 'Finish the tasks that `error` names first', 'undo a commit that `merge` made (reset, revert)', 'run `merge <task> --again` only when the user picks it on the card, never on your own']) assert.ok(stops.includes(s), s);
   assert.ok(!text.includes('merges the branch without a commit'), 'the merge of one implementation run is committed');
+  // 머지 커밋의 메시지와 충돌을 푼 이유: 스크립트가 준 명령만 쓰고, 이유를 지어내지 않고, 자동 제목은 push 전에 묻는다.
+  const { CONFLICT_NOTE } = await import('../auto/scripts/worktree.mjs');
+  for (const s of [`.am/<task>/${CONFLICT_NOTE}`, 'Run the command that `error` gives, as it is', '`ours` is the original branch (`startBranch` of `worktree.json`), `theirs` is this task', 'Never run `git rebase --continue` or `--skip` either', 'never make a reason up', 'Let it go only when the user picks exactly that on the card', '`git commit --amend --only -F .am/<slug>/commit-message.txt`', 'keeps the message (for automation that needs it)', 'another task that opened its worktree after that commit']) assert.ok(stops.includes(s), s);
+  for (const s of ['A `notice` of `sync` that the message of this task\'s commit should say what changed', 'or the message of this task\'s commit, means that nothing was pushed']) assert.ok(steps.includes(s), s);
+  assert.ok(waiting.includes('only when a conflict or `merge.ff=only` needs it, never just to be up to date'));
+  for (const s of [flowFile('relay-codex.md'), withoutCommon(read('relay'))]) assert.ok(s.includes(`a missing \`${CONFLICT_NOTE}\` of a conflict this session resolved`), 'no card for a note this session forgot');
   for (const s of ['landed', 'startBranch', 'synced']) assert.ok(text.includes(`\`${s}\``) && script.includes(s), `${s} in the script`);
   for (const s of ['`<worktree> finish', '`collapsed`', '`kept`', 'merge-message.txt']) assert.ok(!text.includes(s), `no ${s}`);
   assert.ok(flowFile('relay-part.md').includes('`flow/relay-worktree.md`') && flowFile('relay-part.md').includes('`## Worktree stages`'));
